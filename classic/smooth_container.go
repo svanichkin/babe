@@ -16,7 +16,8 @@ import (
 //	0  "BSM2"
 //	4  BRC1 payload header (18 bytes)
 //	22 CRC32 of every following byte (4)
-//	26 flags: bit 0 gradients, bit 1 corners (1)
+//	26 flags: bit 0 gradients, bit 1 corners, bits 2-5 downscaled pattern
+//	   masks (experimental, see glyphDownscale.flags) (1)
 //	27 corner minimum block size (1)
 //	28 level steps for Y, Cb, Cr (3)
 //	31 gradient block count (4)
@@ -35,6 +36,7 @@ type smoothImage struct {
 	mesh      *sharedGradientMesh
 	source    *cornerGrid // source corners; nil stores none
 	minSize   int
+	down      glyphDownscale
 }
 
 func smoothChannelSegments(raw []byte, h payloadHeader) ([][]byte, error) {
@@ -418,6 +420,8 @@ func packSmooth(scratch *smoothScratch, img smoothImage, steps [3]int, parallel 
 		blocks := img.blocks[c]
 		scratch.states[c] = resetSmoothChannelState(scratch.states[c], geo, steps[c])
 		states[c] = scratch.states[c]
+		states[c].down = img.down
+		states[c].fillOutside(c)
 		if c == 0 {
 			states[c].seedGradients(img.skip)
 		}
@@ -497,6 +501,7 @@ func packSmooth(scratch *smoothScratch, img smoothImage, steps [3]int, parallel 
 	if img.source != nil {
 		flags |= 2
 	}
+	flags |= img.down.flags()
 	out = append(out, flags, byte(img.minSize), byte(steps[0]), byte(steps[1]), byte(steps[2]))
 	out = binary.BigEndian.AppendUint32(out, uint32(len(img.gradients)))
 	out = append(out, byte(len(streams)))
@@ -534,7 +539,7 @@ func cornerRecordsFromPlanes(source *cornerGrid, planes [][]byte, sizes []smooth
 
 // encodeSmoothBlocks encodes macro-group rows [rows[0], rows[1]), or the
 // right and bottom stripes, exactly as encodeChannelReuse serializes them.
-func encodeSmoothBlocks(plane []byte, stride int, geo smoothGeometry, rows [2]int, stripes bool, step, solidThreshold int, spread int32, skip *smoothGradientPlan, out []smoothBlock) ([]smoothBlock, error) {
+func encodeSmoothBlocks(plane []byte, stride int, geo smoothGeometry, rows [2]int, stripes bool, step, solidThreshold int, spread int32, skip *smoothGradientPlan, down glyphDownscale, out []smoothBlock) ([]smoothBlock, error) {
 	add := func(x, y, size int) error {
 		fg, bg, pattern, bits, err := encodeChannelBlockBits(plane, stride, geo.h4, x, y, size, size, step, solidThreshold)
 		if err != nil {
@@ -543,7 +548,11 @@ func encodeSmoothBlocks(plane []byte, stride int, geo smoothGeometry, rows [2]in
 		if !pattern {
 			bg, bits = fg, 0
 		}
-		out = append(out, smoothBlock{x: int32(x), y: int32(y), size: uint8(size), pattern: pattern, fg: fg, bg: bg, bits: bits})
+		b := smoothBlock{x: int32(x), y: int32(y), size: uint8(size), pattern: pattern, fg: fg, bg: bg, bits: bits}
+		if low := int(down.side[size]); pattern && (low != 0 || down.lines && (size == 4 || size == 8)) {
+			downscalePattern(&b, plane, stride, low, step, down)
+		}
+		out = append(out, b)
 		return nil
 	}
 	if stripes {
@@ -638,10 +647,14 @@ func unpackSmooth(scratch *smoothScratch, data, dst []byte, needRaw, parallel bo
 	}
 	// Pattern serialization and block size maps use the current geometry.
 	smallBlock, macroBlock = h.small, h.macro
-	needRaw = needRaw || h.macro == 2 || h.w4 != h.w || h.h4 != h.h
+	needRaw = needRaw || h.macro == 2
 	flags, minSize := data[26], int(data[27])
-	if flags&^3 != 0 {
+	if flags&^127 != 0 || flags&^3 != 0 && string(data[:4]) != smoothMagic {
 		return fail("invalid flags")
+	}
+	down, err := glyphDownscaleFromFlags(flags)
+	if err != nil {
+		return fail("%v", err)
 	}
 	var steps [3]int
 	for c := range steps {
@@ -714,6 +727,8 @@ func unpackSmooth(scratch *smoothScratch, data, dst []byte, needRaw, parallel bo
 	for c := 0; c < h.channels; c++ {
 		scratch.states[c] = resetSmoothChannelState(scratch.states[c], geo, steps[c])
 		states[c] = scratch.states[c]
+		states[c].down = down
+		states[c].fillOutside(c)
 		if c == 0 {
 			states[c].seedGradients(skip)
 		}
@@ -850,4 +865,144 @@ func appendSizeSegment(dst []byte, blocks int, groupBig []uint8) []byte {
 		dst = append(dst, b<<(8-n))
 	}
 	return dst
+}
+
+// lowMask downsamples b's block to a low x low mask: each bit compares its
+// cell's source mean with the fg/bg midpoint. It also returns the source sum.
+func lowMask(b *smoothBlock, plane []byte, stride, low int) (uint64, int) {
+	n := int(b.size)
+	f := n / low
+	threshold := (int(b.fg) + int(b.bg)) * f * f
+	var bits uint64
+	total := 0
+	for cy := 0; cy < low; cy++ {
+		for cx := 0; cx < low; cx++ {
+			sum := 0
+			for y := cy * f; y < cy*f+f; y++ {
+				row := plane[(int(b.y)+y)*stride+int(b.x)+cx*f:]
+				for x := 0; x < f; x++ {
+					sum += int(row[x])
+				}
+			}
+			total += sum
+			bits <<= 1
+			if 2*sum >= threshold {
+				bits |= 1
+			}
+		}
+	}
+	return bits, total
+}
+
+// downscalePattern replaces b's mask by a smaller one where the format
+// allows it. Without a choice every eligible mask is downscaled, and a
+// uniform result becomes a solid block at the quantized block mean. With a
+// choice, a mask is kept when its boundary is longer than maxEdge, or, with
+// lambda, the encoder picks the side with the least squared error plus
+// lambda per coded mask bit.
+func downscalePattern(b *smoothBlock, plane []byte, stride, low, step int, down glyphDownscale) {
+	n := int(b.size)
+	if down.choice && down.maxEdge[n] > 0 && boundaryLength(b.bits, n) > down.maxEdge[n] {
+		return
+	}
+	uniform := func(bits uint64, side int) bool { return bits == 0 || bits == 1<<(side*side)-1 }
+	if down.lambda <= 0 {
+		if low == 0 {
+			return
+		}
+		bits, total := lowMask(b, plane, stride, low)
+		if uniform(bits, low) {
+			if down.choice {
+				return
+			}
+			v := quantizeLevel(uint8((total+n*n/2)/(n*n)), step)
+			b.pattern, b.fg, b.bg, b.bits = false, v, v, 0
+			return
+		}
+		b.bits, b.low = bits, uint8(low)
+		return
+	}
+	lambda := int64(down.lambda * 64) // fixed point, 1/64
+	var src [64]int32
+	var full int64
+	k := uint(n*n - 1)
+	for y := 0; y < n; y++ {
+		row := plane[(int(b.y)+y)*stride+int(b.x):]
+		for x := 0; x < n; x++ {
+			v := int32(b.bg)
+			if b.bits>>k&1 != 0 {
+				v = int32(b.fg)
+			}
+			k--
+			src[y*n+x] = int32(row[x])
+			d := int64(src[y*n+x] - v)
+			full += d * d
+		}
+	}
+	best, bestBits, bestSide := 64*full+lambda*int64(n*n), b.bits, 0
+	// A line, from the full mask's border crossings.
+	line := false
+	var la, lb int
+	if down.lines && (n == 4 || n == 8) {
+		if a, bb, e, ok := lineCandidate(n, b.bits, b.fg, b.bg, &src); ok {
+			if j := 64*e + int64(down.lambda*64*down.lineCost[n]); j < best {
+				best, line, la, lb = j, true, a, bb
+			}
+		}
+	}
+	for _, side := range [2]int{low, int(down.side2[n])} {
+		if side == 0 {
+			continue
+		}
+		bits, _ := lowMask(b, plane, stride, side)
+		if uniform(bits, side) {
+			continue
+		}
+		// Squared error of the enlarged mask; stop once this side cannot win.
+		var block [64]byte
+		upscaleBlock(n, side, bits, b.fg, b.bg, &block)
+		limit := (best - lambda*int64(side*side)) / 64
+		var soft int64
+		for i := 0; i < n*n && soft <= limit; i++ {
+			d := int64(src[i] - int32(block[i]))
+			soft += d * d
+		}
+		if j := 64*soft + lambda*int64(side*side); j < best {
+			best, bestBits, bestSide, line = j, bits, side, false
+		}
+	}
+	switch {
+	case line:
+		b.bits, b.line, b.la, b.lb = lineMask(n, la, lb), true, uint8(la), uint8(lb)
+	case bestSide != 0:
+		b.bits, b.low = bestBits, uint8(bestSide)
+	}
+}
+
+// fillOutside sets the pixels right of w4 and below h4, which no block
+// covers, to the values the BRC1 decoder leaves there: Y 0, Cb and Cr 128.
+func (st *smoothChannelState) fillOutside(channel int) {
+	g := &st.geo
+	if g.w4 == g.w && g.h4 == g.h {
+		return
+	}
+	v := byte(0)
+	if channel != 0 {
+		v = 128
+	}
+	for y := 0; y < g.h; y++ {
+		row := st.rec[y*g.w : (y+1)*g.w]
+		if y >= g.h4 {
+			clear(row)
+			if v != 0 {
+				for x := range row {
+					row[x] = v
+				}
+			}
+			continue
+		}
+		for x := g.w4; x < g.w; x++ {
+			row[x] = v
+		}
+	}
 }

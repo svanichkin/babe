@@ -1,0 +1,886 @@
+package classic
+
+import (
+	"math"
+	"math/bits"
+	"sync"
+)
+
+// A tile plan discards branches whose quantized reconstruction does not
+// justify their estimated bits. It also supplies leaf means to the coder,
+// so leaf pixels are not scanned again while emitting entropy symbols.
+// bsm4SplitRate scales the split threshold A into the plan's price of a
+// bit (in squared error) at qualities up to 50.
+var bsm4SplitRate = 0.25
+
+// bsm4SplitK, when positive, replaces bsm4SplitRate: a bit costs K times
+// the squared per-pixel limit.
+var bsm4SplitK = 2.0
+
+type bsm4PlanNode struct {
+	gen   uint32 // the plan generation (tile) that decided this node
+	split bool
+	chere bool // the chroma of the subtree is coded at this node
+	dir   bool // split into top and bottom halves (else left and right)
+	tern  bool // a 1:2:1 split instead of halves
+	cost  float64
+	// The tree and cost when the chroma is inherited from above: only
+	// luma decides.
+	costL  float64
+	splitL bool
+	dirL   bool
+	ternL  bool
+	level  byte
+	clevel [2]byte // joint chroma levels
+	btc    bool    // the leaf is two-tone
+}
+
+// bsm4SplitDir lets square blocks choose the direction of their split.
+var bsm4SplitDir = false
+
+// bsm4SplitDirAll lets every block of both sides above 1 choose.
+var bsm4SplitDirAll = true
+
+// Rectangles of a tile: widths and heights 64>>a and 64>>b at every
+// position that is a multiple of half their size (aligned or, for ternary
+// splits, shifted by half). bsm4RectPos[a] counts the positions of a side
+// of 64>>a; bsm4RectBase[a][b] is the first id of the 64>>a by 64>>b
+// rectangles.
+var bsm4RectPos = func() (t [7]int) {
+	for a := 0; a < 7; a++ {
+		if a == 6 {
+			t[a] = 64
+		} else {
+			t[a] = 2<<a - 1
+		}
+	}
+	return t
+}()
+
+const bsm4RectCount = 184 * 184
+
+var bsm4RectBase = func() (t [7][7]int) {
+	n := 0
+	for a := 0; a < 7; a++ {
+		for b := 0; b < 7; b++ {
+			t[a][b] = n
+			n += bsm4RectPos[a] * bsm4RectPos[b]
+		}
+	}
+	return t
+}()
+
+// rectPos is the position index of an offset along a side of size n.
+func rectPos(off, n int) int {
+	if n == 1 {
+		return off
+	}
+	return off / (n / 2)
+}
+
+// rectID identifies the block (x, y, w, h) of the tile at (tx, ty). A side
+// 64>>a has positions at multiples of half of it (of 1 for a side of 1).
+func rectID(tx, ty, x, y, w, h int) int {
+	a, b := 7-bits.Len(uint(w)), 7-bits.Len(uint(h))
+	return bsm4RectBase[a][b] + (y-ty)>>max(0, 5-b)*bsm4RectPos[a] + (x-tx)>>max(0, 5-a)
+}
+
+type bsm4Plan struct {
+	nodes  [bsm4RectCount]bsm4PlanNode
+	cur    uint32
+	factor [bsm4SplitDepths]float64
+}
+
+// bsm4JointChromaBits is the plan's estimate of the bits of a joint leaf's
+// two chroma corrections, which are mostly zero.
+var bsm4JointChromaBits = 4.0
+
+// bsm4JointChromaTest lets chroma errors split joint blocks; otherwise
+// chroma follows the luma tree.
+var bsm4JointChromaTest = true
+
+// bsm4JointRDQ is the estimated bits of a nonzero joint chroma correction:
+// a leaf keeps the predicted chroma unless the error saved pays for them
+// (0 disables).
+var bsm4JointRDQ = 8.0
+
+// splitStats sums a source block and bounds its smoothed pixels.
+// The sums are packed in pairs, each half below 2^32 within a 64x64 tile
+// (sq ≤ 4096·255²), so one addition merges two of them.
+type splitStats struct {
+	s1     uint64 // Σv | Σsmoothed<<32
+	s2     uint64 // Σv² | Σ luma·v<<32 (chroma planes in the table)
+	lo, hi byte
+}
+
+func (s splitStats) sum() uint32  { return uint32(s.s1) }
+func (s splitStats) ssum() uint32 { return uint32(s.s1 >> 32) }
+func (s splitStats) sq() uint32   { return uint32(s.s2) }
+func (s splitStats) yc() uint32   { return uint32(s.s2 >> 32) }
+
+// add adds a pixel v with smoothed value sm and luma l.
+func (s *splitStats) add(v, sm, l byte) {
+	s.s1 += uint64(v) | uint64(sm)<<32
+	s.s2 += uint64(uint32(v)*uint32(v)) | uint64(uint32(v)*uint32(l))<<32
+	s.lo = min(s.lo, sm)
+	s.hi = max(s.hi, sm)
+}
+
+// sse is the squared error of filling n pixels with v.
+func (s splitStats) sse(v, n int64) float64 {
+	return float64(int64(s.sq()) - 2*v*int64(s.sum()) + n*v*v)
+}
+
+func blockSplitStats(src, smooth []byte, stride, x, y, w, h int) splitStats {
+	s := splitStats{lo: 255}
+	for yy := y; yy < y+h; yy++ {
+		row := src[yy*stride+x : yy*stride+x+w]
+		sm := smooth[yy*stride+x : yy*stride+x+w]
+		for i, v := range row {
+			s.s1 += uint64(v) | uint64(sm[i])<<32
+			s.s2 += uint64(uint32(v) * uint32(v))
+			s.lo = min(s.lo, sm[i])
+			s.hi = max(s.hi, sm[i])
+		}
+	}
+	return s
+}
+
+// level is the quantized mean and sse the squared error of filling with it.
+func (s splitStats) level(lv *levelMap, area int) (byte, float64) {
+	idx := int(lv.near[(s.sum()+uint32(area)/2)/uint32(area)])
+	v := int64(lv.lvl[idx])
+	return byte(v), s.sse(v, int64(area))
+}
+
+// exceeds applies the split test with limits t (mean squared error) and d
+// (smoothed pixel deviation).
+func (s splitStats) exceeds(area int, t, d float64) bool {
+	n := float64(area)
+	mean, sm := float64(s.sum())/n, float64(s.ssum())/n
+	return float64(s.sq())/n-mean*mean > t || max(sm-float64(s.lo), float64(s.hi)-sm) > d
+}
+
+func bsm4SplitFactor(area int) float64 {
+	f := math.Pow(math.Sqrt(float64(area))/8, bsm4SplitSizePow)
+	if bsm4SplitSmallCap > 0 {
+		f = min(f, bsm4SplitSmallCap)
+	}
+	return f
+}
+
+// Free lists of plans and rectangle tables. Unlike a sync.Pool they survive
+// garbage collections, which would otherwise free and reallocate them on
+// every encode.
+var (
+	bsm4FreeMu    sync.Mutex
+	bsm4FreePlans []*bsm4Plan
+	bsm4FreeRects []*bsm4RectTable
+)
+
+func getBSM4Plan() *bsm4Plan {
+	bsm4FreeMu.Lock()
+	defer bsm4FreeMu.Unlock()
+	if n := len(bsm4FreePlans); n > 0 {
+		p := bsm4FreePlans[n-1]
+		bsm4FreePlans = bsm4FreePlans[:n-1]
+		return p
+	}
+	return newBSM4Plan()
+}
+
+func getBSM4Rects() *bsm4RectTable {
+	bsm4FreeMu.Lock()
+	defer bsm4FreeMu.Unlock()
+	if n := len(bsm4FreeRects); n > 0 {
+		r := bsm4FreeRects[n-1]
+		bsm4FreeRects = bsm4FreeRects[:n-1]
+		return r
+	}
+	return new(bsm4RectTable)
+}
+
+func newBSM4Plan() *bsm4Plan {
+	p := new(bsm4Plan)
+	for d := range p.factor {
+		p.factor[d] = bsm4SplitFactor(4096 >> d)
+	}
+	return p
+}
+
+var bsm4EmptyPlan bsm4PlanNode
+
+func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
+	if x >= c.ch.w || y >= c.ch.h {
+		return &bsm4EmptyPlan
+	}
+	pl := c.splitPlan
+	if node := &pl.nodes[index]; node.gen == pl.cur {
+		return node
+	}
+	cw, ch := min(w, c.ch.w-x), min(h, c.ch.h-y)
+	area := cw * ch
+	st := c.rectStats(0, index, x, y, w, h, cw, ch)
+	// Rate estimates: a split flag (and direction) per split, roughly
+	// four bits per leaf level; not an exact trial of the adaptive coder.
+	lam := c.splitT * c.splitRate
+	node := &pl.nodes[index]
+	*node = bsm4PlanNode{}
+	var sse float64
+	node.level, sse = st.level(&c.ch.lv, area)
+	lumaSSE := sse
+	lumaLeaf := sse + lam*bsm4LeafBits
+	btcOK := c.btcOn && btcEligible(cw, ch)
+	if btcOK {
+		lumaLeaf += lam * bsm4BTCFlagBits
+	}
+	var cst [2]splitStats
+	chromaLeaf := 0.0
+	uniform := true
+	for k, j := range c.joint {
+		cst[k] = c.rectStats(k+1, index, x, y, w, h, cw, ch)
+		node.clevel[k], sse = cst[k].level(&j.ch.lv, area)
+		// Chroma errors weigh as in separate coding: by the ratio of the
+		// limits.
+		chromaLeaf += sse * c.splitT / j.splitT
+		if bsm4ChromaInhDev > 0 {
+			// Only chroma that is uniform over the node may be shared.
+			n := float64(area)
+			mean := float64(cst[k].ssum()) / n
+			dev := max(mean-float64(cst[k].lo), float64(cst[k].hi)-mean)
+			if dev > bsm4ChromaInhDev*float64(int(node.level)+16)/128 {
+				uniform = false
+			}
+		}
+	}
+	if len(c.joint) > 0 {
+		chromaLeaf += lam * bsm4JointChromaBits
+	}
+	test := false
+	if area > 1 {
+		f := pl.factor[depth]
+		if area != w*h {
+			f = bsm4SplitFactor(area)
+		}
+		test = st.exceeds(area, c.splitT*f, c.splitD*f)
+		for k, j := range c.joint {
+			test = test || bsm4JointChromaTest && cst[k].exceeds(area, j.splitT*f, j.splitD*f)
+		}
+	}
+	if btcOK {
+		if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam, c.rects != nil); ok {
+			lumaLeaf, node.btc = lumaLeaf+cost, true
+		}
+	}
+	node.costL = lumaLeaf
+	node.cost = lumaLeaf + chromaLeaf
+	if area > 1 {
+		if test {
+			// Shared chroma with a slope on luma: the residual of the best linear
+			// fit (quantization ignored) plus the slope bits.
+			chromaLin := chromaLeaf
+			if bsm4InhLinear && c.rects != nil && len(c.joint) > 0 {
+				n := float64(area)
+				my := float64(st.sum()) / n
+				vy := float64(st.sq()) - float64(st.sum())*my
+				chromaLin = lam * bsm4JointChromaBits
+				for k, j := range c.joint {
+					mc := float64(cst[k].sum()) / n
+					vc := float64(cst[k].sq()) - float64(cst[k].sum())*mc
+					cov := float64(cst[k].yc()) - float64(cst[k].sum())*my
+					res := vc
+					if vy > 0 {
+						// Leaves follow their coarse decoded luma, not the source:
+						// trust only part of the fitted saving.
+						res = max(0, vc-bsm4InhLinTrust*cov*cov/vy)
+						if vc-res > 0 {
+							chromaLin += lam * bsm4InhSlopeBits
+						}
+					}
+					chromaLin += res * c.splitT / j.splitT
+				}
+			}
+			inh := bsm4ChromaInherit && len(c.joint) > 0
+			flag := 0.0
+			if inh && bsm4JointPlan {
+				flag = lam * bsm4ChromaFlagBits
+			}
+			dirs := splitDirs(w, h)
+			splitCost := lam
+			if len(dirs) == 2 {
+				splitCost += lam // the direction bit
+			}
+			// A leaf costs at least its luma bits: a bound for children
+			// not yet planned.
+			lb := lam * bsm4LeafBits
+			sharedMin := flag + chromaLeaf
+			if bsm4InhLinear && c.rects != nil {
+				sharedMin = flag + min(chromaLeaf, chromaLin)
+			}
+			// hopeless reports that a split cannot beat the best option
+			// found, given the planned parts' costs and the least cost of
+			// the rest (rest: a leaf's luma bits per unplanned part inside
+			// the image; parts outside cost nothing).
+			hopeless := func(aL, aF, rest, cost float64) bool {
+				return bsm4PlanPrune && aL+rest+cost >= node.costL && aF+rest+cost+flag >= node.cost &&
+					!(inh && bsm4JointPlan && uniform && aL+rest+cost+sharedMin < node.cost)
+			}
+			// least is the least cost of an unplanned part: a leaf's bits
+			// (none outside the image).
+			least := func(px, py, pw, ph int) float64 {
+				if px >= c.ch.w || py >= c.ch.h {
+					return 0
+				}
+				return lb
+			}
+			var skipDir [2]bool
+			if c.dirLimit > 0 && len(dirs) == 2 && area >= c.dirMinArea {
+				skipDir = c.dirSkips(x, y, w, h)
+			}
+			for _, dir := range dirs {
+				if skipDir[b2i(dir)] {
+					continue
+				}
+				tbit := 0.0
+				if ternaryAllowed(w, h, dir) {
+					tbit = lam // the ternary flag
+				}
+				x2, y2, w2, h2 := x+w/2, y, w/2, h
+				if dir {
+					x2, y2, w2, h2 = x, y+h/2, w, h/2
+				}
+				restB := least(x2, y2, w2, h2)
+				a, b := &bsm4EmptyPlan, &bsm4EmptyPlan
+				binary := !hopeless(0, 0, least(x, y, w2, h2)+restB, splitCost+tbit)
+				if binary {
+					a = c.planSplit(x, y, w2, h2, depth+1, rectID(c.tileX, c.tileY, x, y, w2, h2))
+					binary = !hopeless(a.costL, a.cost, restB, splitCost+tbit)
+				}
+				if binary {
+					b = c.planSplit(x2, y2, w2, h2, depth+1, rectID(c.tileX, c.tileY, x2, y2, w2, h2))
+				}
+				// Equal quantized leaves carry no additional signal (and
+				// sibling leaves never repeat their luma). Otherwise keep the
+				// children only when the reduction of error pays for their
+				// bits.
+				shared := chromaLeaf
+				if bsm4InhLinear && c.rects != nil {
+					shared = min(shared, chromaLin)
+				}
+				okL := binary && (a.splitL || b.splitL || a.level != b.level)
+				if cand := a.costL + b.costL + splitCost + tbit; okL && cand < node.costL {
+					node.splitL, node.dirL, node.ternL, node.costL = true, dir, false, cand
+				}
+				// Chroma coded per subtree below.
+				if binary && (a.split || b.split || a.level != b.level || !bsm4ExclLuma && a.clevel != b.clevel) {
+					if cand := a.cost + b.cost + splitCost + tbit + flag; cand < node.cost {
+						node.split, node.dir, node.tern, node.chere, node.cost = true, dir, false, false, cand
+					}
+				}
+				// Chroma coded once here, the subtrees decided by luma.
+				if inh && bsm4JointPlan && uniform && okL {
+					if cand := a.costL + b.costL + splitCost + tbit + flag + shared; cand < node.cost {
+						node.split, node.dir, node.tern, node.chere, node.cost = true, dir, false, true, cand
+					}
+				}
+				cut := w // the side the direction cuts
+				if dir {
+					cut = h
+				}
+				if tbit > 0 && !(c.ternSide8 && cut < 8) && !c.fast {
+					// 1:2:1: quarter, half (shifted by a quarter), quarter.
+					var t [3]*bsm4PlanNode
+					tc := splitCost + tbit
+					// Each part costs at least a leaf's luma bits.
+					parts := ternaryParts(x, y, w, h, dir)
+					var leastFrom [4]float64
+					for i := 2; i >= 0; i-- {
+						r := parts[i]
+						leastFrom[i] = leastFrom[i+1] + least(r[0], r[1], r[2], r[3])
+					}
+					dead := func(sumL, sumF float64, from int) bool {
+						return hopeless(sumL, sumF, leastFrom[from], tc)
+					}
+					var sL, sF float64
+					skip := dead(0, 0, 0)
+					for i, r := range parts {
+						if skip {
+							break
+						}
+						dd := depth + 2
+						if i == 1 {
+							dd = depth + 1
+						}
+						t[i] = c.planSplit(r[0], r[1], r[2], r[3], dd, rectID(c.tileX, c.tileY, r[0], r[1], r[2], r[3]))
+						sL, sF = sL+t[i].costL, sF+t[i].cost
+						if i < 2 && dead(sL, sF, i+1) {
+							skip = true
+						}
+					}
+					if skip {
+						continue
+					}
+					okL3 := (t[0].splitL || t[1].splitL || t[0].level != t[1].level) && (t[1].splitL || t[2].splitL || t[1].level != t[2].level)
+					okF3 := (t[0].split || t[1].split || t[0].level != t[1].level) && (t[1].split || t[2].split || t[1].level != t[2].level)
+					sumL := t[0].costL + t[1].costL + t[2].costL
+					if cand := sumL + tc; okL3 && cand < node.costL {
+						node.splitL, node.dirL, node.ternL, node.costL = true, dir, true, cand
+					}
+					if cand := t[0].cost + t[1].cost + t[2].cost + tc + flag; okF3 && bsm4ExclLuma && cand < node.cost {
+						node.split, node.dir, node.tern, node.chere, node.cost = true, dir, true, false, cand
+					}
+					if inh && bsm4JointPlan && uniform && okL3 {
+						if cand := sumL + tc + flag + shared; cand < node.cost {
+							node.split, node.dir, node.tern, node.chere, node.cost = true, dir, true, true, cand
+						}
+					}
+				}
+			}
+		}
+	}
+	node.gen = pl.cur
+	return node
+}
+
+// bsm4ChromaFlagBits is the plan's price of a chroma-here flag.
+var bsm4ChromaFlagBits = 2.0
+
+// bsm4ChromaInhDev bounds the smoothed chroma's deviation within a node
+// that shares its chroma, in units of (luma+16)/128 (0: any).
+var bsm4ChromaInhDev = 0.0
+
+// planChroma marks the nodes of the planned tree that code the chroma of
+// their subtree and returns the subtree's chroma cost.
+func (c *bsm3Coder) planChroma(x, y, w, h, depth int) float64 {
+	if x >= c.ch.w || y >= c.ch.h {
+		return 0
+	}
+	index := rectID(c.tileX, c.tileY, x, y, w, h)
+	nd := &c.splitPlan.nodes[index]
+	cw, ch := min(w, c.ch.w-x), min(h, c.ch.h-y)
+	lam := c.splitT * c.splitRate
+	here := lam * bsm4JointChromaBits
+	uniform := true
+	for k, j := range c.joint {
+		st := c.rectStats(k+1, index, x, y, w, h, cw, ch)
+		_, sse := st.level(&j.ch.lv, cw*ch)
+		here += sse * c.splitT / j.splitT
+		// Only chroma that is uniform over the node may be shared.
+		n := float64(cw * ch)
+		mean := float64(st.ssum()) / n
+		dev := max(mean-float64(st.lo), float64(st.hi)-mean)
+		if bsm4ChromaInhDev > 0 && dev > bsm4ChromaInhDev*float64(int(nd.level)+16)/128 {
+			uniform = false
+		}
+	}
+	if !nd.split {
+		return here
+	}
+	var kids float64
+	if !nd.dir {
+		kids = c.planChroma(x, y, w/2, h, depth+1) + c.planChroma(x+w/2, y, w/2, h, depth+1)
+	} else {
+		kids = c.planChroma(x, y, w, h/2, depth+1) + c.planChroma(x, y+h/2, w, h/2, depth+1)
+	}
+	flag := lam * bsm4ChromaFlagBits
+	if uniform && here <= kids {
+		nd.chere = true
+		return here + flag
+	}
+	nd.chere = false
+	return kids + flag
+}
+
+// bsm4LeafBits is the plan's estimate of a leaf's luma bits.
+var bsm4LeafBits = 4.0
+
+// Aligned rectangles of a tile, densely: bsm4AlignedBase[a][b] is the
+// first of the 64>>a by 64>>b ones, row-major.
+const bsm4AlignedCount = 127 * 127
+
+var bsm4AlignedBase = func() (t [7][7]int) {
+	n := 0
+	for a := 0; a < 7; a++ {
+		for b := 0; b < 7; b++ {
+			t[a][b] = n
+			n += 1 << (a + b)
+		}
+	}
+	return t
+}()
+
+func alignedID(tx, ty, x, y, w, h int) int {
+	a, b := 6-bits.Len(uint(w))+1, 6-bits.Len(uint(h))+1
+	return bsm4AlignedBase[a][b] + ((y-ty)/h)<<a + (x-tx)/w
+}
+
+// bsm4RectTable holds a tile's statistics for the luma plane and the joint
+// chroma planes: integral images of the packed sums (any rectangle in four
+// reads; pixels outside the image count as zero) and the bounds of the
+// smoothed pixels of every aligned rectangle of bsm4TableMinArea pixels and
+// more, built bottom-up (a rectangle merges its two halves; shifted ones
+// merge their aligned parts on demand).
+type bsm4RectTable struct {
+	tx, ty int
+	sat    [3][65 * 65][2]uint64
+	lo, hi [3][bsm4AlignedCount]byte
+	cell2  [32 * 32]uint16 // luma sums of the 2x2 cells (textured leaves)
+}
+
+// Every searched rectangle is the union of one, two or four aligned
+// rectangles. Its geometry depends only on the tile layout, not its pixels.
+// Resolve the dense indices once instead of recursively dividing coordinates
+// for every colour plane and every visited plan node.
+type bsm4RectParts struct {
+	ids [4]uint16
+	n   uint8
+}
+
+var bsm4StatsParts = func() (out [bsm4RectCount]bsm4RectParts) {
+	for a := 0; a < 7; a++ {
+		for b := 0; b < 7; b++ {
+			w, h := 64>>a, 64>>b
+			for iy := 0; iy < bsm4RectPos[b]; iy++ {
+				for ix := 0; ix < bsm4RectPos[a]; ix++ {
+					x, y := ix*max(1, w/2), iy*max(1, h/2)
+					pw, ph := w, h
+					if x%w != 0 {
+						pw /= 2
+					}
+					if y%h != 0 {
+						ph /= 2
+					}
+					p := &out[rectID(0, 0, x, y, w, h)]
+					for yy := y; yy < y+h; yy += ph {
+						for xx := x; xx < x+w; xx += pw {
+							p.ids[p.n] = uint16(alignedID(0, 0, xx, yy, pw, ph))
+							p.n++
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}()
+
+// bsm4TableMinArea is the smallest rectangle area whose smoothed bounds the
+// table keeps. Smaller rectangles are summed from their few pixels on
+// demand; the smallest kept shapes are bounded from the pixels directly.
+const bsm4TableMinArea = 4
+
+// planeSrc returns plane p's source and smoothed pixels.
+func (c *bsm3Coder) planeSrc(p int) ([]byte, []byte) {
+	if p == 0 {
+		return c.src, c.smooth
+	}
+	return c.joint[p-1].src, c.joint[p-1].smooth
+}
+
+// buildRectStats fills c.rects for the tile at (tx, ty).
+func (c *bsm3Coder) buildRectStats(tx, ty int) {
+	if c.rects == nil {
+		c.rects = getBSM4Rects()
+	}
+	tab := c.rects
+	tab.tx, tab.ty = tx, ty
+	planes := 1 + len(c.joint)
+	W, H := c.ch.w, c.ch.h
+	cw, ch := min(64, W-tx), min(64, H-ty)
+	for p := 0; p < planes; p++ {
+		src, sm := c.planeSrc(p)
+		sat := &tab.sat[p]
+		// Row 0 and column 0 stay zero.
+		for y := 0; y < 64; y++ {
+			up := sat[y*65 : y*65+65]
+			row := sat[(y+1)*65 : (y+1)*65+65]
+			var r1, r2 uint64
+			x := 0
+			if y < ch {
+				o := (ty+y)*W + tx
+				sv, mv, lv := src[o:o+cw], sm[o:o+cw], c.src[o:o+cw]
+				for ; x < cw; x++ {
+					v := uint32(sv[x])
+					r1 += uint64(v) | uint64(mv[x])<<32
+					r2 += uint64(v*v) | uint64(v*uint32(lv[x]))<<32
+					row[x+1] = [2]uint64{up[x+1][0] + r1, up[x+1][1] + r2}
+				}
+			}
+			for ; x < 64; x++ {
+				row[x+1] = [2]uint64{up[x+1][0] + r1, up[x+1][1] + r2}
+			}
+		}
+		c.buildBounds(p, tx, ty, cw, ch)
+	}
+	if c.btcOn {
+		for j := 0; j < 32; j++ {
+			for i := 0; i < 32; i++ {
+				sum := 0
+				for _, q := range [4][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+					if px, py := 2*i+q[0], 2*j+q[1]; px < cw && py < ch {
+						sum += int(c.src[(ty+py)*W+tx+px])
+					}
+				}
+				tab.cell2[j*32+i] = uint16(sum)
+			}
+		}
+	}
+}
+
+// buildBounds fills plane p's smoothed bounds of the aligned rectangles of
+// the tile at (tx, ty), of which cw x ch is inside the image.
+func (c *bsm3Coder) buildBounds(p, tx, ty, cw, ch int) {
+	W := c.ch.w
+	_, sm := c.planeSrc(p)
+	lo, hi := &c.rects.lo[p], &c.rects.hi[p]
+	b41, b14, b22 := bsm4AlignedBase[4][6], bsm4AlignedBase[6][4], bsm4AlignedBase[5][5]
+	if cw == 64 && ch == 64 {
+		for qy := 0; qy < 16; qy++ {
+			var r [4][]byte
+			for k := range r {
+				o := (ty+4*qy+k)*W + tx
+				r[k] = sm[o : o+64 : o+64]
+			}
+			// 4x1 rows.
+			for k := 0; k < 4; k++ {
+				rk := r[k]
+				row := (4*qy + k) << 4
+				for px := 0; px < 16; px++ {
+					i := 4 * px
+					a, b, c2, d := rk[i], rk[i+1], rk[i+2], rk[i+3]
+					lo[b41+row+px] = min(a, b, c2, d)
+					hi[b41+row+px] = max(a, b, c2, d)
+				}
+			}
+			// 1x4 columns.
+			r0, r1, r2, r3 := r[0], r[1], r[2], r[3]
+			for x := 0; x < 64; x++ {
+				a, b, c2, d := r0[x], r1[x], r2[x], r3[x]
+				lo[b14+qy<<6+x] = min(a, b, c2, d)
+				hi[b14+qy<<6+x] = max(a, b, c2, d)
+			}
+			// 2x2 squares, two rows of them.
+			for h := 0; h < 2; h++ {
+				ra, rb := r[2*h], r[2*h+1]
+				row := (2*qy + h) << 5
+				for qx := 0; qx < 32; qx++ {
+					i := 2 * qx
+					a, b, c2, d := ra[i], ra[i+1], rb[i], rb[i+1]
+					lo[b22+row+qx] = min(a, b, c2, d)
+					hi[b22+row+qx] = max(a, b, c2, d)
+				}
+			}
+		}
+	} else {
+		for _, sh := range [3][2]int{{4, 6}, {6, 4}, {5, 5}} {
+			a, b := sh[0], sh[1]
+			w, h := 64>>a, 64>>b
+			base := bsm4AlignedBase[a][b]
+			for py := 0; py < 1<<b; py++ {
+				for px := 0; px < 1<<a; px++ {
+					l, u := byte(255), byte(0)
+					for y := py * h; y < min((py+1)*h, ch); y++ {
+						for x := px * w; x < min((px+1)*w, cw); x++ {
+							v := sm[(ty+y)*W+tx+x]
+							l, u = min(l, v), max(u, v)
+						}
+					}
+					lo[base+py<<a+px], hi[base+py<<a+px] = l, u
+				}
+			}
+		}
+	}
+	// Larger rectangles merge their halves: the left and right ones when
+	// wider than 1, else the top and bottom ones.
+	for a := 6; a >= 0; a-- {
+		for b := 6; b >= 0; b-- {
+			w, h := 64>>a, 64>>b
+			if w*h < 2*bsm4TableMinArea {
+				continue
+			}
+			base := bsm4AlignedBase[a][b]
+			n := 1 << a
+			if w > 1 {
+				src := bsm4AlignedBase[a+1][b]
+				for i := 0; i < n<<b; i++ {
+					lo[base+i] = min(lo[src+2*i], lo[src+2*i+1])
+					hi[base+i] = max(hi[src+2*i], hi[src+2*i+1])
+				}
+			} else {
+				src := bsm4AlignedBase[a][b+1]
+				for py := 0; py < 1<<b; py++ {
+					t := src + (2*py)<<a
+					for px := 0; px < n; px++ {
+						lo[base+py<<a+px] = min(lo[t+px], lo[t+n+px])
+						hi[base+py<<a+px] = max(hi[t+px], hi[t+n+px])
+					}
+				}
+			}
+		}
+	}
+}
+
+// planeStats sums plane p over the block (x, y, w, h), inside the image.
+func (c *bsm3Coder) planeStats(p, x, y, w, h int) splitStats {
+	src, smooth := c.planeSrc(p)
+	st := splitStats{lo: 255}
+	if w <= 0 || h <= 0 {
+		return st
+	}
+	W := c.ch.w
+	for yy := y; yy < y+h; yy++ {
+		o := yy*W + x
+		row, sm, luma := src[o:o+w], smooth[o:o+w], c.src[o:o+w]
+		for i, v := range row {
+			st.add(v, sm[i], luma[i])
+		}
+	}
+	return st
+}
+
+// rectStats returns plane p's statistics of the block (x, y, cw, ch) with
+// table id index.
+func (c *bsm3Coder) rectStats(p, index, x, y, w, h, cw, ch int) splitStats {
+	if tab := c.rects; tab != nil {
+		parts := &bsm4StatsParts[index]
+		if w*h < bsm4TableMinArea*int(parts.n) {
+			return c.planeStats(p, x, y, cw, ch)
+		}
+		rx, ry := x-tab.tx, y-tab.ty
+		sat := &tab.sat[p]
+		i0, i1 := ry*65+rx, (ry+h)*65+rx
+		a, b, e, f := &sat[i0], &sat[i0+w], &sat[i1], &sat[i1+w]
+		st := splitStats{s1: f[0] - b[0] - e[0] + a[0], s2: f[1] - b[1] - e[1] + a[1]}
+		lo, hi := &tab.lo[p], &tab.hi[p]
+		st.lo, st.hi = lo[parts.ids[0]], hi[parts.ids[0]]
+		for k := 1; k < int(parts.n); k++ {
+			st.lo, st.hi = min(st.lo, lo[parts.ids[k]]), max(st.hi, hi[parts.ids[k]])
+		}
+		return st
+	}
+	if p == 0 {
+		return blockSplitStats(c.src, c.smooth, c.ch.w, x, y, cw, ch)
+	}
+	j := c.joint[p-1]
+	return blockSplitStats(j.src, j.smooth, c.ch.w, x, y, cw, ch)
+}
+
+// bsm4UseRectTable plans from the per-tile rectangle table.
+var bsm4UseRectTable = true
+
+// bsm4JointPlan chooses the tree and the chroma sharing together.
+var bsm4JointPlan = true
+
+// releasePlan returns the coder's plan and rectangle table to their pools.
+func (c *bsm3Coder) releasePlan() {
+	bsm4FreeMu.Lock()
+	defer bsm4FreeMu.Unlock()
+	if c.splitPlan != nil && len(bsm4FreePlans) < 16 {
+		bsm4FreePlans = append(bsm4FreePlans, c.splitPlan)
+	}
+	if c.rects != nil && len(bsm4FreeRects) < 16 {
+		bsm4FreeRects = append(bsm4FreeRects, c.rects)
+	}
+	c.splitPlan, c.rects = nil, nil
+
+}
+
+// bsm4InhLinTrust is the share of a fitted slope's saving the plan counts.
+var bsm4InhLinTrust = 0.5
+
+// bsm4PlanPrune skips children that cannot beat the best option so far.
+var bsm4PlanPrune = true
+
+// bsm4Ternary allows 1:2:1 splits of sides of at least bsm4TernMin.
+var bsm4Ternary = true
+var bsm4TernMin = 8
+
+// bsm4TernThin also allows ternary splits of sides of 4 on blocks at least
+// this many times longer than the cut side: thin stripes such as chart
+// lines (0: off).
+var bsm4TernThin = 4
+
+// ternaryAllowed reports whether the block may be split 1:2:1 across the
+// side the direction cuts.
+func ternaryAllowed(w, h int, dir bool) bool {
+	dim, other := w, h
+	if dir {
+		dim, other = h, w
+	}
+	if !bsm4Ternary {
+		return false
+	}
+	return dim >= bsm4TernMin || bsm4TernThin > 0 && dim >= 4 && other >= bsm4TernThin*dim
+}
+
+// ternaryParts returns the three parts (x, y, w, h) of a 1:2:1 split.
+func ternaryParts(x, y, w, h int, dir bool) [3][4]int {
+	if !dir {
+		q := w / 4
+		return [3][4]int{{x, y, q, h}, {x + q, y, 2 * q, h}, {x + 3*q, y, q, h}}
+	}
+	q := h / 4
+	return [3][4]int{{x, y, w, q}, {x, y + q, w, 2 * q}, {x, y + 3*q, w, q}}
+}
+
+// bsm4ParallelPlan plans the tiles of a layer concurrently before coding;
+// coding stays sequential and uses the kept decisions.
+var bsm4ParallelPlan = true
+
+// tilePlan stores only reachable decisions, in the same preorder in which
+// splitNode emits them. No rectangle-key lookup is needed while coding.
+type tilePlan []bsm4PlanNode
+
+func (c *bsm3Coder) hasPlan() bool { return c.splitPlan != nil || c.tilePlan != nil }
+
+// planNode returns the plan's node index of the current tile.
+func (c *bsm3Coder) planNode(index int) *bsm4PlanNode {
+	if c.tilePlan != nil {
+		return &c.tilePlan[index]
+	}
+	return &c.splitPlan.nodes[index]
+}
+
+// keepPlan collects the nodes of the planned tile at (tx, ty) that coding
+// visits: the full tree, and below a node that shares its chroma the
+// luma-only tree.
+func (c *bsm3Coder) keepPlan(tx, ty int) tilePlan {
+	out := make(tilePlan, 0, 64)
+	var walk func(x, y, w, h, depth int, inherited bool)
+	walk = func(x, y, w, h, depth int, inherited bool) {
+		if x >= c.ch.w || y >= c.ch.h {
+			return
+		}
+		id := rectID(tx, ty, x, y, w, h)
+		nd := c.splitPlan.nodes[id]
+		out = append(out, nd)
+		cw, ch := min(w, c.ch.w-x), min(h, c.ch.h-y)
+		split, dir, tern := nd.split, nd.dir, nd.tern
+		if bsm4JointPlan && inherited {
+			split, dir, tern = nd.splitL, nd.dirL, nd.ternL
+		}
+		if cw*ch <= 1 || !split {
+			return
+		}
+		kids := inherited || bsm4ChromaInherit && len(c.joint) > 0 && nd.chere
+		if tern && ternaryAllowed(w, h, dir) {
+			for i, r := range ternaryParts(x, y, w, h, dir) {
+				dd := depth + 2
+				if i == 1 {
+					dd = depth + 1
+				}
+				walk(r[0], r[1], r[2], r[3], dd, kids)
+			}
+			return
+		}
+		if !dir {
+			walk(x, y, w/2, h, depth+1, kids)
+			walk(x+w/2, y, w/2, h, depth+1, kids)
+		} else {
+			walk(x, y, w, h/2, depth+1, kids)
+			walk(x, y+h/2, w, h/2, depth+1, kids)
+		}
+	}
+	walk(tx, ty, bsm3Tile, bsm3Tile, 0, false)
+	return out
+}

@@ -389,6 +389,10 @@ func (d *Decoder) writeStoredCorners(g, baseline cornerGrid, luma func(x, y int)
 							if !d.smoothHasCr {
 								Cr = 0
 							}
+							if d.cornerYCbCr {
+								d.dst.Pix[o], d.dst.Pix[o+1], d.dst.Pix[o+2], d.dst.Pix[o+3] = byte(Y), byte(Cb+128), byte(Cr+128), 255
+								continue
+							}
 							R, G, B := Y+((91881*Cr)>>16), Y-((22554*Cb+46802*Cr)>>16), Y+((116130*Cb)>>16)
 							d.dst.Pix[o], d.dst.Pix[o+1], d.dst.Pix[o+2], d.dst.Pix[o+3] = byte(max(0, min(255, R))), byte(max(0, min(255, G))), byte(max(0, min(255, B))), 255
 							continue
@@ -433,6 +437,10 @@ func (d *Decoder) writeStoredCorners(g, baseline cornerGrid, luma func(x, y int)
 									Cr = int32(d.dst.Pix[o+2]) - 128
 								}
 							}
+						}
+						if d.cornerYCbCr {
+							d.dst.Pix[o], d.dst.Pix[o+1], d.dst.Pix[o+2], d.dst.Pix[o+3] = byte(Y), byte(Cb+128), byte(Cr+128), 255
+							continue
 						}
 						R := Y + ((91881 * Cr) >> 16)
 						G := Y - ((22554*Cb + 46802*Cr) >> 16)

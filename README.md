@@ -86,6 +86,46 @@ To try experimental reconstruction of larger glyphs, use one option:
 ./Babe 1.babe -smooth
 ```
 
+Lossy `-smooth` images are written as BSM4; quality q100 stays lossless.
+The image is cut into 64×64 tiles, and each tile into one binary tree shared
+by luma and colour: a block is filled with one value per channel (Y, Cb, Cr)
+unless that would leave too large an error, in which case it is halved and
+each half is treated the same way, down to single pixels. Every block chooses
+whether to split into left and right or top and bottom halves, so long thin
+blocks can follow edges and strands of hair. Sides of 8 and more can also be
+split 1:2:1 (quarter, half, quarter); `-thin` also tries this across sides
+of 4 on thin blocks, which helps one-pixel lines in charts and screenshots
+but encodes more slowly. Without `-thin`, `-smooth` skips the 1:2:1 splits
+and lets textured leaves (16 to 1024 pixels, below quality 60) carry a
+two-tone mask of one- or two-pixel cells, enlarged smoothly: about 7% fewer
+bytes for the same SSIM and a quarter faster encoding than the full search
+without textures. The encoder does not try a split direction that a
+table of the full search's choices (by block shape, how much each cut
+reduces the error, and quality) finds needed in under 20% of such blocks of
+32 pixels and more; this makes encoding about a fifth faster for files
+about 1-2% larger at the same quality. A block is a split candidate
+when its mean squared error is too large, or when any pixel of a slightly
+smoothed copy deviates too far; larger blocks are checked more strictly. The
+encoder then keeps a split only when the error it removes pays for its bits,
+and drops splits whose halves would get the same values. Leaf values are
+predicted from the decoded pixels above and to the left; a leaf keeps the
+prediction when its exact value would not pay for its bits, and a leaf never
+repeats the luma of its leaf sibling, which the coder exploits. The stream
+holds only the split bits, the directions and the value corrections; for
+coarse steps a small palette after the header moves the levels to where the
+image's values are. The
+decoder then builds a vertex map,
+one value per point where block corners meet (the mean of the four pixels
+around it), and draws every block as a gradient through the vertices on its
+sides, so blocks join without steps or seams (where two neighbouring
+blocks differ by at most 16 levels, their shared side passes through their
+mean instead, so they do not join through a band of their surroundings); single pixels stay as they
+are. Colour edges are finally aligned with luma. `-glyphs-only` shows only
+luma and `-vertices` the vertex map. Add `-bsm3` for BSM3 or `-bsm2` for the
+earlier BSM2 container (the `-optimize` options below apply to BSM2).
+See [docs/BSM4_EXPERIMENTS.md](docs/BSM4_EXPERIMENTS.md) for what was measured.
+Decoding recognises every format.
+
 `-smooth` stores selective source corners and combines corner gradients,
 low-contrast glyph smoothing and a gradual correction near block boundaries.
 It leaves luma glyphs of 4×4 and smaller unchanged during smoothing, and uses
@@ -112,6 +152,51 @@ macroblocks) keep the BRC1-based wrappers, which decode faster there. Set
 `Encoder.LegacySmooth` to write the earlier wrappers at every quality; all of
 them and BSM1 remain readable. See [the BSM2 layout](docs/BRC1.md#bsm2-smooth-container)
 and [measurements against BSM1](docs/performance.md#implicit-gradient-glyphs-and-direct-corner-layout).
+
+By default, `-smooth` also stores the pattern of each macroblock-sized
+two-tone glyph at a smaller size when that costs little accuracy: an 8×8
+pattern as 8×8, 4×4 or 2×2, and a 4×4 pattern as 4×4 or 2×2. The decoder
+enlarges it with bilinear blending, which softens the boundary. The encoder
+chooses per glyph by squared error plus a bit cost that grows with the
+quality's quantization step. On the sample images this saves about 8–9% of
+bytes at equal PSNR and 4–5% at equal SSIM; at the same quality setting files
+are typically 2–13% smaller. Encoding takes about 8–14% longer. Choose the
+sizes by hand with `-optimize`:
+
+```sh
+./Babe 1.jpg 10 -smooth -optimize none 1.png     # full patterns, as before
+./Babe 1.jpg 10 -smooth -optimize 8_4 1.png      # every 8x8 pattern as 4x4
+./Babe 1.jpg 10 -smooth -optimize 8_4@10 4_2@5   # only boundaries of at most 10 / 5 pixel edges
+```
+
+Supported pairs are `8_4`, `8_2` and `4_2` (there are no 16×16 glyphs; larger
+areas use gradients). By default `-smooth` also lets two-tone glyphs store their
+boundary as a straight line between two points on the glyph's border,
+rendered with anti-aliased edges. On the sample images this saves about
+1.5–2% at equal PSNR below quality 21 and little above, and makes encoding
+about 50% slower. `-optimize nolines` turns lines off, `-optimize none` turns
+off both lines and smaller masks, and `-optimize lines` adds lines to
+explicit sizes such as `8_4`. In Go, set `Encoder.GlyphDownscaleAuto`, or
+`Encoder.GlyphDownscale` and `Encoder.GlyphDownscaleEdge`. Older decoders
+cannot read files with downscaled patterns.
+
+With 8×8 macroblocks (quality below 21), `-smooth` decoding also aligns
+colour edges with luma edges. A chroma block there is usually a single colour,
+so where a luma edge crosses it, one side would take the other side's hue,
+leaving coloured bands and protruding rectangles along the edge. The decoder
+applies a guided filter (radius 3) that models chroma as a linear function of
+luma in each small window. This changes no stored data; on the sample images
+it saves about 2.6% at equal RGB PSNR and 3.7% at equal chroma PSNR, and adds
+roughly 8–18 ms to decoding a 1920×1080 image.
+
+Corner and glyph smoothing need 8×8 macroblocks. For 4×4 macroblocks
+(qualities 21–50), `-smooth` decoding instead removes the block grid in flat
+areas: each 4×4 cell whose values span at most 30 levels is shifted towards a
+bilinear interpolation of its neighbours' mean levels, when those differ by at
+most 10. Patterns inside the cells are kept; strong steps and high-contrast
+cells are left alone. This changes no stored data. It is a visual choice:
+block means are accurate, so it costs about 0.18 dB PSNR and 0.002 SSIM on
+the sample images, and a few milliseconds of decoding per megapixel.
 
 The earlier selective corners use BGC2 or the compact BGC3 representation,
 whichever is smaller. BGC3 separates flags and per-channel residuals for range
@@ -230,6 +315,11 @@ for the method and limitations.
 ```sh
 go run ./cmd/qualitycurve -input samples/source.jpg > /tmp/babe-quality.csv
 ```
+
+With `-smooth`, q0-q10 reach below the rest of the scale for very small
+files: the split thresholds keep growing at the coarsest level steps, so a
+320×320 portrait takes about 170 bytes at q0, 250 at q4 and 500 at q10;
+q10-q100 cover the earlier q0-q100.
 
 ## Benchmark comparison
 

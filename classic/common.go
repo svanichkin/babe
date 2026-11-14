@@ -930,25 +930,23 @@ func canUseBigBlockChannel(plane []uint8, stride, height, x0, y0 int, spread int
 		return int32(maxV)-int32(minV) < spread
 	}
 
+	if spread > 255 {
+		return true // no byte range can reach it
+	}
+	// Branch-free row extremes; the early exit only needs row granularity.
 	minV := plane[y0*stride+x0]
 	maxV := minV
-
 	for yy := 0; yy < macroBlock; yy++ {
-		row := (y0+yy)*stride + x0
-		for xx := 0; xx < macroBlock; xx++ {
-			v := plane[row+xx]
-			if v < minV {
-				minV = v
-			} else if v > maxV {
-				maxV = v
-			}
-			if int32(maxV)-int32(minV) >= spread {
-				return false
-			}
+		row := plane[(y0+yy)*stride+x0 : (y0+yy)*stride+x0+macroBlock]
+		for _, v := range row {
+			minV = min(minV, v)
+			maxV = max(maxV, v)
+		}
+		if int32(maxV)-int32(minV) >= spread {
+			return false
 		}
 	}
-
-	return int32(maxV)-int32(minV) < spread
+	return true
 }
 
 // encodeBlockPlane encodes a single block for one planar channel:

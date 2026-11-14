@@ -21,8 +21,9 @@ func TestSmoothReadsBSM1Gradients(t *testing.T) {
 	}
 	d := NewDecoder()
 	for _, tc := range []struct{ mode, hash string }{
-		{"smooth", "1675db7a085ff1d0f04c0deefb7cdd5782fd0b192871982d9e0042505851e946"},
-		{"raw", "7bf70268c5cb893bea2b1c075ee9672eaf54ff4cd1c0cea28ddebd7e7436ebe5"},
+		// Updated when luma-guided chroma was added to -smooth decoding.
+		{"smooth", "26bf7622e95b5258cd9700063ba678085802e0ade46aef9c35f6fad4f6c52c80"},
+		{"raw", "3b2305bb0d9516afa6554a0cf1889f2d0cd6910bf54122c5f82e8a578035fa99"},
 		{"glyphs", "bc371600ade492b5952123079469f0307f83ab168d49a499e04d53623095f8ff"},
 	} {
 		d.Smooth, d.Dither2, d.GlyphsOnly = true, tc.mode == "raw", tc.mode == "glyphs"
@@ -80,7 +81,7 @@ func TestSmoothGradientSkipsSourceAnalysis(t *testing.T) {
 		}
 		plan := makeSmoothGradientPlan(g, gradients, mesh, 32)
 		for _, rows := range g.bandRows {
-			blocks, err := encodeSmoothBlocks(nil, g.w, g, rows, false, 32, 0, 0, plan, nil)
+			blocks, err := encodeSmoothBlocks(nil, g.w, g, rows, false, 32, 0, 0, plan, glyphDownscale{}, nil)
 			if err != nil || len(blocks) != 0 {
 				t.Fatalf("macro %d rows %v: %d blocks, %v", macro, rows, len(blocks), err)
 			}
@@ -92,6 +93,8 @@ func TestSmoothGradientSkipsSourceAnalysis(t *testing.T) {
 // boundaries and scratch reuse after changing both dimensions and gradients.
 func TestSmoothImplicitGlyphsMatchLegacy(t *testing.T) {
 	e, legacy := NewEncoder(), NewEncoder()
+	e.LegacyBSM2 = true      // these tests cover the BSM2 container
+	legacy.LegacyBSM2 = true // these tests cover the BSM2 container
 	legacy.LegacySmooth = true
 	d, ref := NewDecoder(), NewDecoder()
 	for _, dims := range []image.Point{{256, 256}, {772, 520}, {67, 53}, {128, 128}} {
@@ -142,6 +145,7 @@ func TestSmoothImplicitGlyphsMatchLegacy(t *testing.T) {
 
 func TestSmoothRejectsInvalidGradientCount(t *testing.T) {
 	e := NewEncoder()
+	e.LegacyBSM2 = true // these tests cover the BSM2 container
 	e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
 	data, err := e.Encode(smoothTestImage(128, 128), 10, false)
 	if err != nil {
@@ -167,6 +171,7 @@ func TestSmoothImplicitGlyphsRawEncoderFallback(t *testing.T) {
 			var pixels [2][]byte
 			for i := range pixels {
 				e := NewEncoder()
+				e.LegacyBSM2 = true // these tests cover the BSM2 container
 				e.LegacySmooth = i != 0
 				e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
 				e.DitherPatterns, e.SimplifyPatterns = !simplify, simplify

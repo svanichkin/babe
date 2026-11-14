@@ -121,6 +121,28 @@ func (e *ctxEncoder) finish() []byte {
 	return e.out
 }
 
+// finishShort ends the stream in as few bytes as possible: it moves low to
+// the value in [low, low+range) with the most trailing zero bits, flushes,
+// and drops the trailing zero bytes, which the decoder reads back as padding.
+func (e *ctxEncoder) finishShort() []byte {
+	for k := 32; k > 0; k-- {
+		mask := uint64(1)<<k - 1
+		if v := (e.low + mask) &^ mask; v-e.low < uint64(e.rng) {
+			e.low = v
+			break
+		}
+	}
+	for i := 0; i < 5; i++ {
+		e.shift()
+	}
+	// At most the five flushed bytes, so the decoder never reads more than
+	// nine bytes of padding (see err).
+	for i := 0; i < 5 && len(e.out) > 0 && e.out[len(e.out)-1] == 0; i++ {
+		e.out = e.out[:len(e.out)-1]
+	}
+	return e.out
+}
+
 type ctxDecoder struct {
 	rng, code uint32
 	src       []byte
@@ -149,15 +171,16 @@ func (d *ctxDecoder) next() byte {
 
 func (d *ctxDecoder) err() error {
 	// The encoder's final flush emits four bytes that the decoder may never
-	// read; reading more than that many past the end means corruption.
-	if d.overrun > 4 {
+	// read, and finishShort drops up to five trailing zero bytes; reading
+	// more than that past the end means corruption.
+	if d.overrun > 9 {
 		return errCtxStream
 	}
 	return nil
 }
 
 func (d *ctxDecoder) decode(m *bitModel) uint32 {
-	bound := (d.rng >> 16) * uint32(m.prob)
+	bound := (d.rng >> 16) * m.p()
 	var bit uint32
 	if d.code < bound {
 		d.rng = bound

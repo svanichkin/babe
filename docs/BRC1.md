@@ -240,7 +240,7 @@ allows 2×2. Multibyte integers are big-endian.
 | 0 | 4 | ASCII `BSM2` (or legacy `BSM1`) |
 | 4 | 18 | BRC1 payload header; the lossless flag is invalid |
 | 22 | 4 | CRC32/IEEE of every following byte |
-| 26 | 1 | Flags: bit 0 gradients, bit 1 corners; other bits invalid |
+| 26 | 1 | Flags: bit 0 gradients, bit 1 corners, bits 2–5 downscaled masks, bit 6 line patterns (BSM2 only); bit 7 invalid |
 | 27 | 1 | Corner minimum block side |
 | 28 | 3 | Level step for Y, Cb, Cr (1–128) |
 | 31 | 4 | Gradient block count |
@@ -288,6 +288,50 @@ a state is the decoded bit inside the block, whether the reconstructed pixel
 outside it is nearer the foreground than the background, or unavailable.
 Pattern blocks must contain both levels. The decoder rebuilds BRC1 streams
 only where needed; the reconstructed planes equal BRC1 decoding.
+
+### Downscaled pattern masks
+
+Flag bits 2–5 (BSM2 only) let an `n×n` two-tone block store its pattern as a
+smaller `m×m` mask. Bit 2: 8×8 masks as 4×4. Bit 3: 8×8 masks as 2×2. Bit 4:
+4×4 masks as 2×2. Bit 5 (choice): each two-tone block of a listed size codes
+a flag (one model per size class) telling whether its mask is downscaled;
+with bits 2 and 3 both set, a downscaled 8×8 block codes a second flag, 0 for
+4×4 and 1 for 2×2. Bits 2 and 3 together without bit 5, or bit 5 without a
+size, are invalid. Without bit 5, every two-tone block of a listed size is
+downscaled. These flags apply to all channels and come right after the
+contrast, before the mask bits.
+
+A downscaled mask is coded like a full mask of its own size (size class of
+`m`), except that the outside states sample the row above at the centre
+column of each cell (`x0 + i×f + f/2`, `f = n/m`), plus the pixels left of and
+right of the block, and the column left at each cell's centre row. It must
+contain both levels. The block is reconstructed by bilinear enlargement:
+for pixel `p`, `t = 2p + 1 − f`; if `t < 0` both taps are cell 0 with weight
+0; otherwise `i0 = t / (2f)`, `w = t mod 2f`, `i1 = i0 + 1`, clamped to the
+last cell (weight 0). With the two weights per axis, `num` is the sum of the
+four weight products over the set cells (out of `4f²`), and the pixel is
+`bg + ((fg − bg) × num + 2f²) >> log2(4f²)`. The values feed later contexts and
+corner selection like any reconstructed pixel. When the payload must be
+rebuilt as BRC1, a downscaled mask is expanded by repetition.
+
+The current encoder's `-smooth` default sets bit 5 with bits 2 and 3 for 8×8
+macroblocks or bit 4 for 4×4 macroblocks, and picks, per block, the mask side
+with the least squared source error plus `λ × step² × m²`, where step is the
+channel's level step and `λ` is 1 for 8×8 and 4 for 4×4 macroblocks.
+
+### Line patterns
+
+With flag bit 6, every two-tone 4×4 or 8×8 block codes, right after its
+contrast, a flag (one model per size class): 1 means its boundary is a
+straight line, and replaces the downscale flags and mask bits. Two perimeter
+points follow as equiprobable bits (4 bits each for 4×4, 5 for 8×8). Point
+`k` of an `n×n` block is `(k, 0)` for `k < n`, `(n, k−n)` for `k < 2n`,
+`(3n−k, n)` for `k < 3n`, else `(0, 4n−k)`. The points must differ and must
+not lie on the same block side. With coordinates scaled by 8, a sample
+`(px, py)` is foreground when `(Bx−Ax)(py−Ay) − (By−Ay)(px−Ax) > 0`. The
+block's hard mask tests pixel centres `(8x+4, 8y+4)` and must contain both
+levels. Each pixel is reconstructed from its coverage `c` of the 16 samples
+`(8x+2i+1, 8y+2j+1)`, `i, j` in 0–3: `bg + ((fg − bg)×c + 8) / 16`.
 
 ### Implicit luma glyphs in BSM2
 

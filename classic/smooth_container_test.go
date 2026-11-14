@@ -37,6 +37,7 @@ func TestSmoothContainerMatchesLegacy(t *testing.T) {
 				for _, opts := range [][2]bool{{true, true}, {true, false}, {false, true}} {
 					encode := func(legacy bool) []byte {
 						e := NewEncoder()
+						e.LegacyBSM2 = true // these tests cover the BSM2 container
 						e.SparseCorners, e.LargeGradients, e.CornerMinSize = opts[0], opts[1], 5
 						e.LegacySmooth = legacy
 						data, err := e.Encode(img, q, bw)
@@ -78,6 +79,8 @@ func TestSmoothContainerParallelMatchesSerial(t *testing.T) {
 	img := smoothTestImage(1100, 700)
 	for _, q := range []int{0, 10, 30} {
 		serial, parallel := NewEncoder(), NewEncoder()
+		serial.LegacyBSM2 = true   // these tests cover the BSM2 container
+		parallel.LegacyBSM2 = true // these tests cover the BSM2 container
 		serial.Parallel = false
 		for _, e := range []*Encoder{serial, parallel} {
 			e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
@@ -104,6 +107,7 @@ func TestSmoothContainerParallelMatchesSerial(t *testing.T) {
 func TestSmoothContainerRejectsDamage(t *testing.T) {
 	img := smoothTestImage(96, 80)
 	e := NewEncoder()
+	e.LegacyBSM2 = true // these tests cover the BSM2 container
 	e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
 	data, err := e.Encode(img, 5, false)
 	if err != nil {
@@ -132,5 +136,136 @@ func TestSmoothContainerRejectsDamage(t *testing.T) {
 		d := NewDecoder()
 		d.Smooth = it%2 == 0
 		_, _ = d.Decode(broken, false)
+	}
+}
+
+// Downscaled pattern masks must reconstruct identically in the encoder,
+// which selects corners from its reconstruction, and the decoder.
+func TestSmoothGlyphDownscale(t *testing.T) {
+	configs := []struct {
+		name string
+		set  func(e *Encoder)
+	}{
+		{"auto", func(e *Encoder) { e.GlyphDownscaleAuto = true }},
+		{"lines", func(e *Encoder) { e.PatternLines = true }},
+		{"auto lines", func(e *Encoder) { e.GlyphDownscaleAuto, e.PatternLines = true, true }},
+		{"8_4 lines", func(e *Encoder) { e.GlyphDownscale[8], e.PatternLines = 4, true }},
+		{"8_4", func(e *Encoder) { e.GlyphDownscale[8] = 4 }},
+		{"8_2 4_2", func(e *Encoder) { e.GlyphDownscale[8], e.GlyphDownscale[4] = 2, 2 }},
+		{"8_4@10 4_2@5", func(e *Encoder) {
+			e.GlyphDownscale[8], e.GlyphDownscale[4] = 4, 2
+			e.GlyphDownscaleEdge[8], e.GlyphDownscaleEdge[4] = 10, 5
+		}},
+	}
+	downscaled := 0
+	defer func() {
+		if downscaled == 0 {
+			t.Fatal("no image used downscaled masks")
+		}
+	}()
+	for _, dims := range []image.Point{{33, 17}, {64, 64}, {130, 66}, {301, 203}} {
+		img := smoothTestImage(dims.X, dims.Y)
+		for _, q := range []int{0, 5, 15, 25, 40} {
+			for _, cfg := range configs {
+				e := NewEncoder()
+				e.LegacyBSM2 = true // these tests cover the BSM2 container
+				e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
+				cfg.set(e)
+				data, err := e.Encode(img, q, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(data[:4]) != smoothMagic {
+					continue
+				}
+				plain := NewEncoder()
+				plain.LegacyBSM2 = true // these tests cover the BSM2 container
+				plain.SparseCorners, plain.LargeGradients, plain.CornerMinSize = true, true, 5
+				if ref, err := plain.Encode(img, q, false); err == nil && len(ref) != len(data) {
+					downscaled++
+				}
+				res, err := unpackSmooth(&smoothScratch{}, data, nil, false, false)
+				if err != nil {
+					t.Fatalf("%v q%d %s: %v", dims, q, cfg.name, err)
+				}
+				for c, plane := range res.planes {
+					if plane != nil && !bytes.Equal(plane, e.smooth.states[c].rec) {
+						t.Fatalf("%v q%d %s: channel %d differs from the encoder", dims, q, cfg.name, c)
+					}
+				}
+				serial, parallel := NewDecoder(), NewDecoder()
+				serial.Smooth, parallel.Smooth, serial.Parallel = true, true, false
+				a, err := serial.Decode(data, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := parallel.Decode(data, false)
+				if err != nil || !bytes.Equal(a.Pix, b.Pix) {
+					t.Fatalf("%v q%d %s: parallel mismatch %v", dims, q, cfg.name, err)
+				}
+			}
+		}
+	}
+}
+
+func TestGlyphDownscaleFlags(t *testing.T) {
+	for _, f := range []byte{0, 4, 8, 16, 4 | 16, 4 | 32, 12 | 32, 12 | 16 | 32, 16 | 32, 64, 12 | 32 | 64, 16 | 32 | 64} {
+		d, err := glyphDownscaleFromFlags(f)
+		if err != nil {
+			t.Fatalf("flags %d rejected: %v", f, err)
+		}
+		if d.flags() != f {
+			t.Fatalf("flags %d round trip to %d", f, d.flags())
+		}
+	}
+	for _, f := range []byte{12, 32, 12 | 16} {
+		if _, err := glyphDownscaleFromFlags(f); err == nil {
+			t.Fatalf("flags %d accepted", f)
+		}
+	}
+	// A set downscale bit changes the coded stream's meaning, so the
+	// container must not decode as another layout; it may fail or differ,
+	// but it must not panic.
+	img := smoothTestImage(64, 64)
+	e := NewEncoder()
+	e.LegacyBSM2 = true // these tests cover the BSM2 container
+	e.SparseCorners, e.LargeGradients, e.CornerMinSize, e.GlyphDownscaleAuto = true, true, 5, true
+	data, err := e.Encode(img, 5, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []byte{128} {
+		bad := bytes.Clone(data)
+		bad[26] |= f
+		binary.BigEndian.PutUint32(bad[22:], crc32.ChecksumIEEE(bad[26:]))
+		if _, err := NewDecoder().Decode(bad, false); err == nil {
+			t.Fatalf("unknown flag %d accepted", f)
+		}
+	}
+}
+
+func TestUpscaleKernels(t *testing.T) {
+	for _, ns := range [][2]int{{8, 4}, {8, 2}, {4, 2}} {
+		n, low := ns[0], ns[1]
+		k := upscaleKernels[n][low]
+		for i := 0; i < n*n; i++ {
+			if sum := k.w[i][0] + k.w[i][1] + k.w[i][2] + k.w[i][3]; sum != 1<<k.shift {
+				t.Fatalf("%d->%d pixel %d weights sum to %d", n, low, i, sum)
+			}
+		}
+		// Every mask reconstructs to fg on its set cells' centres region and
+		// stays within [bg, fg].
+		for bits := uint64(1); bits < 1<<(low*low)-1 && bits < 4096; bits++ {
+			var out [64]byte
+			upscaleBlock(n, low, bits, 200, 40, &out)
+			for i := 0; i < n*n; i++ {
+				if out[i] < 40 || out[i] > 200 {
+					t.Fatalf("%d->%d mask %b: value %d out of range", n, low, bits, out[i])
+				}
+			}
+			if exp := expandMask(bits, low, n); boundaryLength(exp, n) == 0 {
+				t.Fatalf("expanded mask %b lost its boundary", bits)
+			}
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"math"
 	"testing"
 )
 
@@ -159,5 +160,92 @@ func TestStitchLargeGradientBoundaries(t *testing.T) {
 	out = stitchLargeGradients(plane, sizes, w, h, true)
 	if out[8*w+15] != 100 || out[8*w+16] != 220 {
 		t.Fatal("strong edge was smoothed")
+	}
+}
+
+// referenceGradientPlane is the direct per-pixel check that
+// verifyGradientPlane replaces.
+func referenceGradientPlane(plane []byte, w int, b largeGradient, limit float64, maxError int) bool {
+	var errSum int64
+	for y := b.y; y < b.y+b.size; y++ {
+		for x := b.x; x < b.x+b.size; x++ {
+			d := int(plane[y*w+x]) - int(gradientAt(b, x, y))
+			if d < 0 {
+				d = -d
+			}
+			errSum += int64(d * d)
+			if d > maxError || errSum > int64(limit)*int64(b.size*b.size) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func TestGradientPlanePrefilterAndVerification(t *testing.T) {
+	const w, h = 512, 512
+	var state uint32 = 2463534242
+	next := func() uint32 {
+		state ^= state << 13
+		state ^= state >> 17
+		state ^= state << 5
+		return state
+	}
+	plane := make([]byte, w*h)
+	for trial := 0; trial < 40; trial++ {
+		// Planes with varying slopes, noise and clipping.
+		base, gx, gy := float64(next()%256), float64(int(next()%9)-4)/4, float64(int(next()%9)-4)/4
+		noise := int(next() % 24)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				v := base + gx*float64(x%256) + gy*float64(y%256)
+				if noise > 0 {
+					v += float64(int(next()%uint32(2*noise+1)) - noise)
+				}
+				plane[y*w+x] = byte(max(0, min(255, int(v))))
+			}
+		}
+		stats := makeGradientTileSums(plane, w, h, trial%2 == 0)
+		for _, size := range []int{16, 32, 64, 128, 256} {
+			for k := 0; k < 8; k++ {
+				x0, y0 := int(next()%uint32(w/size))*size, int(next()%uint32(h/size))*size
+				b := largeGradient{x: x0, y: y0, size: size}
+				for i := range b.corners {
+					b.corners[i] = byte(next())
+				}
+				for _, lim := range [][2]int{{5, 10}, {16, 18}, {36, 26}} {
+					limit, maxError := float64(lim[0]), lim[1]
+					if got, want := verifyGradientPlane(plane, w, b, limit, maxError), referenceGradientPlane(plane, w, b, limit, maxError); got != want {
+						t.Fatalf("trial %d %+v: verify %v, reference %v", trial, b, got, want)
+					}
+					// The fitted plane: the prefilter may only reject what fails.
+					sum, sx, sy, sq := stats.moments(x0, y0, size)
+					mean := sum / float64(size*size)
+					denom := float64(size*size) * float64(size*size-1) / 3
+					dx, dy := sx*float64(size-1)/denom, sy*float64(size-1)/denom
+					p := largeGradient{x: x0, y: y0, size: size}
+					inRange := true
+					for i, v := range [4]float64{mean - dx - dy, mean + dx - dy, mean - dx + dy, mean + dx + dy} {
+						inRange = inRange && v >= 0 && v <= 255
+						p.corners[i] = byte(max(0, min(255, int(math.Round(v)))))
+					}
+					if inRange && planeCannotFit(sum, sx, sy, sq, size, limit) && referenceGradientPlane(plane, w, p, limit, maxError) {
+						t.Fatalf("trial %d %+v: prefilter rejected a passing plane", trial, p)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestGradientReciprocalDivision(t *testing.T) {
+	for size := 2; size <= 256; size++ {
+		den := (size - 1) * (size - 1)
+		inv := (uint64(1)<<40)/uint64(den) + 1
+		for v := 0; v < 256*den; v++ {
+			if int((uint64(v)*inv)>>40) != v/den {
+				t.Fatalf("size %d: %d/%d", size, v, den)
+			}
+		}
 	}
 }

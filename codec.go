@@ -13,6 +13,9 @@ func NewEncoder() *Encoder {
 	return classic.NewEncoder()
 }
 
+// SetFilmGrain sets the strength of the decoded film grain (0: none).
+func SetFilmGrain(v float64) { classic.SetFilmGrain(v) }
+
 func NewDecoder() *Decoder {
 	return classic.NewDecoder()
 }

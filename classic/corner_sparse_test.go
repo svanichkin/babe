@@ -24,6 +24,7 @@ func TestSparseCornersRoundTrip(t *testing.T) {
 					continue
 				}
 				e := NewEncoder()
+				e.LegacyBSM2 = true // these tests cover the BSM2 container
 				e.SparseCorners = true
 				e.CornerMinSize = 4
 				e.LegacySmooth = legacy
@@ -75,6 +76,7 @@ func TestSparseCornersRejectInvalidFlags(t *testing.T) {
 		img.Pix[i] = 255
 	}
 	e := NewEncoder()
+	e.LegacyBSM2 = true // these tests cover the BSM2 container
 	e.SparseCorners = true
 	e.LegacySmooth = true
 	data, err := e.Encode(img, 10, false)
@@ -119,6 +121,7 @@ func TestSparseCornersRespectBlockSize(t *testing.T) {
 		}
 	}
 	e := NewEncoder()
+	e.LegacyBSM2 = true // these tests cover the BSM2 container
 	e.SparseCorners, e.CornerMinSize = true, 9
 	e.LegacySmooth = true
 	data, err := e.Encode(img, 10, false)

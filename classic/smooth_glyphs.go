@@ -19,6 +19,193 @@ type smoothBlock struct {
 	pattern bool
 	fg, bg  uint8
 	bits    uint64 // raster order: pixel (px,py) is bit size*size-1-(py*size+px)
+	// low is the side of a downscaled pattern mask, or 0. The encoder then
+	// supplies a low x low mask in bits; after coding, bits holds its
+	// nearest-neighbour expansion to the full block.
+	low uint8
+	// line marks a line pattern from perimeter point la to lb (see
+	// pattern_line.go); bits then holds its hard mask.
+	line   bool
+	la, lb uint8
+}
+
+// glyphDownscale stores n x n pattern masks at side[n] (0: full size). The
+// decoder enlarges them bilinearly, which softens the fg/bg boundary. With
+// choice, each such pattern block codes whether it is downscaled; the
+// encoder downscales a mask when its fg/bg boundary is at most maxEdge[n]
+// pixel edges long (0: always).
+type glyphDownscale struct {
+	side    [9]uint8
+	side2   [9]uint8 // with choice: a further, smaller side (8 -> 4 -> 2)
+	maxEdge [9]int
+	choice  bool
+	// lambda, when positive, makes the encoder downscale a mask only when
+	// the added squared error is at most lambda per saved mask bit
+	// (encoder only; implies choice).
+	lambda float64
+	// lines lets two-tone blocks of 4x4 and 8x8 store a line instead of a
+	// mask; each such block codes a flag. lineCost[n] is the encoder's cost
+	// of a line in mask bits, weighed against mask bits with lambda.
+	lines    bool
+	lineCost [9]float64
+}
+
+func (d glyphDownscale) enabled() bool { return d.side[4] != 0 || d.side[8] != 0 }
+
+// Container flag bits 2-5.
+func (d glyphDownscale) flags() byte {
+	var f byte
+	switch d.side[8] {
+	case 4:
+		f |= 4
+	case 2:
+		f |= 8
+	}
+	if d.side2[8] == 2 {
+		f |= 8
+	}
+	if d.side[4] == 2 {
+		f |= 16
+	}
+	if d.choice && d.enabled() {
+		f |= 32
+	}
+	if d.lines {
+		f |= 64
+	}
+	return f
+}
+
+func glyphDownscaleFromFlags(f byte) (glyphDownscale, error) {
+	var d glyphDownscale
+	d.choice = f&32 != 0
+	d.lines = f&64 != 0
+	switch f & 12 {
+	case 4:
+		d.side[8] = 4
+	case 8:
+		d.side[8] = 2
+	case 12:
+		// With choice, 8x8 masks may be stored at 4x4 or 2x2.
+		if !d.choice {
+			return d, fmt.Errorf("conflicting downscale flags")
+		}
+		d.side[8], d.side2[8] = 4, 2
+	}
+	if f&16 != 0 {
+		d.side[4] = 2
+	}
+	if d.choice && !d.enabled() {
+		return d, fmt.Errorf("downscale choice without sizes")
+	}
+	return d, nil
+}
+
+func maskBit(bits uint64, side, x, y int) uint64 {
+	return bits >> (side*side - 1 - (y*side + x)) & 1
+}
+
+// expandMask enlarges a low x low mask to n x n by repetition.
+func expandMask(bits uint64, low, n int) uint64 {
+	f := n / low
+	var out uint64
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			out = out<<1 | maskBit(bits, low, x/f, y/f)
+		}
+	}
+	return out
+}
+
+// boundaryLength counts horizontally and vertically adjacent pixel pairs of
+// an n x n mask that differ: the length of the fg/bg separation.
+func boundaryLength(bits uint64, n int) int {
+	count := 0
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			v := maskBit(bits, n, x, y)
+			if x+1 < n && maskBit(bits, n, x+1, y) != v {
+				count++
+			}
+			if y+1 < n && maskBit(bits, n, x, y+1) != v {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// upscaleTap maps pixel p of an n-pixel side to the two low-resolution cells
+// that bilinear interpolation blends, with the weight of the second in units
+// of 1/(2f). Cell centres sit at (i+1/2)f; positions beyond the outer centres
+// are clamped, so the block never reads its neighbours.
+func upscaleTap(p, f, low int) (int, int, int) {
+	t := 2*p + 1 - f
+	if t < 0 {
+		return 0, 0, 0
+	}
+	i0, w := t/(2*f), t%(2*f)
+	if i0 >= low-1 {
+		return low - 1, low - 1, 0
+	}
+	return i0, i0 + 1, w
+}
+
+// upscaleKernel holds, per pixel of an n x n block, the four mask cells and
+// bilinear weights of upscaleTap; the weights sum to 4f^2 = 1 << shift.
+type upscaleKernel struct {
+	shift uint
+	cell  [64][4]uint8
+	w     [64][4]int32
+}
+
+// upscaleKernels[n][low] for the supported sizes 8 -> 4, 8 -> 2 and 4 -> 2.
+var upscaleKernels = func() (t [9][9]*upscaleKernel) {
+	for _, ns := range [][2]int{{8, 4}, {8, 2}, {4, 2}} {
+		n, low := ns[0], ns[1]
+		f := n / low
+		k := &upscaleKernel{}
+		for 1<<k.shift < 4*f*f {
+			k.shift++
+		}
+		for py := 0; py < n; py++ {
+			j0, j1, wy := upscaleTap(py, f, low)
+			for px := 0; px < n; px++ {
+				i0, i1, wx := upscaleTap(px, f, low)
+				i := py*n + px
+				k.cell[i] = [4]uint8{uint8(j0*low + i0), uint8(j0*low + i1), uint8(j1*low + i0), uint8(j1*low + i1)}
+				k.w[i] = [4]int32{int32((2*f - wx) * (2*f - wy)), int32(wx * (2*f - wy)), int32((2*f - wx) * wy), int32(wx * wy)}
+			}
+		}
+		t[n][low] = k
+	}
+	return
+}()
+
+// upscaleBlock reconstructs an n x n block from a low x low mask into out,
+// in raster order. fg > bg.
+func upscaleBlock(n, low int, bits uint64, fg, bg uint8, out *[64]byte) {
+	k := upscaleKernels[n][low]
+	var cells [16]int32
+	for i := 0; i < low*low; i++ {
+		cells[i] = int32(bits>>(low*low-1-i)) & 1
+	}
+	diff, half := int32(fg)-int32(bg), int32(1)<<k.shift>>1
+	for i := 0; i < n*n; i++ {
+		c, w := &k.cell[i], &k.w[i]
+		num := w[0]*cells[c[0]] + w[1]*cells[c[1]] + w[2]*cells[c[2]] + w[3]*cells[c[3]]
+		out[i] = byte(int32(bg) + (diff*num+half)>>k.shift)
+	}
+}
+
+// writeUpscaled reconstructs a downscaled pattern block into rec.
+func (st *smoothChannelState) writeUpscaled(x0, y0, n, low int, bits uint64, fg, bg uint8) {
+	var block [64]byte
+	upscaleBlock(n, low, bits, fg, bg, &block)
+	w := st.geo.w
+	for py := 0; py < n; py++ {
+		copy(st.rec[(y0+py)*w+x0:(y0+py)*w+x0+n], block[py*n:py*n+n])
+	}
 }
 
 type smoothGeometry struct {
@@ -56,6 +243,7 @@ type levelMap struct {
 	step, kmax int
 	idx        [256]uint8
 	lvl        [256]uint8
+	near       [256]uint8 // the nearest level's index
 }
 
 func newLevelMap(step int) levelMap {
@@ -69,6 +257,7 @@ func newLevelMap(step int) levelMap {
 			k = m.kmax
 		}
 		m.idx[v] = byte(k)
+		m.near[v] = byte(min((v+step/2)/step, m.kmax))
 	}
 	return m
 }
@@ -76,6 +265,7 @@ func newLevelMap(step int) levelMap {
 func (m *levelMap) valid(v byte) bool { return m.lvl[m.idx[v]] == v }
 
 type smoothChannelState struct {
+	down      glyphDownscale
 	gradients *smoothGradientPlan
 	geo       smoothGeometry
 	levels    levelMap
@@ -104,6 +294,7 @@ func resetSmoothChannelState(st *smoothChannelState, geo smoothGeometry, step in
 	n := geo.cellsX * geo.cellsY
 	st.geo, st.levels = geo, newLevelMap(step)
 	st.gradients = nil
+	st.down = glyphDownscale{}
 	st.groupBig = grow(st.groupBig, geo.groupsX*geo.groupsY)
 	st.cellType, st.cellFg, st.cellCon = grow(st.cellType, n), grow(st.cellFg, n), grow(st.cellCon, n)
 	st.cellDone = grow(st.cellDone, n)
@@ -126,6 +317,9 @@ type smoothGlyphModels struct {
 	mag     [20]uintModel
 	con     [2 * 5 * 6]uintModel
 	pattern [3 * 4 * 81]bitModel
+	down    [3]bitModel
+	down2   [3]bitModel
+	line    [3]bitModel
 }
 
 func newSmoothGlyphModels() *smoothGlyphModels {
@@ -135,6 +329,9 @@ func newSmoothGlyphModels() *smoothGlyphModels {
 	resetBitModels(m.zero[:])
 	resetBitModels(m.sign[:])
 	resetBitModels(m.pattern[:])
+	resetBitModels(m.down[:])
+	resetBitModels(m.down2[:])
+	resetBitModels(m.line[:])
 	for i := range m.mag {
 		resetBitModels(m.mag[i][:])
 	}
@@ -167,6 +364,15 @@ func (s *symCoder) uint(m *uintModel, v uint32) uint32 {
 }
 
 // signed codes v with a zero flag, a sign and magnitude-1.
+// direct codes v in n equiprobable bits.
+func (s *symCoder) direct(v uint32, n int) uint32 {
+	if s.e != nil {
+		s.e.encodeDirect(v, n)
+		return v
+	}
+	return s.d.decodeDirect(n)
+}
+
 func (s *symCoder) signed(zero, sign *bitModel, mag *uintModel, v int) int {
 	var nz uint32
 	if v != 0 {
@@ -397,65 +603,143 @@ func (st *smoothChannelState) codeBlock(sc *symCoder, m *smoothGlyphModels, band
 			return errCtxStream
 		}
 
-		sizeClass := 0
-		switch n {
-		case 4:
-			sizeClass = 1
-		case 8:
-			sizeClass = 2
-		}
-		models := m.pattern[sizeClass*4*81 : (sizeClass+1)*4*81]
-		// States outside the block: row above from x0-1 to x0+n, column left.
-		var above [10]uint32
-		var left [8]uint32
-		for i := 0; i < n+2; i++ {
-			above[i] = st.pixelState(x0-1+i, y0-1, b.fg, b.bg, band)
-		}
-		for i := 0; i < n; i++ {
-			left[i] = st.pixelState(x0-1, y0+i, b.fg, b.bg, band)
-		}
-		// grid holds decoded bits with a one-pixel frame of outside states;
-		// the right frame column is unavailable (2).
-		var grid [9][10]uint32 // only n+1 rows and n+2 columns are used
-		copy(grid[0][:n+2], above[:n+2])
-		for py := 0; py < n; py++ {
-			grid[py+1][0] = left[py]
-			grid[py+1][n+1] = 2
-		}
-		total := n * n
-		var out uint64
-		if d := sc.d; d != nil {
-			for py := 0; py < n; py++ {
-				up, row := &grid[py], &grid[py+1]
-				parity := (py & 1) * 2
-				for px := 0; px < n; px++ {
-					bit := d.decode(&models[(parity+px&1)*81+int(row[px]*27+up[px+1]*9+up[px]*3+up[px+2])])
-					row[px+1] = bit
-					out = out<<1 | uint64(bit)
-				}
+		sizeClassOf := func(n int) int {
+			switch n {
+			case 4:
+				return 1
+			case 8:
+				return 2
 			}
-		} else {
-			e := sc.e
-			for py := 0; py < n; py++ {
-				up, row := &grid[py], &grid[py+1]
-				parity := (py & 1) * 2
-				for px := 0; px < n; px++ {
-					bit := uint32(b.bits>>(total-1-(py*n+px))) & 1
-					e.encode(&models[(parity+px&1)*81+int(row[px]*27+up[px+1]*9+up[px]*3+up[px+2])], bit)
-					row[px+1] = bit
-					out = out<<1 | uint64(bit)
+			return 0
+		}
+		lineCoded := false
+		if st.down.lines && (n == 4 || n == 8) {
+			var v uint32
+			if b.line {
+				v = 1
+			}
+			if sc.bit(&m.line[sizeClassOf(n)], v) != 0 {
+				nb := lineIndexBits(n)
+				la := int(sc.direct(uint32(b.la), nb))
+				lb := int(sc.direct(uint32(b.lb), nb))
+				if !validLine(n, la, lb) {
+					return errCtxStream
 				}
+				mask := lineMask(n, la, lb)
+				if mask == 0 || n == 4 && mask == 1<<16-1 || n == 8 && mask == ^uint64(0) {
+					return errCtxStream
+				}
+				st.writeLine(x0, y0, n, la, lb, b.fg, b.bg)
+				b.bits, b.line, b.la, b.lb, b.low = mask, true, uint8(la), uint8(lb), 0
+				lineCoded = true
 			}
 		}
-		b.bits = out
-		if out == 0 || out == 1<<total-1 && total < 64 || total == 64 && out == ^uint64(0) {
-			// A pattern block always has both levels in this format.
-			return errCtxStream
+		if sc.e != nil && b.line && !lineCoded {
+			return fmt.Errorf("unexpected line pattern")
+		}
+		if !lineCoded {
+			b.line = false
+			// side is the coded mask side; a downscaled mask covers f x f pixels
+			// per bit.
+			side := n
+			if low := int(st.down.side[n]); low != 0 {
+				use := true
+				if st.down.choice {
+					var v uint32
+					if b.low != 0 {
+						v = 1
+					}
+					use = sc.bit(&m.down[sizeClassOf(n)], v) != 0
+					if low2 := int(st.down.side2[n]); use && low2 != 0 {
+						v = 0
+						if int(b.low) == low2 {
+							v = 1
+						}
+						if sc.bit(&m.down2[sizeClassOf(n)], v) != 0 {
+							low = low2
+						}
+					}
+				} else if sc.e != nil && int(b.low) != low {
+					return fmt.Errorf("pattern not downscaled")
+				}
+				if use {
+					side = low
+				}
+			}
+			if sc.e != nil && b.low != 0 && int(b.low) != side {
+				return fmt.Errorf("unexpected downscaled pattern")
+			}
+			f := n / side
+			models := m.pattern[sizeClassOf(side)*4*81 : (sizeClassOf(side)+1)*4*81]
+			// States outside the block: the row above, from the pixel left of the
+			// block to the one right of it, and the column left. Inner positions
+			// sample the centre of each cell.
+			var above [10]uint32
+			var left [8]uint32
+			for i := 0; i < side+2; i++ {
+				px := x0 + (i-1)*f + f/2
+				switch i {
+				case 0:
+					px = x0 - 1
+				case side + 1:
+					px = x0 + n
+				}
+				above[i] = st.pixelState(px, y0-1, b.fg, b.bg, band)
+			}
+			for i := 0; i < side; i++ {
+				left[i] = st.pixelState(x0-1, y0+i*f+f/2, b.fg, b.bg, band)
+			}
+			// grid holds decoded bits with a one-pixel frame of outside states;
+			// the right frame column is unavailable (2).
+			var grid [9][10]uint32 // only side+1 rows and side+2 columns are used
+			copy(grid[0][:side+2], above[:side+2])
+			for py := 0; py < side; py++ {
+				grid[py+1][0] = left[py]
+				grid[py+1][side+1] = 2
+			}
+			total := side * side
+			var out uint64
+			if d := sc.d; d != nil {
+				for py := 0; py < side; py++ {
+					up, row := &grid[py], &grid[py+1]
+					parity := (py & 1) * 2
+					for px := 0; px < side; px++ {
+						bit := d.decode(&models[(parity+px&1)*81+int(row[px]*27+up[px+1]*9+up[px]*3+up[px+2])])
+						row[px+1] = bit
+						out = out<<1 | uint64(bit)
+					}
+				}
+			} else {
+				e := sc.e
+				for py := 0; py < side; py++ {
+					up, row := &grid[py], &grid[py+1]
+					parity := (py & 1) * 2
+					for px := 0; px < side; px++ {
+						bit := uint32(b.bits>>(total-1-(py*side+px))) & 1
+						e.encode(&models[(parity+px&1)*81+int(row[px]*27+up[px+1]*9+up[px]*3+up[px+2])], bit)
+						row[px+1] = bit
+						out = out<<1 | uint64(bit)
+					}
+				}
+			}
+			b.bits = out
+			if out == 0 || out == 1<<total-1 && total < 64 || total == 64 && out == ^uint64(0) {
+				// A pattern block always has both levels in this format.
+				return errCtxStream
+			}
+			if side != n {
+				st.writeUpscaled(x0, y0, n, side, out, b.fg, b.bg)
+				b.bits, b.low = expandMask(out, side, n), uint8(side)
+			} else {
+				b.low = 0
+			}
 		}
 	}
 
 	// Record the reconstructed block for later contexts.
-	if b.pattern {
+	if b.pattern && (b.low != 0 || b.line) {
+		// Written above.
+	} else if b.pattern {
 		bits, fgv, bgv := b.bits<<(64-n*n), b.fg, b.bg
 		for py := 0; py < n; py++ {
 			row := st.rec[(y0+py)*g.w+x0 : (y0+py)*g.w+x0+n]

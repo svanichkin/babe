@@ -1,0 +1,1284 @@
+package classic
+
+import (
+	"fmt"
+	"math"
+	"runtime"
+)
+
+// Error-split luma (BSM4 flag bit 3, experimental). Each 64x64 tile is a
+// binary tree: a block is filled with one value unless filling it would
+// leave too large an error, in which case it is halved across its longer
+// side (64x64 -> 64x32 -> 32x32 -> ... -> 1x1) and each half is treated
+// the same way. Blocks are clipped to the image. Per block the stream holds
+// a split bit (unless it is a single pixel) and, for a leaf, its value as a
+// correction to a prediction from the decoded pixels above and to the left.
+// Leaf values use the finer gradient level step.
+
+// A block is split when filling it would leave a mean squared error above
+// A * 2^(-q/B), or a pixel of the 3x3-smoothed source further than
+// DA * 2^(-q/DB) from the smoothed mean: the second test keeps small
+// details in large blocks, and the smoothing keeps single noisy pixels from
+// splitting them.
+//
+// Both limits scale with the block: by side/8 raised to bsm4SplitSizePow.
+// It is negative, so large blocks are checked strictly and keep their
+// details, while small blocks may deviate more instead of splitting further.
+//
+// Tuned at quality 0 for the most detail per byte (SSIM): the per-pixel test
+// decides, the squared-error limit only catches broad changes.
+var bsm4SplitA, bsm4SplitB = 6400.0, 12.0
+var bsm4SplitDA, bsm4SplitDB = 26.0, 20.0
+var bsm4SplitSizePow = -0.5
+
+// bsm4SplitSmallCap caps that factor so that blocks under 8x8 (4x4 down to
+// 2x1) are not let off much more lightly than 8x8 and keep small details;
+// 0 disables the cap.
+var bsm4SplitSmallCap = 0.0
+
+// bsm4SplitStepScale scales the level step into the step of filled block
+// values (stored as the header's gradient step). The vertex rendering blends
+// neighbouring values, so a coarse step costs little detail.
+var bsm4SplitStepScale = 1.0
+
+func bsm4SplitStep(step int) int {
+	return max(1, min(128, int(float64(step)*bsm4SplitStepScale+0.5)))
+}
+
+// bsm4ChromaStepDiv divides the level step of split chroma: with the cap
+// below, chroma needs fine levels to stay close to its prediction.
+var bsm4ChromaStepDiv = 2
+
+// bsm4SplitStepFor is the level step of split channel k.
+func bsm4SplitStepFor(step, k int) int {
+	s := bsm4SplitStep(step)
+	if k > 0 {
+		s = max(1, s/bsm4ChromaStepDiv)
+	}
+	return s
+}
+
+// bsm4SplitChroma scales both limits for Cb and Cr.
+var bsm4SplitChroma = 4.0
+
+func bsm4SplitThreshold(q int) float64 { return bsm4SplitThresholdF(float64(q)) }
+
+func bsm4SplitMaxDiff(q int) float64 { return bsm4SplitMaxDiffF(float64(q)) }
+
+func bsm4SplitThresholdF(q float64) float64 {
+	return bsm4SplitA * math.Pow(2, -q/bsm4SplitB)
+}
+
+func bsm4SplitMaxDiffF(q float64) float64 {
+	return bsm4SplitDA * math.Pow(2, -q/bsm4SplitDB)
+}
+
+// bsm4Quality maps the quality scale to the split tuning: q 10-100 cover
+// the earlier 0-100 (slightly compressed), and q 0-10 extend it below: the
+// thresholds keep growing (to -32, about 3x the earlier q0 limits, some
+// 170 bytes for a 320x320 portrait) with the coarsest level steps.
+func bsm4Quality(q int) float64 {
+	if q < 10 {
+		return float64(q-10) * bsm4LowStretch / 10
+	}
+	return float64(q-10) * 100 / 90
+}
+
+// bsm4LowStretch is how far below the earlier q0 the scale reaches.
+var bsm4LowStretch = 32.0
+
+const bsm4SplitDepths = 13 // 64x64 to 1x1 in halvings
+
+// Experiments on the coding of error-split trees.
+var (
+	bsm4Excl = true // a leaf never repeats its leaf sibling (with a plan)
+	// bsm4ExclLuma makes joint leaf siblings differ in luma: the plan drops
+	// children with equal luma, and luma excludes the sibling's.
+	bsm4ExclLuma = true
+	// bsm4LumaRDQ is the estimated bits of a nonzero luma correction: a leaf
+	// keeps the predicted luma unless the error saved pays for them.
+	bsm4LumaRDQ = 4.0
+)
+
+// splitSib describes a coded node to its second sibling: state 0 for none
+// (or not a sibling), 1 for a leaf with level indices v, 2 for a split.
+type splitSib struct {
+	state int
+	v     [3]int
+}
+
+// splitNode codes (or decodes) the block (x, y, w, h) at depth. sib is the
+// first sibling when this is the second child.
+func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitSib, error) {
+	ch := c.ch
+	if x >= ch.w || y >= ch.h {
+		return splitSib{}, nil
+	}
+	if c.tilePlan != nil {
+		index = c.tilePlanPos
+		c.tilePlanPos++
+	}
+	cw, chh := min(w, ch.w-x), min(h, ch.h-y)
+	if cw*chh > 1 {
+		ctx := 0
+		if c.avail(x-1, y) && int(ch.size[y*ch.w+x-1]) > depth+1 {
+			ctx++
+		}
+		if c.avail(x, y-1) && int(ch.size[(y-1)*ch.w+x]) > depth+1 {
+			ctx++
+		}
+		var v uint32
+		if c.sc.e != nil {
+			if c.hasPlan() {
+				nd := c.planNode(index)
+				if bsm4JointPlan && c.inherit && nd.splitL || !(bsm4JointPlan && c.inherit) && nd.split {
+					v = 1
+				}
+			} else {
+				f := bsm4SplitFactor(cw * chh)
+				if mse, dev := c.splitError(x, y, cw, chh); mse > c.splitT*f || dev > c.splitD*f {
+					v = 1
+				}
+				for _, j := range c.joint {
+					if bsm4JointChromaTest && blockSplitStats(j.src, j.smooth, ch.w, x, y, cw, chh).exceeds(cw*chh, j.splitT*f, j.splitD*f) {
+						v = 1
+					}
+				}
+			}
+		}
+		ctx = (min(depth, bsm4SplitDepths-1)*3+ctx)*4 + c.edgeActivity(x, y, cw, chh)
+		if c.sc.bit(&c.m.bsplit[ctx], v) != 0 {
+			var a splitSib
+			var err error
+			dirs := splitDirs(w, h)
+			dir := dirs[0]
+			if len(dirs) == 2 {
+				var dv uint32
+				if c.sc.e != nil && c.hasPlan() {
+					nd := c.planNode(index)
+					if bsm4JointPlan && c.inherit && nd.dirL || !(bsm4JointPlan && c.inherit) && nd.dir {
+						dv = 1
+					}
+				}
+				dctx := min(depth, bsm4SplitDepths-1)
+				if bsm4DirCtx {
+					dctx = dctx*3 + blockShape(w, h)
+				}
+				dir = c.sc.bit(&c.m.bdir[dctx], dv) != 0
+			}
+			inherited := c.inherit // the plan's tree for this node
+			if bsm4ChromaInherit && len(c.joint) > 0 && !c.inherit {
+				// Chroma may be coded once here for the whole subtree.
+				var hv uint32
+				if c.sc.e != nil && c.hasPlan() && c.planNode(index).chere {
+					hv = 1
+				}
+				if c.sc.bit(&c.m.bchere[min(depth, bsm4SplitDepths-1)], hv) != 0 {
+					if err := c.nodeChroma(x, y, cw, chh, depth, index); err != nil {
+						return splitSib{}, err
+					}
+					c.inherit = true
+					defer func() { c.inherit = false }()
+				}
+			}
+			if ternaryAllowed(w, h, dir) {
+				var tv uint32
+				if c.sc.e != nil && c.hasPlan() {
+					nd := c.planNode(index)
+					if bsm4JointPlan && inherited && nd.ternL || !(bsm4JointPlan && inherited) && nd.tern {
+						tv = 1
+					}
+				}
+				if c.sc.bit(&c.m.btern[min(depth, bsm4SplitDepths-1)], tv) != 0 {
+					var prev splitSib
+					for i, r := range ternaryParts(x, y, w, h, dir) {
+						dd := depth + 2
+						if i == 1 {
+							dd = depth + 1
+						}
+						if prev, err = c.splitNode(r[0], r[1], r[2], r[3], dd, rectID(c.tileX, c.tileY, r[0], r[1], r[2], r[3]), prev); err != nil {
+							return prev, err
+						}
+					}
+					return splitSib{state: 2}, nil
+				}
+			}
+			x2, y2, w2, h2 := x+w/2, y, w/2, h
+			if dir {
+				x2, y2, w2, h2 = x, y+h/2, w, h/2
+			}
+			if a, err = c.splitNode(x, y, w2, h2, depth+1, rectID(c.tileX, c.tileY, x, y, w2, h2), splitSib{}); err != nil {
+				return a, err
+			}
+			_, err = c.splitNode(x2, y2, w2, h2, depth+1, rectID(c.tileX, c.tileY, x2, y2, w2, h2), a)
+			return splitSib{state: 2}, err
+		}
+	}
+	return c.splitLeaf(x, y, cw, chh, depth, index, sib)
+}
+
+// Rendering restores the mean of small filled blocks (up to
+// bsm4SplitBumpArea pixels): the vertices average a small block with its
+// neighbours and would wash out details such as an eye. The correction is a
+// bump that vanishes on the block's border, so joins stay smooth; at half
+// strength it keeps details without speckling isolated quantized blocks.
+var bsm4SplitBump, bsm4SplitBumpArea = 0.5, 16
+
+// edgeActivity buckets the spread of the decoded pixels along the top and
+// left edges of the block in level steps (0, 1, 2+; 3 without neighbours):
+// a block next to a varying edge splits more often.
+func (c *bsm3Coder) edgeActivity(x, y, w, h int) int {
+	ch := c.ch
+	lo, hi := 255, 0
+	if c.avail(x, y-1) {
+		for _, v := range ch.rec[(y-1)*ch.w+x : (y-1)*ch.w+x+w] {
+			lo, hi = min(lo, int(v)), max(hi, int(v))
+		}
+	}
+	if c.avail(x-1, y) {
+		for py := y; py < y+h; py++ {
+			v := int(ch.rec[py*ch.w+x-1])
+			lo, hi = min(lo, v), max(hi, v)
+		}
+	}
+	if hi < lo {
+		return 3
+	}
+	return min((hi-lo)/ch.lv.step, 2)
+}
+
+// splitError returns the mean squared error of filling the source block
+// with its mean, and the largest distance of a smoothed pixel from the
+// smoothed mean (encoder only).
+func (c *bsm3Coder) splitError(x, y, w, h int) (float64, float64) {
+	var sum, sq, ssum int64
+	lo, hi := byte(255), byte(0)
+	for py := y; py < y+h; py++ {
+		for i, v := range c.src[py*c.ch.w+x : py*c.ch.w+x+w] {
+			sum += int64(v)
+			sq += int64(v) * int64(v)
+			sv := c.smooth[py*c.ch.w+x+i]
+			ssum += int64(sv)
+			lo, hi = min(lo, sv), max(hi, sv)
+		}
+	}
+	n := float64(w * h)
+	m, sm := float64(sum)/n, float64(ssum)/n
+	return float64(sq)/n - m*m, max(sm-float64(lo), float64(hi)-sm)
+}
+
+// bsm4SplitSmoothRadius is the radius of the window the per-pixel test
+// smooths the source with (1: 3x3; 0: no smoothing).
+var bsm4SplitSmoothRadius = 1
+
+// boxSmooth3 writes the mean over the bsm4SplitSmoothRadius window of plane
+// (clipped at the edges) into out.
+func boxSmooth3(plane []byte, w, h int, out []byte) {
+	boxSmoothRows(plane, w, h, out, 0, h)
+}
+
+// boxSmoothPar is boxSmooth3 over bands of rows in parallel.
+func boxSmoothPar(plane []byte, w, h int, out []byte, parallel bool) {
+	bands := 1
+	if parallel {
+		bands = min(runtime.NumCPU(), h/32)
+	}
+	if bands <= 1 {
+		boxSmoothRows(plane, w, h, out, 0, h)
+		return
+	}
+	runParallel(bands, true, func(b int) {
+		boxSmoothRows(plane, w, h, out, b*h/bands, (b+1)*h/bands)
+	})
+}
+
+// boxSmoothRows writes rows [y0, y1) of boxSmooth3.
+func boxSmoothRows(plane []byte, w, h int, out []byte, y0, y1 int) {
+	// Separable running sums: per row the horizontal window sums, then a
+	// running vertical sum of them; one rounding at the end, so the result
+	// equals the direct mean. Only the 2r+2 rows of horizontal sums inside
+	// the vertical window are kept, in a ring.
+	r := bsm4SplitSmoothRadius
+	k := 2*r + 2
+	buf := make([]int32, (k+2)*w)
+	ring, cols, acc := buf[:k*w], buf[k*w:(k+1)*w], buf[(k+1)*w:]
+	hsum := func(y int) []int32 {
+		row := plane[y*w : y*w+w]
+		dst := ring[(y%k)*w : (y%k)*w+w]
+		s := int32(0)
+		for x := 0; x < min(r, w); x++ {
+			s += int32(row[x])
+		}
+		x := 0
+		for ; x < min(r+1, w); x++ {
+			if j := x + r; j < w {
+				s += int32(row[j])
+			}
+			if j := x - r - 1; j >= 0 {
+				s -= int32(row[j])
+			}
+			dst[x] = s
+		}
+		for ; x < w-r; x++ {
+			s += int32(row[x+r]) - int32(row[x-r-1])
+			dst[x] = s
+		}
+		for ; x < w; x++ {
+			if j := x + r; j < w {
+				s += int32(row[j])
+			}
+			if j := x - r - 1; j >= 0 {
+				s -= int32(row[j])
+			}
+			dst[x] = s
+		}
+		return dst
+	}
+	for x := 0; x < w; x++ {
+		cols[x] = int32(min(w-1, x+r) - max(0, x-r) + 1)
+	}
+	first := max(0, y0-r)
+	for y := first; y < min(y0+r, h); y++ {
+		for x, v := range hsum(y) {
+			acc[x] += v
+		}
+	}
+	full := int32((2*r + 1) * (2*r + 1))
+	for y := y0; y < y1; y++ {
+		if j := y - r - 1; j >= first {
+			for x, v := range ring[(j%k)*w : (j%k)*w+w] {
+				acc[x] -= v
+			}
+		}
+		if j := y + r; j < h {
+			for x, v := range hsum(j) {
+				acc[x] += v
+			}
+		}
+		rows := int32(min(h-1, y+r) - max(0, y-r) + 1)
+		o := out[y*w : y*w+w]
+		if rows*int32(2*r+1) == full && full == 9 && w > 2 {
+			// Interior rows of the 3x3 window: a constant divisor.
+			o[0] = byte((acc[0] + cols[0]*rows/2) / (cols[0] * rows))
+			for x := 1; x < w-1; x++ {
+				o[x] = byte((acc[x] + 4) / 9)
+			}
+			o[w-1] = byte((acc[w-1] + cols[w-1]*rows/2) / (cols[w-1] * rows))
+			continue
+		}
+		for x := range o {
+			n := cols[x] * rows
+			o[x] = byte((acc[x] + n/2) / n)
+		}
+	}
+}
+
+// bsm4Joint is a chroma channel coded in the luma tree (BSM4 flag bit 6):
+// every leaf carries its value after the luma value.
+type bsm4Joint struct {
+	ch          *bsm3Channel
+	src, smooth []byte // encoder only
+	splitT      float64
+	splitD      float64
+	lastIdx     int
+	blocks      []bsm4Block // decoded leaves, in band order
+}
+
+// leafPredict predicts a leaf's level index in ch from the decoded pixels
+// along its top and left edges: with both, the median of the top mean, the
+// left mean and their planar extrapolation through the corner pixel (as in
+// LOCO-I); with one, its mean; with none, last.
+func (c *bsm3Coder) leafPredict(ch *bsm3Channel, x, y, w, h, last int) int {
+	lv := &ch.lv
+	near := func(v int) int { return int(lv.near[max(0, min(255, v))]) }
+	top, left := c.avail(x, y-1), c.avail(x-1, y)
+	ts, ls := 0, 0
+	if top {
+		for _, v := range ch.rec[(y-1)*ch.w+x : (y-1)*ch.w+x+w] {
+			ts += int(v)
+		}
+	}
+	if left {
+		for py := y; py < y+h; py++ {
+			ls += int(ch.rec[py*ch.w+x-1])
+		}
+	}
+	switch {
+	case top && left:
+		t, l := (ts+w/2)/w, (ls+h/2)/h
+		g := t + l - int(ch.rec[(y-1)*ch.w+x-1])
+		return near(max(0, min(255, max(min(t, l), min(max(t, l), g)))))
+	case top:
+		return near((ts + w/2) / w)
+	case left:
+		return near((ls + h/2) / h)
+	}
+	return last
+}
+
+// leafMean is the level index of the source block's mean (encoder only).
+func leafMean(ch *bsm3Channel, src []byte, x, y, w, h int) int {
+	lv := &ch.lv
+	var s int64
+	for py := y; py < y+h; py++ {
+		for _, v := range src[py*ch.w+x : py*ch.w+x+w] {
+			s += int64(v)
+		}
+	}
+	return int(lv.near[(s+int64(w*h)/2)/int64(w*h)])
+}
+
+// fillLeaf draws a decoded leaf into ch.
+func fillLeaf(ch *bsm3Channel, x, y, w, h, depth int, v byte) {
+	s := uint8(depth + 1)
+	for py := y; py < y+h; py++ {
+		row := ch.rec[py*ch.w+x : py*ch.w+x+w]
+		size := ch.size[py*ch.w+x : py*ch.w+x+w]
+		for i := range row {
+			row[i], size[i] = v, s
+		}
+	}
+}
+
+// signedExcl codes v like signed, knowing that v != ex.
+func (s *symCoder) signedExcl(zero, sign *bitModel, mag *uintModel, v, ex int) int {
+	if ex == 0 {
+		var neg uint32
+		if v < 0 {
+			neg, v = 1, -v
+		}
+		neg = s.bit(sign, neg)
+		m := int(s.uint(mag, uint32(max(v, 1)-1))) + 1
+		if neg != 0 {
+			return -m
+		}
+		return m
+	}
+	if ex > 0 && v > ex {
+		v--
+	} else if ex < 0 && v < ex {
+		v++
+	}
+	r := s.signed(zero, sign, mag, v)
+	if ex > 0 && r >= ex {
+		r++
+	} else if ex < 0 && r <= ex {
+		r--
+	}
+	return r
+}
+
+// splitLeaf codes a filled block's value and draws it.
+func (c *bsm3Coder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitSib, error) {
+	ch, lv := c.ch, &c.ch.lv
+	// With a plan, two leaf siblings never share their levels.
+	excl := bsm4Excl && c.optimizeSplit && sib.state == 1
+	var want [3]int
+	if c.sc.e != nil {
+		if c.hasPlan() {
+			nd := c.planNode(index)
+			want[0] = int(lv.idx[nd.level])
+			for n, j := range c.joint {
+				want[n+1] = int(j.ch.lv.idx[nd.clevel[n]])
+			}
+		} else {
+			want[0] = leafMean(ch, c.src, x, y, w, h)
+			for n, j := range c.joint {
+				want[n+1] = leafMean(j.ch, j.src, x, y, w, h)
+			}
+		}
+	}
+	nch := 1 + len(c.joint)
+	// equal reports whether the first upto levels equal the sibling's.
+	equal := func(got [3]int, upto int) bool {
+		for n := 0; n < upto; n++ {
+			if got[n] != sib.v[n] {
+				return false
+			}
+		}
+		return true
+	}
+	var got [3]int
+	copy(got[:], want[:])
+	exclY := excl && (nch == 1 || bsm4ExclLuma)
+	var pred int
+	var wpPreds [4]int
+	wpOK := false
+	if bsm4WP > 0 && c.avail(x, y-1) && c.avail(x-1, y) {
+		pred, wpPreds, wpOK = c.wpPredict(x, y, w, h, c.lastIdx)
+	} else {
+		pred = c.leafPredict(ch, x, y, w, h, c.lastIdx)
+	}
+	k := min(depth, bsm4SplitDepths-1)
+	var res, idx int
+	if c.sc.e != nil && (bsm4LumaRDQ > 0 && want[0] != pred || exclY && want[0] == sib.v[0]) {
+		st := blockSplitStats(c.src, c.src, ch.w, x, y, w, h)
+		nn := int64(w * h)
+		sse := func(i int) float64 {
+			v := int64(lv.lvl[i])
+			return st.sse(v, nn)
+		}
+		if exclY && want[0] == sib.v[0] {
+			// The sibling took this level by rate: take the best other.
+			best, bc := -1, 0.0
+			for _, i := range []int{pred, want[0] - 1, want[0] + 1} {
+				if i >= 0 && i <= lv.kmax && i != sib.v[0] && (best < 0 || sse(i) < bc) {
+					best, bc = i, sse(i)
+				}
+			}
+			want[0] = best
+		}
+		if bsm4LumaRDQ > 0 && want[0] != pred && !(exclY && pred == sib.v[0]) && sse(pred)-sse(want[0]) < c.splitT*c.splitRate*bsm4LumaRDQ {
+			want[0] = pred
+		}
+		got[0] = want[0]
+	}
+	rk := k
+	if exclY {
+		res = c.sc.codeRes(&c.m.bzero[rk], &c.m.bsign[rk], &c.m.bmag[rk], want[0]-pred, sib.v[0]-pred, true, -pred, lv.kmax-pred)
+	} else {
+		res = c.sc.codeRes(&c.m.bzero[rk], &c.m.bsign[rk], &c.m.bmag[rk], want[0]-pred, 0, false, -pred, lv.kmax-pred)
+	}
+	idx = pred + res
+	if idx < 0 || idx > lv.kmax {
+		return splitSib{}, errCtxStream
+	}
+	got[0] = idx
+	c.lastIdx = idx
+	if c.sc.d != nil {
+		c.blocks = append(c.blocks, bsm4Block{x: int32(x), y: int32(y), w: uint8(w), h: uint8(h), v: lv.lvl[idx]})
+	}
+	// Joint chroma follows: predicted the same way in its own plane, with
+	// contexts by depth and by whether the luma changed.
+	jk := k * 2
+	if res != 0 {
+		jk++
+	}
+	for n, j := range c.joint {
+		jl := &j.ch.lv
+		if c.inherit {
+			ji := c.inh[n]
+			if c.inhSlope[n] != 0 {
+				v := float64(jl.lvl[ji]) + float64(c.inhSlope[n])/8*float64(int(lv.lvl[idx])-c.inhY0)
+				ji = int(jl.near[max(0, min(255, int(math.Round(v))))])
+			}
+			got[n+1] = ji
+			if c.sc.d != nil {
+				j.blocks = append(j.blocks, bsm4Block{x: int32(x), y: int32(y), w: uint8(w), h: uint8(h), v: jl.lvl[ji]})
+			}
+			fillLeaf(j.ch, x, y, w, h, depth, jl.lvl[ji])
+			continue
+		}
+		jp := c.leafPredict(j.ch, x, y, w, h, j.lastIdx)
+		if bsm4CfL > 0 && idx != pred {
+			jp = c.cflPredict(j.ch, x, y, w, h, jp, int(lv.lvl[idx])-int(lv.lvl[pred]))
+		}
+		jw := want[n+1]
+		if c.sc.e != nil && bsm4JointRDQ > 0 && jw != jp && (bsm4ChromaCapT == 0 || float64(absInt(int(jl.lvl[jw])-int(jl.lvl[jp]))) <= bsm4ChromaCapT*float64(int(lv.lvl[idx])+16)/128) {
+			st := blockSplitStats(j.src, j.src, ch.w, x, y, w, h)
+			nn := int64(w * h)
+			sse := func(i int) float64 {
+				v := int64(jl.lvl[i])
+				return st.sse(v, nn)
+			}
+			trial := got
+			trial[n+1] = jp
+			if (sse(jp)-sse(jw))*c.splitT/j.splitT < c.splitT*c.splitRate*bsm4JointRDQ && !(excl && !bsm4ExclLuma && equal(trial, nch)) {
+				jw = jp
+			}
+		}
+		jc := jk
+		var ji int
+		if bsm4CrCtx && n == 1 {
+			t := 1
+			if c.cbRes < 0 {
+				t = 0
+			} else if c.cbRes > 0 {
+				t = 2
+			}
+			jc2 := min(depth, bsm4SplitDepths-1)/4*3 + t
+			ji = jp + c.sc.codeRes(&c.m.czero[jc2], &c.m.csign[jc2], &c.m.cmag[jc2], jw-jp, 0, false, -jp, jl.kmax-jp)
+		} else if excl && !bsm4ExclLuma && n == nch-2 && equal(got, n+1) {
+			// The last channel: the others match the sibling, so this
+			// one cannot.
+			ji = jp + c.sc.codeRes(&c.m.jzero[n][jc], &c.m.jsign[n][jc], &c.m.jmag[n][jc], jw-jp, sib.v[n+1]-jp, true, -jp, jl.kmax-jp)
+		} else {
+			ji = jp + c.sc.codeRes(&c.m.jzero[n][jc], &c.m.jsign[n][jc], &c.m.jmag[n][jc], jw-jp, 0, false, -jp, jl.kmax-jp)
+		}
+		if ji < 0 || ji > jl.kmax {
+			return splitSib{}, errCtxStream
+		}
+		if n == 0 {
+			c.cbRes = ji - jp
+		}
+		got[n+1] = ji
+		j.lastIdx = ji
+		if c.sc.d != nil {
+			j.blocks = append(j.blocks, bsm4Block{x: int32(x), y: int32(y), w: uint8(w), h: uint8(h), v: jl.lvl[ji]})
+		}
+		fillLeaf(j.ch, x, y, w, h, depth, jl.lvl[ji])
+	}
+	fillLeaf(ch, x, y, w, h, depth, lv.lvl[idx])
+	if c.btcOn && btcEligible(w, h) {
+		btc := false
+		if c.sc.e != nil && c.hasPlan() {
+			btc = c.planNode(index).btc
+		}
+		tex, err := c.btcLeaf(x, y, w, h, lv.lvl[idx], btc)
+		if err != nil {
+			return splitSib{}, err
+		}
+		if tex && c.sc.d != nil {
+			c.blocks[len(c.blocks)-1].btc = true
+		}
+	}
+	if bsm4WP > 0 {
+		c.wpRecord(x, y, w, h, int(lv.lvl[idx]), wpPreds, wpOK)
+	}
+	return splitSib{state: 1, v: got}, nil
+}
+
+// checkSplitFlags rejects combinations of the luma mode bits.
+func checkSplitFlags(flags byte) error {
+	modes := 0
+	for _, b := range []byte{2, 4, 8} {
+		if flags&b != 0 {
+			modes++
+		}
+	}
+	if modes > 1 {
+		return fmt.Errorf("bsm4: conflicting luma modes")
+	}
+	return nil
+}
+
+// bsm4Block is a decoded filled block of error-split luma.
+type bsm4Block struct {
+	x, y int32
+	w, h uint8 // a leaf is clipped to a tile, so each side is at most 64
+	v    uint8
+	btc  bool // a textured leaf: drawn as decoded
+}
+
+// renderSplitCorners redraws the filled blocks of error-split luma smoothly.
+// It first builds the vertex map: junctions are the lattice points where
+// block corners meet, and each takes one value, the mean of the filled
+// values of the up to four pixels around it. Each side of a block runs
+// piecewise linearly through the junctions on it: its own two corners and
+// those of smaller neighbours meeting it, so neighbours join without seams.
+// The block is the Coons patch of its four sides; between equal blocks this
+// is a bilinear blend across the whole block. Single pixels stay filled.
+func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool) {
+	w, h := ch.w, ch.h
+	strength, bumpArea := bsm4SplitBump, bsm4SplitBumpArea
+	if enhanced {
+		bumpArea = bsm4EnhBumpArea
+		strength = (0.5 + 0.5*float64(max(0, 16-ch.lv.step))/15) * bsm4BumpMul
+		if ch.lv.step > 16 && bsm4BumpCoarse > 0 {
+			// Coarse levels leave larger errors to restore.
+			strength *= 1 + bsm4BumpCoarse*float64(ch.lv.step-16)/16
+		}
+	}
+	if bsm4BumpOff {
+		strength = 0
+	}
+	d.bsm4Flat = grow(d.bsm4Flat, w*h)
+	flat := d.bsm4Flat
+	copy(flat, ch.rec[:w*h])
+	// vertex holds a junction's value in 1/64 units plus one; 0 means no
+	// junction.
+	d.bsm4Vertex = grow(d.bsm4Vertex, (w+1)*(h+1))
+	vertex := d.bsm4Vertex
+	const chunk = 1 << 16
+	runParallel((len(vertex)+chunk-1)/chunk, d.Parallel && len(vertex) > chunk, func(i int) {
+		clear(vertex[i*chunk : min(len(vertex), (i+1)*chunk)])
+	})
+	junctions := func(blocks []bsm4Block) {
+		for _, b := range blocks {
+			x, y, bw, bh := int(b.x), int(b.y), int(b.w), int(b.h)
+			for _, p := range [4][2]int{{x, y}, {x + bw, y}, {x, y + bh}, {x + bw, y + bh}} {
+				i := p[1]*(w+1) + p[0]
+				if vertex[i] != 0 {
+					continue
+				}
+				sum, n := 0, 0
+				for _, q := range [4][2]int{{p[0] - 1, p[1] - 1}, {p[0], p[1] - 1}, {p[0] - 1, p[1]}, {p[0], p[1]}} {
+					if q[0] < 0 || q[1] < 0 || q[0] >= w || q[1] >= h {
+						continue
+					}
+					sum, n = sum+int(flat[q[1]*w+q[0]]), n+1
+				}
+				vertex[i] = int32((sum*64+n/2)/n) + 1
+			}
+		}
+	}
+	// The blocks come by tile row; a tile row's junctions lie on its rows
+	// of the lattice, sharing only its border rows with its neighbours. Even
+	// tile rows, then odd ones, run in parallel without touching the same
+	// junctions. Every junction takes the same value whoever writes it.
+	tileRows := (h + bsm3Tile - 1) / bsm3Tile
+	starts := make([]int, tileRows+1)
+	k := 0
+	for tr := 0; tr < tileRows; tr++ {
+		starts[tr] = k
+		for k < len(ch.blocks) && int(ch.blocks[k].y)/bsm3Tile == tr {
+			k++
+		}
+	}
+	starts[tileRows] = k
+	if k != len(ch.blocks) || !d.Parallel || tileRows < 3 {
+		junctions(ch.blocks)
+	} else {
+		for parity := 0; parity < 2; parity++ {
+			n := (tileRows - parity + 1) / 2
+			runParallel(n, true, func(i int) {
+				tr := 2*i + parity
+				junctions(ch.blocks[starts[tr]:starts[tr+1]])
+			})
+		}
+	}
+	draw := func(strength float64) {
+		const batch = 64
+		runParallel((len(ch.blocks)+batch-1)/batch, d.Parallel && len(ch.blocks) > 1024, func(job int) {
+			for k := job * batch; k < min(len(ch.blocks), (job+1)*batch); k++ {
+				d.drawSplitBlock(ch, k, vertex, strength, bumpArea)
+			}
+		})
+	}
+	draw(strength)
+}
+
+// splitSide fills e[0..n] along a side of a block of value own from (sx,
+// sy) in direction (dx, dy): junctions take their value, the points between
+// them are linear. Both ends are corners, hence junctions. A stretch
+// between junctions borders one neighbour, whose pixel is at (ox, oy) from
+// its start; when the neighbour's value is within bsm4SideEqual of the
+// block's, the stretch runs from each junction to their mean in its middle,
+// so nearly equal neighbours do not join through a band of their
+// surroundings' values.
+func splitSide(vertex []int32, flat []byte, w, h, own, sx, sy, dx, dy, n int, e []int, ox, oy int) {
+	stride := w + 1
+	i0 := sy*stride + sx
+	step := dy*stride + dx
+	e[0] = 0
+	if v := vertex[i0]; v != 0 {
+		e[0] = int(v) - 1
+	}
+	last := 0
+	for k := 1; k <= n; k++ {
+		v := vertex[i0+k*step]
+		if v == 0 {
+			continue
+		}
+		e[k] = int(v) - 1
+		if k-last > 1 {
+			nb := -1000
+			if px, py := sx+last*dx+ox, sy+last*dy+oy; bsm4SideEqual >= 0 && px >= 0 && py >= 0 && px < w && py < h {
+				nb = int(flat[py*w+px])
+			}
+			if absInt(nb-own) <= bsm4SideEqual {
+				m := float64((own + nb) * 32)
+				half := float64(k-last) / 2
+				for j := last + 1; j < k; j++ {
+					f0 := max(0, 1-float64(j-last)/half)
+					f1 := max(0, 1-float64(k-j)/half)
+					e[j] = int(m + (float64(e[last])-m)*f0 + (float64(e[k])-m)*f1 + 0.5)
+				}
+			} else {
+				for j := last + 1; j < k; j++ {
+					e[j] = (e[last]*(k-j) + e[k]*(j-last)) / (k - last)
+				}
+			}
+		}
+		last = k
+	}
+}
+
+// drawSplitBlock draws block k of ch through the vertex map.
+func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, strength float64, bumpArea int) {
+	w := ch.w
+	{
+		b := ch.blocks[k]
+		x, y, bw, bh := int(b.x), int(b.y), int(b.w), int(b.h)
+		if bw*bh < 2 || b.btc {
+			return
+		}
+		own := int(b.v)
+		flat := d.bsm4Flat
+		var top, bottom, left, right [65]int
+		splitSide(vertex, flat, w, ch.h, own, x, y, 1, 0, bw, top[:], 0, -1)
+		splitSide(vertex, flat, w, ch.h, own, x, y+bh, 1, 0, bw, bottom[:], 0, 0)
+		splitSide(vertex, flat, w, ch.h, own, x, y, 0, 1, bh, left[:], -1, 0)
+		splitSide(vertex, flat, w, ch.h, own, x+bw, y, 0, 1, bh, right[:], 0, 0)
+		changed := false
+		for k := 0; k <= bw && !changed; k++ {
+			changed = top[k] != own*64 || bottom[k] != own*64
+		}
+		for k := 0; k <= bh && !changed; k++ {
+			changed = left[k] != own*64 || right[k] != own*64
+		}
+		if !changed {
+			return
+		}
+		// Coons patch: side values at pixel centres are means of adjacent
+		// lattice points (1/128 units); corners are 1/64.
+		W, H := int64(2*bw), int64(2*bh)
+		c0, c1, c2, c3 := int64(top[0]), int64(top[bw]), int64(bottom[0]), int64(bottom[bw])
+		den := W * H * 128
+		// For dyadic block sizes the reciprocal is an exact binary power.
+		// Preserve division at clipped edges with non-dyadic dimensions.
+		invDen := 0.0
+		if den&(den-1) == 0 {
+			invDen = 1 / float64(den)
+		}
+		bump := strength > 0 && bw*bh <= bumpArea
+		var pu, pv []float64
+		var k float64
+		if bump {
+			// The patch mean in closed form: over pixel centres the weights
+			// (W-U) and U each sum to bw², (H-V) and V to bh².
+			var sl, sr, st, sb int64
+			for py := 0; py < bh; py++ {
+				sl += int64(left[py] + left[py+1])
+				sr += int64(right[py] + right[py+1])
+			}
+			for px := 0; px < bw; px++ {
+				st += int64(top[px] + top[px+1])
+				sb += int64(bottom[px] + bottom[px+1])
+			}
+			bw2, bh2 := int64(bw*bw), int64(bh*bh)
+			sum := H*bw2*(sl+sr) + W*bh2*(st+sb) - 2*bw2*bh2*(c0+c1+c2+c3)
+			n := float64(bw * bh)
+			delta := (float64(own) - float64(sum)/float64(den)/n) * strength
+			// Restore the block's mean with the separable bump, tabulated
+			// per side length.
+			pu, pv = bumpSide[bw], bumpSide[bh]
+			k = delta * n / (bumpSideSum[bw] * bumpSideSum[bh])
+		}
+		for py := 0; py < bh; py++ {
+			V := int64(2*py + 1)
+			L, R := int64(left[py]+left[py+1]), int64(right[py]+right[py+1])
+			// num = a + U·g + W·((H-V)·T + V·B) along the row.
+			a := H*W*L - 2*W*((H-V)*c0+V*c2)
+			g := H*(R-L) - 2*((H-V)*(c1-c0)+V*(c3-c2))
+			row := ch.rec[(y+py)*w+x : (y+py)*w+x+bw]
+			if bump {
+				kv := k * pv[py]
+				if invDen != 0 {
+					for px := range row {
+						U := int64(2*px + 1)
+						num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
+						f := float64(num)*invDen + kv*pu[px]
+						row[px] = byte(max(0, min(255, int(f+0.5))))
+					}
+					continue
+				}
+				for px := range row {
+					U := int64(2*px + 1)
+					num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
+					f := float64(num)/float64(den) + kv*pu[px]
+					row[px] = byte(max(0, min(255, int(f+0.5))))
+				}
+				continue
+			}
+			for px := range row {
+				U := int64(2*px + 1)
+				num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
+				num = max(0, num)
+				row[px] = byte(min(255, (num+den/2)/den))
+			}
+		}
+	}
+}
+
+// bsm4ChromaCapT, when positive, lets joint chroma keep its prediction only
+// within T·(luma+16)/128 chroma units of its value: rate may not drift the
+// hue of dark areas, where a chroma unit shows most.
+var bsm4ChromaCapT = 12.0
+
+// bsm4ChromaInherit lets a split node of the joint tree code its chroma
+// once for all its leaves (a flag per node until chroma is coded).
+var bsm4ChromaInherit = true
+
+// bsm4MaxAspect bounds the ratio of a block's sides (0: any).
+var bsm4MaxAspect = 0
+
+// splitDirs lists the split directions a w x h block may take (false:
+// left and right halves, true: top and bottom).
+// Read-only candidate lists avoid allocating at each searched tree node.
+var splitDirChoices = [3][]bool{{false}, {true}, {false, true}}
+
+func splitDirs(w, h int) []bool {
+	def := splitDirChoices[0]
+	if w < h {
+		def = splitDirChoices[1]
+	}
+	if !(bsm4SplitDir && w == h || bsm4SplitDirAll && w > 1 && h > 1) {
+		return def
+	}
+	if bsm4MaxAspect == 0 {
+		return splitDirChoices[2]
+	}
+	horizontal := max(w/2, h) <= bsm4MaxAspect*min(w/2, h)
+	vertical := max(w, h/2) <= bsm4MaxAspect*min(w, h/2)
+	if horizontal && vertical {
+		return splitDirChoices[2]
+	}
+	if horizontal {
+		return splitDirChoices[0]
+	}
+	if vertical {
+		return splitDirChoices[1]
+	}
+	return def
+}
+
+// nodeChroma codes the chroma of a split node's subtree into c.inh.
+func (c *bsm3Coder) nodeChroma(x, y, w, h, depth, index int) error {
+	k := min(depth, bsm4SplitDepths-1) * 2
+	// The luma the subtree's chroma is anchored to: the node's luma
+	// prediction, known to the decoder now.
+	c.inhY0 = int(c.ch.lv.lvl[c.leafPredict(c.ch, x, y, w, h, c.lastIdx)])
+	for n, j := range c.joint {
+		jl := &j.ch.lv
+		jp := c.leafPredict(j.ch, x, y, w, h, j.lastIdx)
+		jw := 0
+		slope := 0
+		if c.sc.e != nil && bsm4InhLinear {
+			slope = c.fitInhSlope(j, x, y, w, h)
+		}
+		if c.sc.e != nil {
+			nd := c.planNode(index)
+			jw = int(jl.idx[nd.clevel[n]])
+			if slope != 0 {
+				// The value at the anchor luma.
+				var sc, sy int
+				for py := y; py < y+h; py++ {
+					for px := x; px < x+w; px++ {
+						sc += int(j.src[py*c.ch.w+px])
+						sy += int(c.src[py*c.ch.w+px])
+					}
+				}
+				nn := w * h
+				b := float64(sc)/float64(nn) + float64(slope)/8*(float64(c.inhY0)-float64(sy)/float64(nn))
+				jw = int(jl.near[max(0, min(255, int(math.Round(b))))])
+			}
+			if bsm4JointRDQ > 0 && jw != jp && (bsm4ChromaCapT == 0 || float64(absInt(int(jl.lvl[jw])-int(jl.lvl[jp]))) <= bsm4ChromaCapT*float64(int(nd.level)+16)/128) {
+				st := blockSplitStats(j.src, j.src, c.ch.w, x, y, w, h)
+				nn := int64(w * h)
+				sse := func(i int) float64 {
+					v := int64(jl.lvl[i])
+					return st.sse(v, nn)
+				}
+				if (sse(jp)-sse(jw))*c.splitT/j.splitT < c.splitT*c.splitRate*bsm4JointRDQ {
+					jw = jp
+				}
+			}
+		}
+		ji := jp + c.sc.codeRes(&c.m.hzero[n][k], &c.m.hsign[n][k], &c.m.hmag[n][k], jw-jp, 0, false, -jp, jl.kmax-jp)
+		if ji < 0 || ji > jl.kmax {
+			return errCtxStream
+		}
+		c.inh[n] = ji
+		j.lastIdx = ji
+		c.inhSlope[n] = 0
+		if bsm4InhLinear {
+			zm, sm, mm := &c.m.lzero, &c.m.lsign, &c.m.lmag
+			if bsm4CrCtx && n == 1 {
+				// Cr given Cb's slope: its sign and whether it was zero.
+				t := 1
+				if c.inhSlope[0] < 0 {
+					t = 0
+				} else if c.inhSlope[0] > 0 {
+					t = 2
+				}
+				zm, sm, mm = &c.m.lzero2[t], &c.m.lsign2[t], &c.m.lmag2[t]
+			}
+			c.inhSlope[n] = c.sc.codeRes(zm, sm, mm, slope, 0, false, -bsm4InhSlopeMax, bsm4InhSlopeMax)
+			if absInt(c.inhSlope[n]) > bsm4InhSlopeMax {
+				return errCtxStream
+			}
+		}
+	}
+	return nil
+}
+
+// bsm4InhLinear inherits chroma as b + a·(Y − Y0): a node also codes a
+// slope a in eighths (|a| ≤ bsm4InhSlopeMax/8) and its leaves take chroma
+// from their decoded luma.
+var bsm4InhLinear = true
+var bsm4InhSlopeMax = 4
+
+// fitInhSlope chooses the slope (eighths) for chroma channel j over the
+// node by least squares on the source, kept only when it pays.
+func (c *bsm3Coder) fitInhSlope(j *bsm4Joint, x, y, w, h int) int {
+	var n, sy, sc, syy, syc float64
+	for py := y; py < y+h; py++ {
+		for px := x; px < x+w; px++ {
+			i := py*c.ch.w + px
+			yv, cv := float64(c.src[i]), float64(j.src[i])
+			n++
+			sy += yv
+			sc += cv
+			syy += yv * yv
+			syc += yv * cv
+		}
+	}
+	vy := syy - sy*sy/n
+	if vy <= 0 {
+		return 0
+	}
+	a := (syc - sy*sc/n) / vy
+	q := max(-bsm4InhSlopeMax, min(bsm4InhSlopeMax, int(math.Round(a*8))))
+	if q == 0 {
+		return 0
+	}
+	// Error saved by the slope, against its bits.
+	cov := syc - sy*sc/n
+	af := float64(q) / 8
+	saved := 2*af*cov - af*af*vy
+	if saved*c.splitT/j.splitT < c.splitT*c.splitRate*bsm4InhSlopeBits {
+		return 0
+	}
+	return q
+}
+
+// bsm4InhSlopeBits is the estimated price of a nonzero slope.
+var bsm4InhSlopeBits = 4.0
+
+// bsm4BumpOff disables the mean-restoring bump (diagnostics).
+var bsm4BumpOff = false
+
+// bsm4SideEqual is the largest difference between two blocks whose shared
+// side runs through their mean (-1: never). Nearly equal neighbours then
+// join at their value instead of a band of their surroundings', which the
+// junctions (each the mean of four blocks) would draw between them.
+var bsm4SideEqual = 16
+
+// The mean-restoring bump is sqrt(u(1-u)v(1-v)) at pixel centres. It
+// vanishes on the block border, so joins stay smooth, but is flat enough
+// that a small block keeps its own value nearly up to its border instead of
+// showing a rim of intermediate values (the plain product measured 3% worse
+// and drew framed squares). It is separable: bumpSide[n][i] is sqrt(u(1-u))
+// at pixel i of a side of n, bumpSideSum[n] their sum.
+var bumpSide, bumpSideSum = func() (t [65][]float64, s [65]float64) {
+	for n := 1; n <= 64; n++ {
+		t[n] = make([]float64, n)
+		for i := range t[n] {
+			u := float64(2*i+1) / float64(2*n)
+			t[n][i] = math.Sqrt(u * (1 - u))
+			s[n] += t[n][i]
+		}
+	}
+	return
+}()
+
+// The direction bit has a context by block shape (wide, square, tall);
+// the enhanced bump restores the means of blocks up to bsm4EnhBumpArea
+// pixels, at bsm4BumpMul times its strength.
+var (
+	bsm4DirCtx      = true
+	bsm4EnhBumpArea = 1024
+	bsm4BumpMul     = 1.0
+)
+
+// blockShape is 0 for wide, 1 for square and 2 for tall blocks.
+func blockShape(w, h int) int {
+	switch {
+	case w > h:
+		return 0
+	case w == h:
+		return 1
+	}
+	return 2
+}
+
+// bsm4CfL, when positive, predicts joint chroma from luma (as CCLM or
+// CfL): the chroma prediction moves by α times the leaf luma's deviation
+// from its own prediction, α fitted by least squares on the decoded pixels
+// above and to the left, damped by bsm4CfL per pixel.
+var bsm4CfL = 1.0
+
+func (c *bsm3Coder) cflPredict(cc *bsm3Channel, x, y, w, h, base, dy int) int {
+	ch := c.ch
+	var n, sy, sc, syy, syc float64
+	add := func(i int) {
+		yv, cv := float64(ch.rec[i]), float64(cc.rec[i])
+		n++
+		sy += yv
+		sc += cv
+		syy += yv * yv
+		syc += yv * cv
+	}
+	if c.avail(x, y-1) {
+		for i := (y-1)*ch.w + x; i < (y-1)*ch.w+x+w; i++ {
+			add(i)
+		}
+	}
+	if c.avail(x-1, y) {
+		for py := y; py < y+h; py++ {
+			add(py*ch.w + x - 1)
+		}
+	}
+	if n < 2 {
+		return base
+	}
+	vy := syy - sy*sy/n
+	cov := syc - sy*sc/n
+	a := cov / (vy + bsm4CfL*n)
+	a = max(-1, min(1, a))
+	v := int(cc.lv.lvl[base]) + int(math.Round(a*float64(dy)))
+	return int(cc.lv.near[max(0, min(255, v))])
+}
+
+// bsm4WP, when positive, predicts leaf luma with a self-correcting mix (as
+// JPEG XL's weighted predictor): the top mean, the left mean, their planar
+// extrapolation and the median, weighted by 1/(bsm4WP + their errors on the
+// leaves above and to the left).
+var bsm4WP = 256.0
+
+var bsm4WPWeights = makeWPWeights(256)
+
+func makeWPWeights(base float64) *[511]float64 {
+	t := new([511]float64)
+	for i := range t {
+		e := float64(i)
+		t[i] = 1 / (base + e*e)
+	}
+	return t
+}
+
+func (c *bsm3Coder) initWPEdges() {
+	if c.wpTop[0] != nil {
+		return
+	}
+	for k := range c.wpTop {
+		c.wpTop[k] = make([]uint8, c.ch.w)
+		c.wpLeft[k] = make([]uint8, c.y1-c.y0)
+	}
+	c.wpWeights = bsm4WPWeights
+	if bsm4WP != 256 {
+		c.wpWeights = makeWPWeights(bsm4WP)
+	}
+}
+
+// wpPredict returns the mixed prediction (a level index), the four
+// predictions in pixel units and whether both edges were available.
+func (c *bsm3Coder) wpPredict(x, y, w, h, fallback int) (int, [4]int, bool) {
+	ch := c.ch
+	var p [4]int
+	if !c.avail(x, y-1) || !c.avail(x-1, y) {
+		return fallback, p, false
+	}
+	c.initWPEdges()
+	ts, ls := 0, 0
+	for _, v := range ch.rec[(y-1)*ch.w+x : (y-1)*ch.w+x+w] {
+		ts += int(v)
+	}
+	for py := y; py < y+h; py++ {
+		ls += int(ch.rec[py*ch.w+x-1])
+	}
+	t, l := (ts+w/2)/w, (ls+h/2)/h
+	g := t + l - int(ch.rec[(y-1)*ch.w+x-1])
+	p = [4]int{t, l, max(0, min(255, g)), max(min(t, l), min(max(t, l), g))}
+	var sw, sv float64
+	for k := range p {
+		e := int(c.wpTop[k][x]) + int(c.wpLeft[k][y-c.y0])
+		wt := c.wpWeights[e]
+		sw += wt
+		sv += wt * float64(p[k])
+	}
+	return int(ch.lv.near[max(0, min(255, int(sv/sw+0.5)))]), p, true
+}
+
+// Traversal advances left-to-right within each row and top-to-bottom within
+// each column, even with ternary splits. A later leaf can only read the most
+// recently coded boundary error there; interior pixel errors are never read.
+func (c *bsm3Coder) wpRecord(x, y, w, h, v int, p [4]int, ok bool) {
+	c.initWPEdges()
+	for k := range p {
+		e := uint8(0)
+		if ok {
+			e = uint8(min(255, absInt(v-p[k])))
+		}
+		top, left := c.wpTop[k][x:x+w], c.wpLeft[k][y-c.y0:y-c.y0+h]
+		for i := range top {
+			top[i] = e
+		}
+		for i := range left {
+			left[i] = e
+		}
+	}
+}
+
+// bsm4BumpCoarse strengthens the bump for level steps above 16.
+var bsm4BumpCoarse = 0.25
+
+// bsm4RangeCode codes leaf corrections knowing their range: zero flag,
+// magnitude, then a sign only where both signs are possible.
+var bsm4RangeCode = true
+
+// codeRes codes the correction v in [lo, hi] (lo ≤ 0 ≤ hi), never equal to
+// ex when excl.
+func (s *symCoder) codeRes(zero, sign *bitModel, mag *uintModel, v, ex int, excl bool, lo, hi int) int {
+	if !bsm4RangeCode {
+		if excl {
+			return s.signedExcl(zero, sign, mag, v, ex)
+		}
+		return s.signed(zero, sign, mag, v)
+	}
+	if excl && ex != 0 {
+		// Skip ex: values beyond it move one towards zero.
+		if ex > 0 && v > ex {
+			v--
+		} else if ex < 0 && v < ex {
+			v++
+		}
+		if ex > 0 && ex <= hi {
+			hi--
+		} else if ex < 0 && ex >= lo {
+			lo++
+		}
+		r := s.signedRange(zero, sign, mag, v, lo, hi, true)
+		if ex > 0 && r >= ex {
+			r++
+		} else if ex < 0 && r <= ex {
+			r--
+		}
+		return r
+	}
+	return s.signedRange(zero, sign, mag, v, lo, hi, !(excl && ex == 0))
+}
+
+// signedRange codes v in [lo, hi]; zeroOK false means v != 0.
+func (s *symCoder) signedRange(zero, sign *bitModel, mag *uintModel, v, lo, hi int, zeroOK bool) int {
+	if zeroOK {
+		if lo == 0 && hi == 0 {
+			return 0
+		}
+		var nz uint32
+		if v != 0 {
+			nz = 1
+		}
+		if s.bit(zero, nz) == 0 {
+			return 0
+		}
+	}
+	m := int(s.uint(mag, uint32(max(absInt(v), 1)-1))) + 1
+	canNeg, canPos := m <= -lo, m <= hi
+	neg := canNeg && !canPos
+	if canNeg && canPos {
+		var b uint32
+		if v < 0 {
+			b = 1
+		}
+		neg = s.bit(sign, b) != 0
+	}
+	if neg {
+		return -m
+	}
+	return m
+}
+
+// bsm4CrCtx codes Cr corrections and slopes in contexts of Cb's.
+var bsm4CrCtx = true

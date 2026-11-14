@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +18,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, "Usage:\n  babe <input-image> [quality] [bw] [-smooth] [-glyphs-only] [decoded.png]\n  babe <input.babe> [-smooth] [-glyphs-only] [-postfilter]\n")
+		fmt.Fprint(os.Stderr, "Usage:\n  babe <input-image> [quality] [bw] [-smooth [-thin] [-bsm3|-bsm2] [-optimize none|nolines|lines|8_4 4_2 ...]] [-glyphs-only] [-vertices] [-grain=X] [decoded.png]\n  babe <input.babe> [-smooth] [-glyphs-only] [-vertices] [-grain=X] [-postfilter]\n")
 		os.Exit(1)
 	}
 	inputPath := os.Args[1]
@@ -29,7 +30,7 @@ func main() {
 		os.Exit(1)
 	}
 	if ext == ".babe" {
-		postfilter, glyphsOnly, smooth := false, false, false
+		postfilter, glyphsOnly, smooth, vertices := false, false, false, false
 		for _, a := range options {
 			switch a {
 			case "-postfilter":
@@ -38,8 +39,13 @@ func main() {
 				glyphsOnly = true
 			case "-smooth":
 				smooth = true
+			case "-vertices":
+				vertices = true
+			default:
+				parseGrain(a)
 			}
 		}
+		showVertices = vertices
 		if err := decodeBabe(inputPath, base+".png", false, postfilter, glyphsOnly, smooth); err != nil {
 			fmt.Fprintln(os.Stderr, "decode error:", err)
 			os.Exit(1)
@@ -62,28 +68,73 @@ func main() {
 			options = options[1:]
 		}
 	}
-	bwmode, glyphsOnly, smooth := false, false, false
+	bwmode, glyphsOnly, smooth, bsm2, bsm3, thin := false, false, false, false, false, false
+	// -smooth searches no 1:2:1 splits unless -thin asks for them.
+	fast := true
+	vertices := false
 	decodeOutPath := ""
+	var downscale []string
+	optimizing := false
 	for _, a := range options {
+		if optimizing && (optimizeSpec.MatchString(a) || a == "none" || a == "lines" || a == "nolines") {
+			downscale = append(downscale, a)
+			continue
+		}
+		optimizing = false
 		switch a {
+		case "-optimize":
+			optimizing = true
 		case "-smooth":
 			smooth = true
+		case "-thin":
+			// Ternary splits across sides of 4 need the full search.
+			thin, fast = true, false
+		case "-bsm2":
+			bsm2 = true
+		case "-bsm3":
+			bsm3 = true
+		case "-vertices":
+			vertices = true
 		case "-glyphs-only":
 			glyphsOnly = true
 		case "bw":
 			bwmode = true
 		default:
+			if parseGrain(a) {
+				continue
+			}
 			if strings.EqualFold(filepath.Ext(a), ".png") {
 				decodeOutPath = a
 			}
 		}
 	}
 	outPath := base + ".babe"
-	if err := encodeToBabe(inputPath, outPath, quality, bwmode, smooth); err != nil {
+	encoder, err := newCLIEncoder(smooth, bsm2, bsm3, downscale)
+	if err == nil {
+		// BSM4 codes luma and chroma as error-split trees of filled blocks,
+		// drawn as gradients between their vertices.
+		encoder.LumaSplit = smooth
+		encoder.ChromaSplit = smooth
+		// Chroma is coded in the luma tree: one pass, three values per leaf.
+		encoder.JointSplit = smooth
+		// -thin: also search ternary splits of thin blocks across sides of
+		// 4 (one-pixel lines); slower.
+		encoder.TernaryThin = thin
+		// Textured leaves: two-tone masks of one- and two-pixel cells.
+		encoder.BTCLeaves, encoder.BTCFine = true, true
+		// No 1:2:1 splits (but with -thin).
+		encoder.Fast = fast
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := encodeToBabe(encoder, inputPath, outPath, quality, bwmode); err != nil {
 		fmt.Fprintln(os.Stderr, "encode error:", err)
 		os.Exit(1)
 	}
 	if decodeOutPath != "" {
+		showVertices = vertices
 		if err := decodeBabe(outPath, decodeOutPath, false, false, glyphsOnly, smooth); err != nil {
 			fmt.Fprintln(os.Stderr, "decode error:", err)
 			os.Exit(1)
@@ -96,7 +147,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || (decoding && arg == "-postfilter") {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || strings.HasPrefix(arg, "-grain=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin")) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
@@ -104,7 +155,69 @@ func validateCLIFlags(args []string, decoding bool) error {
 	return nil
 }
 
-func encodeToBabe(inPath, outPath string, quality int, bwmode, smooth bool) error {
+// optimizeSpec is one -optimize argument: N_M stores N x N glyph masks as
+// M x M; N_M@E only when their fg/bg boundary is at most E pixel edges long.
+// "none" keeps full masks without lines, "nolines" only drops lines and
+// "lines" adds them to explicit sizes. Without -optimize, -smooth chooses a
+// mask size or a straight boundary per glyph.
+var optimizeSpec = regexp.MustCompile(`^(\d+)_(\d+)(?:@(\d+))?$`)
+
+// newCLIEncoder configures the encoder. -smooth writes BSM4; -bsm3 selects
+// BSM3 and -bsm2 the earlier BSM2 container, where -optimize applies.
+func newCLIEncoder(smooth, bsm2, bsm3 bool, downscale []string) (*Encoder, error) {
+	encoder := NewEncoder()
+	encoder.SparseCorners = smooth
+	encoder.LargeGradients = smooth
+	if smooth {
+		encoder.CornerMinSize = 5
+	}
+	if len(downscale) > 0 && !smooth {
+		return nil, fmt.Errorf("-optimize requires -smooth")
+	}
+	if (bsm2 || bsm3) && !smooth {
+		return nil, fmt.Errorf("-bsm2 and -bsm3 require -smooth")
+	}
+	if bsm2 && bsm3 {
+		return nil, fmt.Errorf("choose one of -bsm2 and -bsm3")
+	}
+	encoder.LegacyBSM2, encoder.BSM3 = bsm2, bsm3
+	// -smooth picks a mask size or a line per glyph unless -optimize sets it.
+	encoder.GlyphDownscaleAuto = smooth
+	encoder.PatternLines = smooth
+	for _, spec := range downscale {
+		switch spec {
+		case "none":
+			encoder.GlyphDownscaleAuto, encoder.PatternLines = false, false
+			continue
+		case "nolines":
+			encoder.PatternLines = false
+			continue
+		case "lines":
+			encoder.PatternLines = true
+			continue
+		}
+		m := optimizeSpec.FindStringSubmatch(spec)
+		n, _ := strconv.Atoi(m[1])
+		low, _ := strconv.Atoi(m[2])
+		if n == 16 {
+			return nil, fmt.Errorf("-optimize %s: -smooth has no 16x16 glyphs (glyphs are 8x8 and 4x4; 16 and larger areas are gradients)", spec)
+		}
+		if !(n == 8 && (low == 4 || low == 2) || n == 4 && low == 2) {
+			return nil, fmt.Errorf("-optimize %s: supported are 8_4, 8_2 and 4_2", spec)
+		}
+		encoder.GlyphDownscale[n] = uint8(low)
+		if m[3] != "" {
+			edge, _ := strconv.Atoi(m[3])
+			if edge < 1 {
+				return nil, fmt.Errorf("-optimize %s: boundary limit must be positive", spec)
+			}
+			encoder.GlyphDownscaleEdge[n] = edge
+		}
+	}
+	return encoder, nil
+}
+
+func encodeToBabe(encoder *Encoder, inPath, outPath string, quality int, bwmode bool) error {
 	info, err := os.Stat(inPath)
 	if err != nil {
 		return err
@@ -123,12 +236,6 @@ func encodeToBabe(inPath, outPath string, quality int, bwmode, smooth bool) erro
 	}
 
 	start := time.Now()
-	encoder := NewEncoder()
-	encoder.SparseCorners = smooth
-	encoder.LargeGradients = smooth
-	if smooth {
-		encoder.CornerMinSize = 5
-	}
 	enc, err := encoder.Encode(img, quality, bwmode)
 	if err != nil {
 		return err
@@ -170,6 +277,23 @@ func encodeToBabe(inPath, outPath string, quality int, bwmode, smooth bool) erro
 	return nil
 }
 
+// showVertices marks the error-split luma junctions in green when decoding.
+var showVertices bool
+
+// parseGrain reads -grain=X, the decoded film grain's strength (temporary).
+func parseGrain(a string) bool {
+	v, ok := strings.CutPrefix(a, "-grain=")
+	if !ok {
+		return false
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 {
+		return false
+	}
+	SetFilmGrain(max(f, 1e-9))
+	return true
+}
+
 func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, smooth bool) error {
 	pngEncoder := png.Encoder{CompressionLevel: png.DefaultCompression}
 
@@ -190,6 +314,7 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 	decoder := NewDecoder()
 	decoder.GlyphsOnly = glyphsOnly
 	decoder.Smooth = smooth
+	decoder.ShowVertices = showVertices
 	dec, err := decoder.Decode(compData, postfilter)
 	if err != nil {
 		return err

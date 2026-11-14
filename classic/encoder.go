@@ -42,6 +42,69 @@ type Encoder struct {
 	// decode to identical pixels.
 	LegacySmooth bool
 
+	// LegacyBSM2 writes the earlier BSM2 container instead of BSM4.
+	LegacyBSM2 bool
+
+	// BSM3 writes BSM3 instead of BSM4: chroma is coded like luma, with
+	// masks and lines, instead of pure gradients.
+	BSM3 bool
+
+	// LumaGlyphsOnly experimentally codes BSM4 luma with glyph leaves only
+	// (flat, mask or line), without smooth leaves.
+	LumaGlyphsOnly bool
+
+	// LumaLayers experimentally codes BSM4 luma as a smooth layer of
+	// gradients plus a separate detail layer of glyphs.
+	LumaLayers bool
+
+	// LumaSplit experimentally codes BSM4 luma as an error-split binary
+	// tree of filled blocks (bsm4_split.go).
+	LumaSplit bool
+
+	// ChromaSplit experimentally codes BSM4 Cb and Cr the same way.
+	ChromaSplit bool
+	// JointSplit codes split chroma in the luma tree: one split structure,
+	// three values per leaf (needs LumaSplit, ChromaSplit and colour).
+	JointSplit bool
+	// TernaryThin also searches ternary splits across sides of 4 on thin
+	// blocks (lines one pixel wide, as in charts and screenshots). By
+	// default only sides of 8 and more are searched: faster, the same format.
+	TernaryThin bool
+	// BTCLeaves lets textured BSM4 luma leaves carry a two-tone texture: a
+	// mask of 2 x 2 pixel cells, enlarged smoothly by the decoder, around the
+	// leaf's value (experimental; below quality 60).
+	BTCLeaves bool
+	// BTCFine also allows one-pixel cells: more detail, sharper and noisier.
+	BTCFine bool
+	// Fast plans BSM4 without ternary (1:2:1) splits: about 1.5x faster
+	// encoding for about 3-8% more bytes.
+	Fast bool
+
+	// LegacySplit keeps the earlier BSM4 split decisions and reconstruction.
+	LegacySplit bool
+
+	// GlyphDownscale experimentally stores BSM2 pattern masks of n x n blocks
+	// (n = 8 or 4) as GlyphDownscale[n] x GlyphDownscale[n] masks, which the
+	// decoder enlarges with bilinear blending; 0 keeps full masks. Supported:
+	// 8 -> 4, 8 -> 2 and 4 -> 2. A nonzero GlyphDownscaleEdge[n] downscales
+	// only masks whose fg/bg boundary is at most that many pixel edges long
+	// and then costs one coded flag per such pattern block.
+	GlyphDownscale     [9]uint8
+	GlyphDownscaleEdge [9]int
+
+	// GlyphDownscaleAuto, when GlyphDownscale is unset, stores the mask of
+	// each macroblock-sized pattern glyph at the side (8 -> 8, 4 or 2;
+	// 4 -> 4 or 2) with the least squared error plus a cost per mask bit
+	// that follows the quality's quantization step. Flags record the choice.
+	GlyphDownscaleAuto bool
+
+	// PatternLines lets BSM2 two-tone 4x4 and 8x8 glyphs store a straight
+	// fg/bg boundary (two perimeter points) instead of their mask where that
+	// is cheaper for its error; the decoder renders the edge anti-aliased.
+	// On the samples it saves about 1.5-2% of bytes at equal PSNR below
+	// q21 and little above, and makes encoding about 50% slower.
+	PatternLines bool
+
 	yPlane      []uint8
 	cbPlane     []uint8
 	crPlane     []uint8
@@ -55,6 +118,12 @@ type Encoder struct {
 
 	packer payloadPacker
 	smooth smoothScratch
+
+	bsm3Rec    []*bsm3Channel  // last BSM3 reconstruction, for tests
+	bsm3Chans  [4]*bsm3Channel // reusable BSM3 channels
+	bsm4Smooth [3][]byte       // smoothed planes of split layers
+	bsm3Luma   *bsm3Channel    // the luma channel being coded (grain)
+	bsm4Detail []byte
 }
 
 func NewEncoder() *Encoder {
@@ -396,6 +465,14 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	} else {
 		extractYCbCrPlanesIntoSerial(img, e.yPlane, e.cbPlane, e.crPlane)
 	}
+	// Lossy -smooth images use the BSM3 quadtree; q100 stays lossless.
+	if (e.SparseCorners || e.LargeGradients) && !e.LegacySmooth && !e.LegacyBSM2 && encQuality != 100 {
+		magic := bsm4Magic
+		if e.BSM3 {
+			magic = bsm3Magic
+		}
+		return e.encodeBSM3(w, h, encQuality, !encodeBW, magic)
+	}
 	var sourceCorners cornerGrid
 	if (e.CornerData || e.SparseCorners) && encQuality != 100 {
 		const step = 8
@@ -645,7 +722,7 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 // packSmooth stores the encoded image as BSM2. An error means the data does not
 // fit its model, and the caller falls back to the BGG/BGC wrappers.
 func (e *Encoder) packSmooth(header []byte, blocks [][]smoothBlock, sourceCorners *cornerGrid, gradients []largeGradient, mesh *sharedGradientMesh, skip *smoothGradientPlan) ([]byte, error) {
-	img := smoothImage{header: header, blocks: blocks, gradients: gradients, mesh: mesh, skip: skip}
+	img := smoothImage{header: header, blocks: blocks, gradients: gradients, mesh: mesh, skip: skip, down: e.glyphDownscale()}
 	if e.SparseCorners {
 		img.source = sourceCorners
 		img.minSize = e.CornerMinSize
@@ -690,7 +767,12 @@ func (e *Encoder) encodeSmoothDirect(header []byte, channels []encodeChannelSpec
 		if ch.id == chY {
 			plan = skip
 		}
-		j.blocks, j.err = encodeSmoothBlocks(ch.plane, w, geo, j.rows, j.stripes, scratch.quantStep, scratch.solidThreshold, spread, plan, nil)
+		down := e.glyphDownscale()
+		if down.lambda > 0 {
+			step := float64(scratch.quantStep)
+			down.lambda *= step * step
+		}
+		j.blocks, j.err = encodeSmoothBlocks(ch.plane, w, geo, j.rows, j.stripes, scratch.quantStep, scratch.solidThreshold, spread, plan, down, nil)
 	})
 	blocks := make([][]smoothBlock, len(channels))
 	for _, j := range jobs {
@@ -1373,4 +1455,55 @@ func decodeChannel(data []byte, imgW, imgH int) ([]uint8, error) {
 	}
 
 	return plane, nil
+}
+
+// glyphDownscaleLambda scales the squared quantization step into the error
+// allowed per coded mask bit in automatic mode, per macroblock size. Tuned
+// on rate against PSNR and SSIM: 8x8 glyphs (q < 21) favour 1, 4x4 glyphs
+// (q 21-50) 4.
+var glyphDownscaleLambda = [9]float64{4: 4, 8: 1}
+
+func (e *Encoder) glyphDownscale() glyphDownscale {
+	d := e.glyphDownscaleMasks()
+	if e.PatternLines && (macroBlock == 8 || macroBlock == 4) {
+		d.lines, d.lineCost = true, patternLineCost
+		if d.lambda <= 0 {
+			d.lambda = glyphDownscaleLambda[macroBlock]
+		}
+		// The encoder decides per block, so listed downscale sizes become
+		// a choice too.
+		d.choice = d.choice || d.enabled()
+	}
+	return d
+}
+
+// patternLineCost is a line's cost in mask bits for the encoder's choice;
+// tuned on rate against PSNR and SSIM.
+var patternLineCost = [9]float64{4: 24, 8: 30}
+
+func (e *Encoder) glyphDownscaleMasks() glyphDownscale {
+	var d glyphDownscale
+	if e.GlyphDownscale == ([9]uint8{}) && e.GlyphDownscaleAuto {
+		switch macroBlock {
+		case 8:
+			d.side[8], d.side2[8] = 4, 2
+		case 4:
+			d.side[4] = 2
+		default:
+			return d
+		}
+		d.choice, d.lambda = true, glyphDownscaleLambda[macroBlock]
+		return d
+	}
+	for _, n := range []int{4, 8} {
+		low := e.GlyphDownscale[n]
+		if low == 0 || low >= uint8(n) || n%int(low) != 0 || (n == 8 && low != 4 && low != 2) || (n == 4 && low != 2) {
+			continue
+		}
+		d.side[n] = low
+		if e.GlyphDownscaleEdge[n] > 0 {
+			d.maxEdge[n], d.choice = e.GlyphDownscaleEdge[n], true
+		}
+	}
+	return d
 }

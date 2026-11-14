@@ -52,6 +52,11 @@ type Decoder struct {
 	// stored corners. Blocks of 4x4 and smaller are preserved.
 	Smooth bool
 
+	// ShowVertices replaces BSM4 images with error-split luma by their
+	// vertex map: the junctions the smooth rendering interpolates between, in
+	// their grey value on black.
+	ShowVertices bool
+
 	payload []byte
 	zdec    *zstd.Decoder
 
@@ -75,6 +80,16 @@ type Decoder struct {
 	stitchedBuf    []byte
 	sharedGradient bool
 	smooth         smoothScratch
+	guidedOut      []byte
+	fgCache        fgTemplates // film grain templates of the last model
+	bsm3           [4]*bsm3Channel
+	bsm4Flat       []uint8
+	bsm4Vertex     []int32
+	deblockVals    []byte
+	deblockSolid   []bool
+	// cornerYCbCr makes writeStoredCorners leave Y, Cb, Cr in the pixels,
+	// for chroma filtering before the RGB conversion.
+	cornerYCbCr bool
 }
 
 func NewDecoder() *Decoder {
@@ -834,6 +849,9 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	var storedCorners *cornerGrid
 	var payload []byte
 	var smoothPlanes *smoothDecoded
+	if len(compData) >= 4 && (string(compData[:4]) == bsm3Magic || string(compData[:4]) == bsm4Magic) {
+		return d.decodeBSM3(compData)
+	}
 	if len(compData) >= 4 && (string(compData[:4]) == smoothMagic || string(compData[:4]) == legacySmoothMagic) {
 		res, err := unpackSmooth(&d.smooth, compData, d.payload[:0], d.Dither2, d.Parallel)
 		if err != nil {
@@ -1093,6 +1111,9 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	if errCr != nil {
 		return nil, errCr
 	}
+	if d.Smooth && macroBlock == 4 && channelsMask&channelFlagLossless == 0 && !d.GlyphsOnly {
+		d.deblock4Image(pix, stride, imgW, imgH, hasCb, hasCr)
+	}
 	var originalCornerGrid *cornerGrid
 	var ySizes []byte
 	if ((d.Dither2 && macroBlock >= 4) || ((d.Dither3 || d.Smooth) && macroBlock >= 8)) && channelsMask&channelFlagLossless == 0 {
@@ -1270,7 +1291,16 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 				readLuma = func(x, y int) byte { return d.glyphLuma[y*imgW+x] }
 			}
 			d.smoothHasCb, d.smoothHasCr = hasCb, hasCr
+			guided := d.Smooth && macroBlock >= 8 && hasCb && hasCr
+			d.cornerYCbCr = guided
 			d.writeStoredCorners(*storedCorners, grid, readLuma, sizes, minSize)
+			d.cornerYCbCr = false
+			if guided {
+				d.guidedChroma(pix, stride, imgW, imgH)
+				parallelRows(d.Parallel, imgW, imgH, func(y0, y1 int) {
+					ycbcrToRGB(pix, stride, imgW, y0, y1, true, true)
+				})
+			}
 		} else {
 			d.writeCornerGradient(grid)
 		}
@@ -1280,6 +1310,9 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 		return dst, nil
 	}
 
+	if d.Smooth && macroBlock >= 8 && hasCb && hasCr && channelsMask&channelFlagLossless == 0 {
+		d.guidedChroma(pix, stride, imgW, imgH)
+	}
 	if d.Parallel {
 		workers := max(min(runtime.NumCPU(), imgH), 1)
 		rowsPerWorker := (imgH + workers - 1) / workers
@@ -1324,40 +1357,22 @@ func decodeChannelToPixWorker(data []byte, imgW, imgH int, pix []byte, strideByt
 	*dstErr = decodeChannelToPix(data, imgW, imgH, pix, strideBytes, channelOffset)
 }
 
+// ycbcrPixel converts one pixel to R, G, B and an opaque alpha.
+func ycbcrPixel(y, cb, cr byte) (byte, byte, byte, byte) {
+	Y, Cb, Cr := int32(y), int32(cb)-128, int32(cr)-128
+	R := Y + ((91881 * Cr) >> 16)
+	G := Y - ((22554*Cb + 46802*Cr) >> 16)
+	B := Y + ((116130 * Cb) >> 16)
+	return uint8(max(0, min(255, R))), uint8(max(0, min(255, G))), uint8(max(0, min(255, B))), 255
+}
+
 func ycbcrToRGB(pix []byte, stride, imgW int, yStart, yEnd int, hasCb, hasCr bool) {
 	if hasCb && hasCr {
 		for y := yStart; y < yEnd; y++ {
-			rowOff := y * stride
+			row := pix[y*stride : y*stride+imgW*4]
 			for x := 0; x < imgW; x++ {
-				o := rowOff + x*4
-				Y := int32(pix[o+0])
-				Cb := int32(pix[o+1]) - 128
-				Cr := int32(pix[o+2]) - 128
-
-				R := Y + ((91881 * Cr) >> 16)
-				G := Y - ((22554*Cb + 46802*Cr) >> 16)
-				B := Y + ((116130 * Cb) >> 16)
-
-				if R < 0 {
-					R = 0
-				} else if R > 255 {
-					R = 255
-				}
-				if G < 0 {
-					G = 0
-				} else if G > 255 {
-					G = 255
-				}
-				if B < 0 {
-					B = 0
-				} else if B > 255 {
-					B = 255
-				}
-
-				pix[o+0] = uint8(R)
-				pix[o+1] = uint8(G)
-				pix[o+2] = uint8(B)
-				pix[o+3] = 255
+				p := row[x*4 : x*4+4 : x*4+4]
+				p[0], p[1], p[2], p[3] = ycbcrPixel(p[0], p[1], p[2])
 			}
 		}
 		return

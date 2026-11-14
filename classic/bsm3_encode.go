@@ -1,0 +1,805 @@
+package classic
+
+import (
+	"encoding/binary"
+	"math"
+	"math/bits"
+	"runtime"
+	"sync"
+)
+
+// Encoder-side search for BSM3: per tile, each node's best leaf is compared
+// with splitting it, by squared error plus lambda times estimated bits.
+
+// bsm3Lambda maps quality to lambda: lambda = A * 2^(-q/B).
+var bsm3LambdaA, bsm3LambdaB = 1500.0, 8.0
+
+// bsm3Bits estimates the coded size of the decisions, in bits.
+var bsm3Bits = struct {
+	split, one, flat, two, maskBit, side, grad, empty float64
+}{split: 1, one: 3, flat: 3.5, two: 7.5, maskBit: 0.5, side: 1, grad: 5, empty: 1}
+
+// bsm4SmoothLambda scales lambda for the smooth luma layer of layered BSM4.
+var bsm4SmoothLambda = 12.0
+
+// bsm3MinContrast is the smallest fg-bg difference of a two-level leaf of
+// 8 and larger.
+var bsm3MinContrast = 32
+
+type bsm3Params struct {
+	step, gstep   int
+	lambda        float64
+	maxDiff       float64 // error-split luma only
+	optimizeSplit bool
+	splitRate     float64
+	quality       int
+}
+
+func bsm3ParamsFor(q int, channel int) bsm3Params {
+	ys, cs := quantStepsForQuality(q)
+	step := ys
+	if channel != 0 {
+		step = cs
+	}
+	return bsm3Params{step: step, gstep: max(1, step/4), lambda: bsm3LambdaA * math.Pow(2, -float64(q)/bsm3LambdaB)}
+}
+
+const bsm3Nodes = (1<<(2*bsm3Levels) - 1) / 3 // 5461 nodes in a 64x64 tile
+
+func bsm3NodeIndex(lev, ix, iy int) int { return ((1<<(2*lev))-1)/3 + iy<<lev + ix }
+
+type bsm3Search struct {
+	kind  int
+	zero  byte // the detail layer's zero level
+	plane []byte
+	w, h  int
+	p     bsm3Params
+	split [bsm3Nodes]bool
+	leaf  [bsm3Nodes]bsm3Leaf
+	block [4096]byte
+}
+
+// sse returns the squared error of the rendered block at (x, y), stopping
+// early once it exceeds limit.
+func (s *bsm3Search) sse(x, y, n int, block []byte, limit float64) float64 {
+	var e int64
+	lim := int64(math.Min(limit, 1<<62))
+	for py := 0; py < n; py++ {
+		row := s.plane[(y+py)*s.w+x : (y+py)*s.w+x+n]
+		b := block[py*n : py*n+n]
+		for i, v := range row {
+			d := int64(v) - int64(b[i])
+			e += d * d
+		}
+		if e > lim {
+			return math.Inf(1)
+		}
+	}
+	return float64(e)
+}
+
+// bestLeaf returns the cheapest leaf for the node and its cost.
+func (s *bsm3Search) bestLeaf(x, y, n int) (best bsm3Leaf, bestJ float64) {
+	p, lam, B := &s.p, s.p.lambda, &bsm3Bits
+	area := n * n
+	var sum, sq int64
+	lo, hi := byte(255), byte(0)
+	for py := 0; py < n; py++ {
+		for _, v := range s.plane[(y+py)*s.w+x : (y+py)*s.w+x+n] {
+			sum += int64(v)
+			sq += int64(v) * int64(v)
+			lo, hi = min(lo, v), max(hi, v)
+		}
+	}
+	if n == 1 && s.kind == bsm4Detail {
+		d := float64(int(s.plane[y*s.w+x]) - int(s.zero))
+		return bsm3Leaf{mode: bsm3Flat, fg: s.zero}, d * d // empty, not coded
+	}
+	if n == 1 && s.kind != bsm4Chroma {
+		v := int64(quantizeLevel(s.plane[y*s.w+x], p.step))
+		d := float64(int64(s.plane[y*s.w+x]) - v)
+		return bsm3Leaf{mode: bsm3Flat, fg: byte(v)}, d*d + lam*B.one
+	}
+	flag := B.split
+	if (s.kind == bsm4Chroma || s.kind == bsm4Detail) && n <= 2 || n == 1 {
+		flag = 0 // no split flag at the smallest leaves
+	}
+	block := s.block[:area]
+	if s.kind == bsm4Detail {
+		// An empty detail leaf adds nothing to the smooth layer.
+		z := int64(s.zero)
+		best = bsm3Leaf{mode: bsm3Flat, fg: s.zero}
+		bestJ = float64(sq-2*z*sum+int64(area)*z*z) + lam*(flag+B.empty)
+	} else if s.kind == bsm4Glyph {
+		// Glyph-only luma: a flat leaf instead of a smooth one.
+		q := int64(quantizeLevel(byte((sum+int64(area)/2)/int64(area)), p.step))
+		best = bsm3Leaf{mode: bsm3Flat, fg: byte(q)}
+		bestJ = float64(sq-2*q*sum+int64(area)*q*q) + lam*(flag+B.flat)
+	} else {
+		// A smooth leaf from the mesh vertices at its corners.
+		best = bsm3Leaf{mode: bsm3Grad}
+		for i, v := range [4][2]int{{x, y}, {x + n, y}, {x, y + n}, {x + n, y + n}} {
+			best.c[i] = bsm3MeshVertex(s.plane, s.w, s.h, v[0], v[1], p.gstep)
+		}
+		renderLeaf(n, &best, block)
+		bestJ = s.sse(x, y, n, block, math.Inf(1)) + lam*(flag+B.grad)
+	}
+	if int(hi)-int(lo) <= 1 || s.kind == bsm4Chroma {
+		return best, bestJ
+	}
+	if s.kind == bsm4Detail {
+		return s.bestDetailGlyph(x, y, n, best, bestJ, flag)
+	}
+	// Two levels: split at the mean.
+	var fs, fn, bs, bn int64
+	for py := 0; py < n; py++ {
+		for _, v := range s.plane[(y+py)*s.w+x : (y+py)*s.w+x+n] {
+			if int64(v)*int64(area) >= sum {
+				fs, fn = fs+int64(v), fn+1
+			} else {
+				bs, bn = bs+int64(v), bn+1
+			}
+		}
+	}
+	if fn > 0 && bn > 0 {
+		fg := quantizeLevel(byte((fs+fn/2)/fn), p.step)
+		bg := quantizeLevel(byte((bs+bn/2)/bn), p.step)
+		// Two levels stand for an edge. A small contrast in a larger leaf is
+		// a shallow gradient, which a smooth leaf joins to its neighbours.
+		if fg > bg && (n < 8 || int(fg)-int(bg) >= bsm3MinContrast || s.kind == bsm4Glyph || s.kind == bsm4Detail) {
+			mid := int(fg) + int(bg)
+			var mask8 uint64
+			cells8 := 0
+			for si, side := range bsm3MaskSides(n) {
+				f := n / side
+				var mb uint64
+				for cy := 0; cy < side; cy++ {
+					for cx := 0; cx < side; cx++ {
+						cs := 0
+						for yy := y + cy*f; yy < y+cy*f+f; yy++ {
+							for _, v := range s.plane[yy*s.w+x+cx*f : yy*s.w+x+cx*f+f] {
+								cs += int(v)
+							}
+						}
+						mb <<= 1
+						if 2*cs >= mid*f*f {
+							mb |= 1
+						}
+					}
+				}
+				if side == min(n, 8) {
+					mask8, cells8 = mb, side
+				}
+				if mb == 0 || side < 8 && mb == 1<<(side*side)-1 || side == 8 && mb == ^uint64(0) {
+					continue
+				}
+				l := bsm3Leaf{mode: bsm3Mask, side: uint8(side), fg: fg, bg: bg, bits: mb}
+				bitsJ := lam * (flag + B.two + B.side*float64(min(si+1, len(bsm3MaskSides(n))-1)) + B.maskBit*float64(side*side))
+				if bitsJ >= bestJ {
+					continue
+				}
+				renderLeaf(n, &l, block)
+				if e := s.sse(x, y, n, block, bestJ-bitsJ); e+bitsJ < bestJ {
+					best, bestJ = l, e+bitsJ
+				}
+			}
+			if n >= 4 && cells8 > 0 {
+				if l, j, ok := s.bestLine(x, y, n, fg, bg, mask8, cells8, flag, bestJ); ok {
+					best, bestJ = l, j
+				}
+			}
+		}
+	}
+	return best, bestJ
+}
+
+// bestLine tries lines near the two places where the cells x cells mask's
+// border changes value; candidates are ranked by mask mismatches and the
+// best two are rendered.
+func (s *bsm3Search) bestLine(x, y, n int, fg, bg byte, mask uint64, cells int, flag, bestJ float64) (bsm3Leaf, float64, bool) {
+	bitsJ := s.p.lambda * (flag + bsm3Bits.two + 1 + 2*float64(log2Int(4*n)))
+	if bitsJ >= bestJ {
+		return bsm3Leaf{}, 0, false
+	}
+	var cross [64]int
+	if borderTransitions(mask, cells, &cross) != 2 {
+		return bsm3Leaf{}, 0, false
+	}
+	top, nTop := bsm3LineCandidates(n, mask, cells, &cross)
+	var best bsm3Leaf
+	found := false
+	block := s.block[:n*n]
+	for t := 0; t < nTop; t++ {
+		l := bsm3Leaf{mode: bsm3Line, fg: fg, bg: bg, la: uint8(top[t][0]), lb: uint8(top[t][1])}
+		renderLeaf(n, &l, block)
+		if e := s.sse(x, y, n, block, bestJ-bitsJ); e+bitsJ < bestJ {
+			best, bestJ, found = l, e+bitsJ, true
+		}
+	}
+	return best, bestJ, found
+}
+
+// node searches the subtree at local level lev and index, returning its cost.
+func (s *bsm3Search) node(x, y, lev, ix, iy int) float64 {
+	n := bsm3Tile >> lev
+	if x >= s.w || y >= s.h {
+		return 0
+	}
+	i := bsm3NodeIndex(lev, ix, iy)
+	children := func() float64 {
+		var j float64
+		for k := 0; k < 4; k++ {
+			dx, dy := k&1, k>>1
+			j += s.node(x+dx*n/2, y+dy*n/2, lev+1, 2*ix+dx, 2*iy+dy)
+		}
+		return j
+	}
+	if x+n > s.w || y+n > s.h {
+		return children() // forced split, not coded
+	}
+	l, j := s.bestLeaf(x, y, n)
+	s.leaf[i], s.split[i] = l, false
+	if n == 1 || (s.kind == bsm4Chroma || s.kind == bsm4Detail) && n == 2 {
+		return j
+	}
+	// Splitting costs at least its flag and four minimal leaves.
+	minChild := bsm3Bits.one
+	if n > 2 {
+		minChild = bsm3Bits.split + bsm3Bits.flat
+	}
+	if j <= s.p.lambda*(bsm3Bits.split+4*minChild) {
+		return j
+	}
+	if js := s.p.lambda*bsm3Bits.split + children(); js < j {
+		s.split[i] = true
+		return js
+	}
+	return j
+}
+
+// emit appends the tile's decisions in coding order.
+func (s *bsm3Search) emit(x, y, lev, ix, iy int, out []bsm3Token) []bsm3Token {
+	n := bsm3Tile >> lev
+	if x >= s.w || y >= s.h {
+		return out
+	}
+	recurse := func() []bsm3Token {
+		for k := 0; k < 4; k++ {
+			dx, dy := k&1, k>>1
+			out = s.emit(x+dx*n/2, y+dy*n/2, lev+1, 2*ix+dx, 2*iy+dy, out)
+		}
+		return out
+	}
+	if x+n > s.w || y+n > s.h {
+		return recurse()
+	}
+	i := bsm3NodeIndex(lev, ix, iy)
+	if s.split[i] {
+		out = append(out, bsm3Token{split: true})
+		return recurse()
+	}
+	return append(out, bsm3Token{leaf: s.leaf[i]})
+}
+
+// encodeBSM3 encodes the extracted planes as BSM3.
+func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byte, error) {
+	// BSM4 extends the low end of the scale (see bsm4Quality): sq drives
+	// the split thresholds, qi the level steps.
+	sq := float64(quality)
+	if magic == bsm4Magic {
+		sq = bsm4Quality(quality)
+	}
+	qi := int(math.Round(max(0, sq)))
+	var flags byte
+	if color {
+		flags |= 1
+	}
+	if magic == bsm4Magic && e.LumaGlyphsOnly {
+		flags |= 2
+	} else if magic == bsm4Magic && e.LumaSplit {
+		flags |= 8
+	} else if magic == bsm4Magic && e.LumaLayers {
+		flags |= 4
+	}
+	if magic == bsm4Magic && e.ChromaSplit && color {
+		flags |= 16
+	}
+	if flags&24 != 0 && !e.LegacySplit {
+		flags |= 32
+	}
+	if e.JointSplit && flags&25 == 25 {
+		flags |= 64
+	}
+	var hsteps [3]int
+	for c := 0; c < 3; c++ {
+		p := bsm3ParamsFor(qi, c)
+		hsteps[c] = p.step
+		if bsmKind(magic, flags, c) == bsm4Split {
+			hsteps[c] = bsm4SplitStepFor(p.step, c)
+		}
+	}
+	bands := bsm3Bands(w, h)
+	var chans [4]*bsm3Channel
+	var streams [][]byte
+	// A single band codes every layer into one stream, saving the stream
+	// ends and lengths that matter in small files.
+	var shared *ctxEncoder
+	if bands == 1 {
+		shared = newCtxEncoder(nil)
+	}
+	// params returns the parameters of channel slot c.
+	params := func(c int) bsm3Params {
+		k := c % 3
+		p := bsm3ParamsFor(qi, k)
+		if bsmKind(magic, flags, c) == bsm4Split {
+			p.gstep = bsm4SplitStepFor(p.step, k)
+			p.step = p.gstep
+			p.lambda = bsm4SplitThresholdF(sq) // the split thresholds
+			p.optimizeSplit = flags&32 != 0
+			p.quality = quality
+			p.splitRate = bsm4SplitRate * math.Pow(2, -max(0, sq-50)/15)
+			p.maxDiff = bsm4SplitMaxDiffF(sq)
+			if p.optimizeSplit && sq < 10 {
+				p.maxDiff *= 0.9375 + 0.0625*max(0, sq)/10
+			}
+			if bsm4SplitK > 0 {
+				// The plan's price of a bit follows the per-pixel limit:
+				// K·DA², in squared error.
+				p.splitRate = bsm4SplitK * p.maxDiff * p.maxDiff * math.Pow(2, -max(0, sq-50)/15) / p.lambda
+			}
+			if k > 0 {
+				p.lambda *= bsm4SplitChroma
+				p.maxDiff *= bsm4SplitChroma
+			}
+		}
+		return p
+	}
+	var palBytes []byte
+	var pals [3]*levelMap
+	if magic == bsm4Magic && bsm4Palette && flags&8 != 0 {
+		flags |= 128
+		use := paletteChans(magic, flags, hsteps)
+		planes := [3][]byte{e.yPlane[:w*h], e.cbPlane[:w*h], e.crPlane[:w*h]}
+		any := false
+		for k := 0; k < 3; k++ {
+			if use[k] {
+				off := fitPalettePar(planes[k], hsteps[k], e.Parallel)
+				m := newPaletteMap(hsteps[k], off)
+				pals[k] = &m
+				palBytes = append(palBytes, packPalette(off)...)
+				any = true
+			}
+		}
+		if !any {
+			flags &^= 128
+		}
+	}
+	for _, c := range bsmSlots(flags) {
+		k := c % 3
+		p := params(c)
+		chans[c] = newBSM3Channel(w, h, p.step, p.gstep, e.bsm3Chans[c])
+		e.bsm3Chans[c] = chans[c]
+		if c < 3 && pals[c] != nil {
+			chans[c].lv = *pals[c]
+		}
+		plane := [][]byte{e.yPlane, e.cbPlane, e.crPlane}[k][:w*h]
+		switch {
+		case c == 0 && flags&4 != 0:
+			p.lambda *= bsm4SmoothLambda
+		case c == 3:
+			// The detail layer codes what the smooth layer left.
+			smooth, z := chans[0].rec, int(chans[3].zero)
+			e.bsm4Detail = grow(e.bsm4Detail, w*h)
+			for i, v := range plane {
+				e.bsm4Detail[i] = byte(max(0, min(255, int(v)-int(smooth[i])+z)))
+			}
+			plane = e.bsm4Detail
+		}
+		var joint []*bsm4Joint
+		if c == 0 && flags&64 != 0 {
+			// Joint chroma: Cb and Cr are coded in the luma tree.
+			for k := 1; k <= 2; k++ {
+				pk := params(k)
+				chans[k] = newBSM3Channel(w, h, pk.step, pk.gstep, e.bsm3Chans[k])
+				e.bsm3Chans[k] = chans[k]
+				if pals[k] != nil {
+					chans[k].lv = *pals[k]
+				}
+				src := [][]byte{e.cbPlane, e.crPlane}[k-1][:w*h]
+				e.bsm4Smooth[k] = grow(e.bsm4Smooth[k], w*h)
+				smooth := e.bsm4Smooth[k][:w*h]
+				boxSmoothPar(src, w, h, smooth, e.Parallel)
+				joint = append(joint, &bsm4Joint{ch: chans[k], src: src, smooth: smooth, splitT: pk.lambda, splitD: pk.maxDiff})
+			}
+		}
+		e.bsm3Luma = chans[0]
+		layer, err := e.bsmCodeLayer(plane, w, h, bands, bsmKind(magic, flags, c), p, chans[c], shared, joint)
+		if err != nil {
+			return nil, err
+		}
+		streams = append(streams, layer...)
+	}
+	if shared != nil {
+		streams = [][]byte{shared.finishShort()}
+	}
+	if flags&4 != 0 {
+		addDetail(chans[0], chans[3], e.Parallel)
+	}
+	e.bsm3Rec = e.bsm3Rec[:0]
+	for _, ch := range chans[:3] {
+		if ch != nil {
+			e.bsm3Rec = append(e.bsm3Rec, ch)
+		}
+	}
+	out := make([]byte, bsm3HeaderSize, bsm3HeaderSize+4*len(streams))
+	copy(out, magic)
+	binary.BigEndian.PutUint32(out[4:], uint32(w))
+	binary.BigEndian.PutUint32(out[8:], uint32(h))
+	out[12] = flags
+	for c := 0; c < 3; c++ {
+		p := bsm3ParamsFor(qi, c)
+		if bsmKind(magic, flags, c) == bsm4Split {
+			p.gstep = bsm4SplitStepFor(p.step, c)
+		}
+		out[13+c], out[16+c] = byte(p.step), byte(p.gstep)
+	}
+	out[19] = byte(bands)
+	out = append(out, palBytes...)
+	if bands > 1 {
+		for _, s := range streams {
+			out = binary.BigEndian.AppendUint32(out, uint32(len(s)))
+		}
+	}
+	for _, s := range streams {
+		out = append(out, s...)
+	}
+	binary.BigEndian.PutUint32(out[20:], bsm3Checksum(out))
+	return out, nil
+}
+
+// bsmCodeLayer chooses the tree of one layer plane, tile by tile, and codes
+// it into ch, returning one stream per band.
+// With shared (one band only), the layer is coded into shared and no
+// streams are returned.
+func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params, ch *bsm3Channel, shared *ctxEncoder, joint []*bsm4Joint) ([][]byte, error) {
+	tilesX, tilesY := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
+	tokens := make([][]bsm3Token, tilesX*tilesY)
+	runParallel(len(tokens), e.Parallel && kind != bsm4Split, func(t int) {
+		if kind == bsm4Split {
+			return // decided while coding
+		}
+		tx, ty := t%tilesX, t/tilesX
+		s := &bsm3Search{kind: kind, zero: ch.zero, plane: plane, w: w, h: h, p: p}
+		s.node(tx*bsm3Tile, ty*bsm3Tile, 0, 0, 0)
+		tokens[t] = s.emit(tx*bsm3Tile, ty*bsm3Tile, 0, 0, 0, nil)
+	})
+	var smooth []byte
+	if kind == bsm4Split {
+		e.bsm4Smooth[0] = grow(e.bsm4Smooth[0], w*h)
+		smooth = e.bsm4Smooth[0][:w*h]
+		boxSmoothPar(plane, w, h, smooth, e.Parallel)
+	}
+	var fgDone chan struct{}
+	if kind == bsm4Split && ch == e.bsm3Luma && bsm4FilmGrain > 0 {
+		var csrc, csm [2][]byte
+		for k, j := range joint {
+			csrc[k], csm[k] = j.src, j.smooth
+		}
+		// Estimated beside the planning: the bands need it to start.
+		fgDone = make(chan struct{})
+		go func() {
+			ch.fg = estimateFilmGrain(plane, smooth, csrc, csm, w, h)
+			close(fgDone)
+		}()
+	}
+	// Textured leaves pay below bsm4BTCMaxQ; above it they cost time for
+	// little.
+	btcOn := e.BTCLeaves && ch == e.bsm3Luma && p.quality < bsm4BTCMaxQ
+	var plans []tilePlan
+	// ready[t] closes when tile t is planned: with parallel planning the
+	// coding below follows the planners instead of waiting for all tiles.
+	var ready []chan struct{}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	if kind == bsm4Split && p.optimizeSplit && bsm4ParallelPlan {
+		// Plan every tile concurrently; coding below stays sequential.
+		plans = make([]tilePlan, tilesX*tilesY)
+		workers := 1
+		if e.Parallel {
+			workers = runtime.NumCPU()
+			ready = make([]chan struct{}, len(plans))
+			for t := range ready {
+				ready[t] = make(chan struct{})
+			}
+		}
+		next := make(chan int)
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				pc := newBSM3Coder(&symCoder{}, ch, 0, h, kind)
+				pc.src, pc.smooth, pc.splitT, pc.splitD, pc.splitRate = plane, smooth, p.lambda, p.maxDiff, p.splitRate
+				pc.optimizeSplit = true
+				pc.ternSide8 = !e.TernaryThin
+				pc.dirQ = dirQBucket(p.quality)
+				pc.dirLimit, pc.dirMinArea = bsm4DirLimit, bsm4DirMinArea
+				pc.btcOn, pc.btcFine = btcOn, e.BTCFine
+				pc.fast = e.Fast
+				for _, j := range joint {
+					pc.joint = append(pc.joint, j)
+				}
+				pc.splitPlan = getBSM4Plan()
+				for t := range next {
+					tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
+					pc.splitPlan.cur++
+					pc.tileX, pc.tileY = tx, ty
+					if bsm4UseRectTable {
+						pc.buildRectStats(tx, ty)
+					}
+					pc.planSplit(tx, ty, bsm3Tile, bsm3Tile, 0, 0)
+					plans[t] = pc.keepPlan(tx, ty)
+					if ready != nil {
+						close(ready[t])
+					}
+				}
+				pc.releasePlan()
+			}()
+		}
+		feed := func() {
+			for t := range plans {
+				next <- t
+			}
+			close(next)
+		}
+		if ready != nil {
+			go feed()
+		} else {
+			feed()
+			wg.Wait()
+		}
+	}
+	if fgDone != nil {
+		<-fgDone
+	}
+	streams := make([][]byte, bands)
+	errs := make([]error, bands)
+	runParallel(bands, e.Parallel, func(b int) {
+		r0, r1 := bsm3BandRows(h, bands, b)
+		var toks []bsm3Token
+		for ty := r0; ty < r1; ty++ {
+			for tx := 0; tx < tilesX; tx++ {
+				toks = append(toks, tokens[ty*tilesX+tx]...)
+			}
+		}
+		enc := shared
+		if enc == nil {
+			enc = newCtxEncoder(nil)
+		}
+		cd := newBSM3Coder(&symCoder{e: enc}, ch, r0*bsm3Tile, min(h, r1*bsm3Tile), kind)
+		cd.tokens = toks
+		if kind == bsm4Split && ch == e.bsm3Luma {
+			applyPrior(cd.m, ch.lv.step)
+			if bsm4TrainHook != nil {
+				defer bsm4TrainHook(ch.lv.step, cd.m)
+			}
+		}
+		if kind == bsm4Split {
+			cd.src, cd.smooth, cd.splitT, cd.splitD = plane, smooth, p.lambda, p.maxDiff
+			cd.optimizeSplit = p.optimizeSplit
+			cd.ternSide8 = !e.TernaryThin
+			cd.dirQ = dirQBucket(p.quality)
+			cd.dirLimit, cd.dirMinArea = bsm4DirLimit, bsm4DirMinArea
+			cd.splitRate = p.splitRate
+			cd.tilePlans = plans
+			cd.grainOn = bsm4Grain > 0 && ch == e.bsm3Luma
+			for _, j := range joint {
+				jc := *j
+				jc.lastIdx = jc.ch.lv.kmax / 2
+				cd.joint = append(cd.joint, &jc)
+			}
+		}
+		if kind == bsm4Split && ch == e.bsm3Luma {
+			// Every band says whether there is grain; the first holds the
+			// model.
+			cd.fgOn = cd.sc.codeFilmGrainOn(ch.fg.on)
+			cd.btcOn = cd.sc.direct(uint32(b2i(btcOn)), 1) != 0
+			cd.btcFine = e.BTCFine
+			cd.fast = e.Fast
+			if cd.fgOn && b == 0 {
+				g := ch.fg
+				cd.sc.codeFilmGrainParams(&g)
+			}
+		}
+		for ty := r0; ty < r1; ty++ {
+			for tx := 0; tx < tilesX; tx++ {
+				if ready != nil {
+					<-ready[ty*tilesX+tx]
+				}
+				if err := cd.codeTile(tx*bsm3Tile, ty*bsm3Tile); err != nil {
+					errs[b] = err
+					return
+				}
+			}
+		}
+		cd.releasePlan()
+		if shared == nil {
+			streams[b] = enc.finishShort()
+		}
+	})
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	if shared != nil {
+		return nil, nil
+	}
+	return streams, nil
+}
+
+// bsm3MeshVertex is the value of the lattice point (vx, vy): the rounded mean
+// of the up to four source pixels around it, quantized to step.
+func bsm3MeshVertex(plane []byte, w, h, vx, vy, step int) byte {
+	sum, n := 0, 0
+	for y := max(0, vy-1); y <= min(h-1, vy); y++ {
+		for x := max(0, vx-1); x <= min(w-1, vx); x++ {
+			sum += int(plane[y*w+x])
+			n++
+		}
+	}
+	return quantizeLevel(byte((sum+n/2)/n), step)
+}
+
+// bsm3LineCandidates ranks lines near the two border crossings of a
+// cells x cells mask by how many cells they get wrong, choosing each line's
+// orientation, and returns the best two point pairs.
+func bsm3LineCandidates(n int, mask uint64, cells int, cross *[64]int) ([2][2]int, int) {
+	scale := n / cells
+	stepK := max(1, scale/2)
+	full := uint64(1)<<(cells*cells) - 1
+	if cells == 8 {
+		full = ^uint64(0)
+	}
+	type cand struct{ a, b, miss int }
+	var top [2]cand
+	nTop := 0
+	for da := -2; da <= 2; da++ {
+		for db := -2; db <= 2; db++ {
+			pa := ((cross[0]*scale+da*stepK)%(4*n) + 4*n) % (4 * n)
+			pb := ((cross[1]*scale+db*stepK)%(4*n) + 4*n) % (4 * n)
+			if !validLine(n, pa, pb) {
+				continue
+			}
+			m := lineMaskCells(n, pa, pb, cells)
+			if m == 0 || m == full {
+				continue
+			}
+			c := cand{pa, pb, bits.OnesCount64(m ^ mask)}
+			if flip := cells*cells - c.miss; flip < c.miss {
+				// Swapping the points inverts the mask except at samples
+				// exactly on the line, so check the swapped mask itself.
+				m2 := lineMaskCells(n, pb, pa, cells)
+				if m2 == 0 || m2 == full {
+					continue
+				}
+				c = cand{pb, pa, bits.OnesCount64(m2 ^ mask)}
+			}
+			switch {
+			case nTop < len(top):
+				top[nTop] = c
+				nTop++
+			case c.miss < top[0].miss || c.miss < top[1].miss:
+				if top[0].miss > top[1].miss {
+					top[0] = c
+				} else {
+					top[1] = c
+				}
+			}
+		}
+	}
+	var out [2][2]int
+	for t := 0; t < nTop; t++ {
+		out[t] = [2]int{top[t].a, top[t].b}
+	}
+	return out, nTop
+}
+
+// bsm4DetailMinContrast is the smallest offset, in sample values, of a
+// detail glyph of 8 and larger: weaker changes belong to the smooth layer.
+var bsm4DetailMinContrast = 24
+
+// bestDetailGlyph tries detail glyphs: a signed offset over the zero where a
+// mask or line covers, fitted to the brighter or the darker part of the leaf.
+func (s *bsm3Search) bestDetailGlyph(x, y, n int, empty bsm3Leaf, emptyJ, flag float64) (bsm3Leaf, float64) {
+	p, lam, B := &s.p, s.p.lambda, &bsm3Bits
+	area, step, z := n*n, p.step, int(s.zero)
+	var res [4096]int32
+	var sum int64
+	for py := 0; py < n; py++ {
+		for px, v := range s.plane[(y+py)*s.w+x : (y+py)*s.w+x+n] {
+			r := int32(v) - int32(z)
+			res[py*n+px] = r
+			sum += int64(r)
+		}
+	}
+	var fs, fn, bs, bn int64
+	for _, r := range res[:area] {
+		if int64(r)*int64(area) >= sum {
+			fs, fn = fs+int64(r), fn+1
+		} else {
+			bs, bn = bs+int64(r), bn+1
+		}
+	}
+	if fn == 0 || bn == 0 {
+		return empty, emptyJ
+	}
+	round := func(v, d int64) int {
+		if v >= 0 {
+			return int((v + d/2) / d)
+		}
+		return -int((-v + d/2) / d)
+	}
+	best, bestJ := empty, emptyJ
+	block := s.block[:area]
+	try := func(l bsm3Leaf, bitsJ float64) {
+		if bitsJ >= bestJ {
+			return
+		}
+		detailBlock(n, &l, z, step, block)
+		if e := s.sse(x, y, n, block, bestJ-bitsJ); e+bitsJ < bestJ {
+			best, bestJ = l, e+bitsJ
+		}
+	}
+	// The detail is the brighter part over a zero darker part, or the
+	// darker part over a zero brighter part.
+	for _, od := range [2]int{round(fs, fn*int64(step)), round(bs, bn*int64(step))} {
+		od = max(-127, min(127, od))
+		for od != 0 && absInt(od)*step > 255 {
+			od -= od / absInt(od)
+		}
+		if od == 0 || n >= 8 && absInt(od)*step < bsm4DetailMinContrast {
+			continue
+		}
+		half := od * step // twice the threshold
+		var mask8 uint64
+		cells8 := 0
+		sides := bsm3MaskSides(n)
+		for si, side := range sides {
+			f := n / side
+			var mb uint64
+			for cy := 0; cy < side; cy++ {
+				for cx := 0; cx < side; cx++ {
+					cs := 0
+					for yy := cy * f; yy < cy*f+f; yy++ {
+						for xx := cx * f; xx < cx*f+f; xx++ {
+							cs += int(res[yy*n+xx])
+						}
+					}
+					mb <<= 1
+					if od > 0 && 2*cs >= half*f*f || od < 0 && 2*cs <= half*f*f {
+						mb |= 1
+					}
+				}
+			}
+			if side == min(n, 8) {
+				mask8, cells8 = mb, side
+			}
+			if mb == 0 || side < 8 && mb == 1<<(side*side)-1 || side == 8 && mb == ^uint64(0) {
+				continue
+			}
+			l := bsm3Leaf{mode: bsm3Mask, side: uint8(side), bits: mb, od: int8(od)}
+			try(l, lam*(flag+B.two+B.side*float64(min(si+1, len(sides)-1))+B.maskBit*float64(side*side)))
+		}
+		if n >= 4 && cells8 > 0 {
+			var cross [64]int
+			if borderTransitions(mask8, cells8, &cross) == 2 {
+				top, nTop := bsm3LineCandidates(n, mask8, cells8, &cross)
+				for t := 0; t < nTop; t++ {
+					l := bsm3Leaf{mode: bsm3Line, la: uint8(top[t][0]), lb: uint8(top[t][1]), od: int8(od)}
+					try(l, lam*(flag+B.two+1+2*float64(log2Int(4*n))))
+				}
+			}
+		}
+	}
+	return best, bestJ
+}

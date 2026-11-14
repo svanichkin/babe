@@ -131,6 +131,10 @@ func TestSmoothPreservesSmallGlyphPixels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Luma-guided chroma deliberately recolours every pixel; the rest of the
+	// smooth reconstruction must leave small glyphs exactly as decoded.
+	guidedChromaOff = true
+	defer func() { guidedChromaOff = false }()
 	d := NewDecoder()
 	d.Smooth = true
 	smooth, err := d.Decode(data, false)
