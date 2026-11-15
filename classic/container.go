@@ -130,6 +130,7 @@ type payloadStream struct {
 type payloadPacker struct {
 	buffers  [15][]byte
 	contrast [3][]byte
+	ctx      bool // also try the context-coded methods (Encoder.ClassicCtx)
 }
 
 // Limit entropy workers to avoid oversubscribing the image conversion workers.
@@ -211,6 +212,18 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 		p.buffers[i] = encodeByteRangeInto(p.buffers[i], input)
 		if len(p.buffers[i]) < len(job.src) {
 			job.dst, job.method = p.buffers[i], method
+		}
+		if p.ctx {
+			var c []byte
+			m := byte(methodCtxBits)
+			if i%5 < 3 {
+				c = encodeCtxBits(job.src)
+			} else {
+				c, m = encodeCtxDelta(job.src), methodCtxDelta
+			}
+			if len(c) < len(job.dst) {
+				job.dst, job.method = c, m
+			}
 		}
 	})
 	size := 26 + h.channels*4 + count*9
@@ -302,7 +315,7 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 				}
 			case methodZstd:
 				hasZstd = true
-			case 0, 4, 8, methodByteRange:
+			case 0, 4, 8, methodByteRange, methodCtxBits, methodCtxDelta:
 			default:
 				return nil, fmt.Errorf("unsupported compression method %d", method[0])
 			}
@@ -350,6 +363,10 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 			copy(job.dst, job.src)
 		case methodByteRange, methodContrastRange:
 			job.err = decodeByteRangeInto(job.dst, job.src)
+		case methodCtxBits:
+			job.err = decodeCtxBits(job.dst, job.src)
+		case methodCtxDelta:
+			job.err = decodeCtxDelta(job.dst, job.src)
 		case methodZstd:
 			var decoded []byte
 			decoded, job.err = bounded.DecodeAll(job.src, job.dst[:0])

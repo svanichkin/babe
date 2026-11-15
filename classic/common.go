@@ -1168,6 +1168,50 @@ func encodeChannelBlock(plane []uint8, stride, height, x0, y0, bw, bh, step int,
 	return fg, bg, pattern, err
 }
 
+// block encodes the block (x0, y0, bw, bh) of plane with the channel's
+// limits, writing its pattern bits to pw; with a lambda a two-tone block is
+// kept only when its error saving pays for its second value and its mask.
+func (s *encoderChannelScratch) block(plane []uint8, stride, height, x0, y0, bw, bh int, pw *bitWriter) (uint8, uint8, bool, error) {
+	fg, bg, pattern, bits, err := encodeChannelBlockBits(plane, stride, height, x0, y0, bw, bh, s.quantStep, s.solidThreshold)
+	if pattern && s.lambda > 0 {
+		if v, solid := rdSolid(plane, stride, x0, y0, bw, bh, fg, bg, bits, s.quantStep, s.lambda); solid {
+			fg, bg, pattern = v, v, false
+		}
+	}
+	if pattern {
+		writePatternComposite(pw, bits, bw, bh)
+	}
+	return fg, bg, pattern, err
+}
+
+// rdSolid weighs a two-tone block (raster pattern bits, set: fg) against
+// its quantized mean: it returns the mean and whether the two tones save
+// less squared error than lambda times their bits (a value and the mask).
+func rdSolid(plane []uint8, stride, x0, y0, bw, bh int, fg, bg uint8, bits uint64, step int, lambda float64) (uint8, bool) {
+	n := bw * bh
+	sum := 0
+	for y := y0; y < y0+bh; y++ {
+		for _, v := range plane[y*stride+x0 : y*stride+x0+bw] {
+			sum += int(v)
+		}
+	}
+	m := int(quantizeLevel(uint8(sum/n), step))
+	var sseS, sseT int
+	sh := n - 1
+	for y := y0; y < y0+bh; y++ {
+		for _, v := range plane[y*stride+x0 : y*stride+x0+bw] {
+			t := int(bg)
+			if bits>>sh&1 != 0 {
+				t = int(fg)
+			}
+			sh--
+			sseS += (int(v) - m) * (int(v) - m)
+			sseT += (int(v) - t) * (int(v) - t)
+		}
+	}
+	return uint8(m), float64(sseS-sseT) < lambda*float64(8+n)
+}
+
 // encodeChannelBlockBits is encodeChannelBlock returning raster pattern bits.
 func encodeChannelBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, step int, solidThreshold int) (uint8, uint8, bool, uint64, error) {
 	if solidThreshold <= 0 {
@@ -1206,6 +1250,8 @@ func encodeChannelBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, step 
 type encoderChannelScratch struct {
 	quantStep      int
 	solidThreshold int
+	wholeMacro     bool    // every macroblock whole (Encoder.ClassicChroma)
+	lambda         float64 // two-tone blocks must pay this per bit (Encoder.ClassicSolidLuma)
 	sizeBuf        bytes.Buffer
 	typeBuf        bytes.Buffer
 	patternBuf     bytes.Buffer

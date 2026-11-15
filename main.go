@@ -74,6 +74,13 @@ func main() {
 	vertices := false
 	minSide := 0
 	hybrid := false
+	cchroma := false
+	cctx := false
+	hmask := false
+	hcchroma := false
+	hcompact := false
+	cx, cxmask, cxpred := false, false, false
+	csolid := 0.0
 	grain := false
 	decodeOutPath := ""
 	var downscale []string
@@ -111,6 +118,36 @@ func main() {
 				hybrid = true
 				continue
 			}
+			if a == "-cchroma" {
+				cchroma = true
+				continue
+			}
+			if a == "-hcompact" {
+				hcompact = true
+				continue
+			}
+			if a == "-hcchroma" {
+				hcchroma = true
+				continue
+			}
+			if a == "-hmask" {
+				hmask = true
+				continue
+			}
+			if a == "-cctx" {
+				cctx = true
+				continue
+			}
+			if a == "-cx" || a == "-cxmask" || a == "-cxpred" {
+				cx = true
+				cxmask = cxmask || a == "-cxmask"
+				cxpred = cxpred || a == "-cxpred"
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-csolid="); ok {
+				csolid, _ = strconv.ParseFloat(v, 64)
+				continue
+			}
 			if v, ok := strings.CutPrefix(a, "-minside="); ok {
 				minSide, _ = strconv.Atoi(v)
 				continue
@@ -140,6 +177,27 @@ func main() {
 		encoder.MinSide = minSide
 		// -hybrid: noisy 8x8 blocks coded as glyphs without the search.
 		encoder.Hybrid = hybrid
+		// -cchroma (experimental, classic mode): one solid value per chroma
+		// macroblock.
+		encoder.ClassicChroma = cchroma
+		// -csolid=c (experimental, classic mode and -hybrid cells): two-tone luma blocks must
+		// save c·step² of squared error per bit.
+		encoder.ClassicSolidLuma = csolid
+		// -cctx (experimental, classic mode): context-coded streams.
+		encoder.ClassicCtx = cctx
+		// -hybrid also turns on -hmask (masks of the classic cells' blocks of
+		// 4 and 8 at half resolution), -hcchroma and -hcompact.
+		encoder.HybridHalfMask = hmask || hybrid
+		// -hcchroma (experimental, -hybrid): one chroma value per classic
+		// macroblock.
+		encoder.HybridFlatChroma = hcchroma || hybrid
+		// -hcompact (experimental, -hybrid): the cell map and stream lengths
+		// coded compactly.
+		encoder.HybridCompact = hcompact || hybrid
+		// -cx (experimental, classic mode): context-coded blocks (BCX1);
+		// -cxmask: mask bits in contexts of their neighbours; -cxpred:
+		// values against the drawn pixels around the block.
+		encoder.ClassicX, encoder.ClassicXMask, encoder.ClassicXPred = cx, cxmask, cxpred
 		// -grain (or -grain=X, its strength): code a film grain model.
 		encoder.FilmGrain = grain
 	}
@@ -165,7 +223,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || strings.HasPrefix(arg, "-minside="))) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-hmask" || arg == "-hcchroma" || arg == "-hcompact" || arg == "-cx" || arg == "-cxmask" || arg == "-cxpred" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)

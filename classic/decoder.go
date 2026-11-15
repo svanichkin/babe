@@ -849,6 +849,9 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	var storedCorners *cornerGrid
 	var payload []byte
 	var smoothPlanes *smoothDecoded
+	if len(compData) >= 4 && string(compData[:4]) == classicXMagic {
+		return d.decodeClassicX(compData)
+	}
 	if len(compData) >= 4 && (string(compData[:4]) == bsm3Magic || string(compData[:4]) == bsm4Magic) {
 		return d.decodeBSM3(compData)
 	}

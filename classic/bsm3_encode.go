@@ -521,7 +521,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			for k, c := range chs {
 				recs[k] = c.rec
 			}
-			e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.Parallel)
+			e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.ClassicSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.Parallel)
 		}
 	}
 	var fgDone chan struct{}

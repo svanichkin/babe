@@ -76,6 +76,33 @@ type Encoder struct {
 	BTCLeaves bool
 	// BTCFine also allows one-pixel cells: more detail, sharper and noisier.
 	BTCFine bool
+	// ClassicChroma (experimental) codes the classic mode's chroma as one
+	// solid value per macroblock: no two-tone chroma blocks.
+	ClassicChroma bool
+	// ClassicSolidLuma (experimental, 0: off; classic mode and the classic
+	// cells of Hybrid) keeps a classic luma block
+	// two-tone only when its squared error saving exceeds c·step² per bit
+	// of its second value and mask.
+	ClassicSolidLuma float64
+	// ClassicCtx (experimental) also packs the classic streams with
+	// adaptive context models: bits by the bits before them, values by the
+	// magnitude of the one before (each stream keeps its smallest packing).
+	ClassicCtx bool
+	// ClassicX (experimental) writes the classic mode's blocks with context
+	// coding (BCX1, see classic_x.go); ClassicXMask codes the mask bits in
+	// contexts of their neighbours, ClassicXPred the values against the
+	// drawn pixels around the block. Either implies ClassicX.
+	ClassicX, ClassicXMask, ClassicXPred bool
+	// HybridHalfMask stores the masks of the hybrid's classic blocks of 4
+	// and 8 pixels at half resolution (a bit per 2x2 square). The command
+	// line's -hybrid turns it on, with HybridFlatChroma and HybridCompact.
+	HybridHalfMask bool
+	// HybridFlatChroma codes the chroma of the hybrid's
+	// classic cells as one solid value per macroblock.
+	HybridFlatChroma bool
+	// HybridCompact codes the hybrid's cell map a bit per
+	// cell in contexts and its stream lengths shorter.
+	HybridCompact bool
 	// Fast plans BSM4 without ternary (1:2:1) splits: about 1.5x faster
 	// encoding for about 3-8% more bytes.
 	Fast bool
@@ -283,12 +310,22 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 				minV := min(v0, v1, v2, v3)
 				maxV := max(v0, v1, v2, v3)
 
-				useBig := int32(maxV)-int32(minV) < blockSpread(spread, mx, my)
+				useBig := scratch.wholeMacro || int32(maxV)-int32(minV) < blockSpread(spread, mx, my)
 				sizeW.writeBit(useBig)
 
-				if useBig {
+				if useBig && scratch.wholeMacro {
+					// One solid value for the 2x2 block.
+					scratch.fgVals = append(scratch.fgVals, quantizeLevel(byte((uint32(v0)+uint32(v1)+uint32(v2)+uint32(v3))/4), step))
+					typeW.writeBit(false)
+					blockCount++
+				} else if useBig {
 					fg, bg, bits := quadLevels(v0, v1, v2, v3, step)
 					isPattern := fg != bg
+					if isPattern && scratch.lambda > 0 {
+						if v, solid := rdSolid(plane, stride, mx, my, 2, 2, fg, bg, bits, step, scratch.lambda); solid {
+							fg, bg, isPattern = v, v, false
+						}
+					}
 
 					scratch.fgVals = append(scratch.fgVals, fg)
 					if isPattern {
@@ -337,10 +374,10 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 	// main macroBlock x macroBlock area
 	for my := 0; my < fullH; my += macroBlock {
 		for mx := 0; mx < fullW; mx += macroBlock {
-			useBig := useMacro && canUseBigBlockChannel(plane, stride, height, mx, my, blockSpread(spread, mx, my))
+			useBig := useMacro && (scratch.wholeMacro || canUseBigBlockChannel(plane, stride, height, mx, my, blockSpread(spread, mx, my)))
 			sizeW.writeBit(useBig)
 			if useBig {
-				fg, bg, isPattern, err := encodeChannelBlock(plane, stride, height, mx, my, macroBlock, macroBlock, step, scratch.solidThreshold, &patternW)
+				fg, bg, isPattern, err := scratch.block(plane, stride, height, mx, my, macroBlock, macroBlock, &patternW)
 				if err != nil {
 					return 0, nil, nil, nil, nil, nil, err
 				}
@@ -360,7 +397,7 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 						if smallBlock > 1 {
 							pw = &patternW
 						}
-						fg, bg, isPattern, err := encodeChannelBlock(plane, stride, height, xx, yy, smallBlock, smallBlock, step, scratch.solidThreshold, pw)
+						fg, bg, isPattern, err := scratch.block(plane, stride, height, xx, yy, smallBlock, smallBlock, pw)
 						if err != nil {
 							return 0, nil, nil, nil, nil, nil, err
 						}
@@ -383,7 +420,7 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 			if smallBlock > 1 {
 				pw = &patternW
 			}
-			fg, bg, isPattern, err := encodeChannelBlock(plane, stride, height, mx, my, smallBlock, smallBlock, step, scratch.solidThreshold, pw)
+			fg, bg, isPattern, err := scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
 			if err != nil {
 				return 0, nil, nil, nil, nil, nil, err
 			}
@@ -402,7 +439,7 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 			if smallBlock > 1 {
 				pw = &patternW
 			}
-			fg, bg, isPattern, err := encodeChannelBlock(plane, stride, height, mx, my, smallBlock, smallBlock, step, scratch.solidThreshold, pw)
+			fg, bg, isPattern, err := scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
 			if err != nil {
 				return 0, nil, nil, nil, nil, nil, err
 			}
@@ -467,6 +504,18 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	e.ch[chY].solidThreshold = 0
 	e.ch[chCb].solidThreshold = max(0, (40*256-qualityProfileFP)/40)
 	e.ch[chCr].solidThreshold = e.ch[chCb].solidThreshold
+	// ClassicSolidLuma: two-tone luma blocks must pay c·step² per bit.
+	e.ch[chY].lambda = 0
+	if encQuality != 100 {
+		e.ch[chY].lambda = e.ClassicSolidLuma * float64(yStep*yStep)
+	}
+	for _, c := range []int{chCb, chCr} {
+		// ClassicChroma: one solid value per chroma macroblock.
+		e.ch[c].wholeMacro = e.ClassicChroma && encQuality != 100
+		if e.ch[c].wholeMacro {
+			e.ch[c].solidThreshold = 256
+		}
+	}
 
 	e.ensurePlanes(w, h)
 	if encQuality == 100 {
@@ -477,6 +526,9 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		extractYCbCrPlanesInto(img, e.yPlane, e.cbPlane, e.crPlane)
 	} else {
 		extractYCbCrPlanesIntoSerial(img, e.yPlane, e.cbPlane, e.crPlane)
+	}
+	if (e.ClassicX || e.ClassicXMask || e.ClassicXPred) && encQuality != 100 && !e.SparseCorners && !e.LargeGradients {
+		return e.encodeClassicX(w, h, !encodeBW)
 	}
 	// Lossy -smooth images use the BSM3 quadtree; q100 stays lossless.
 	if (e.SparseCorners || e.LargeGradients) && !e.LegacySmooth && !e.LegacyBSM2 && encQuality != 100 {
@@ -709,6 +761,7 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 			return e.comp, nil
 		}
 	}
+	e.packer.ctx = e.ClassicCtx
 	comp, err := e.packer.compress(e.raw.Bytes(), e.comp[:0], e.Parallel)
 	if err != nil {
 		return nil, err

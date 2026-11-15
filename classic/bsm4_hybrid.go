@@ -152,6 +152,9 @@ type hybridClassic struct {
 	macro, small int
 	spread       int32
 	step, solid  [3]int
+	lambda       float64 // luma: two-tone blocks must pay this per bit (Encoder.ClassicSolidLuma)
+	halfMask     bool    // masks of blocks of 4 and 8 at half resolution (Encoder.HybridHalfMask)
+	flatChroma   bool    // chroma: one solid value per macroblock (Encoder.HybridFlatChroma)
 }
 
 func hybridClassicAt(q int) hybridClassic {
@@ -203,6 +206,9 @@ func hybridEncodePlane(plane, rec []byte, w, h int, masks []uint64, t0, t1 int, 
 	fg, bg := make([]byte, cells*smalls), make([]byte, cells*patBlocks)
 	fi, bi := 0, 0
 	step, solid := g.step[k], g.solid[k]
+	if k > 0 && g.flatChroma {
+		solid = 256 // every block solid
+	}
 	tilesX := (w + bsm3Tile - 1) / bsm3Tile
 	for t := t0; t < t1; t++ {
 		tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
@@ -220,7 +226,7 @@ func hybridEncodePlane(plane, rec []byte, w, h int, masks []uint64, t0, t1 int, 
 								lo, hi = min(lo, v), max(hi, v)
 							}
 						}
-						big := int32(hi)-int32(lo) < blockSpread(g.spread, mx, my)
+						big := int32(hi)-int32(lo) < blockSpread(g.spread, mx, my) || k > 0 && g.flatChroma
 						sizeW.writeBit(big)
 						if !big {
 							bs = S
@@ -229,6 +235,16 @@ func hybridEncodePlane(plane, rec []byte, w, h int, masks []uint64, t0, t1 int, 
 					for by := my; by < my+M; by += bs {
 						for bx := mx; bx < mx+M; bx += bs {
 							f, b, pat, mask, _ := encodeChannelBlockBits(plane, w, h, bx, by, bs, bs, step, solid)
+							code, nbits := mask, bs*bs // the mask bits written
+							if pat && g.halfMask && bs >= 4 {
+								f, b, pat, code, mask = halfMaskBlock(plane, w, bx, by, bs, step)
+								nbits = bs * bs / 4
+							}
+							if pat && k == 0 && g.lambda > 0 {
+								if v, sol := rdSolid(plane, w, bx, by, bs, bs, f, b, mask, step, g.lambda); sol {
+									f, b, pat = v, v, false
+								}
+							}
 							if bs > 1 {
 								typeW.writeBit(pat)
 							}
@@ -237,7 +253,7 @@ func hybridEncodePlane(plane, rec []byte, w, h int, masks []uint64, t0, t1 int, 
 							if pat {
 								bg[bi] = b
 								bi++
-								patW.writeBits(mask, uint8(bs*bs))
+								patW.writeBits(code, uint8(nbits))
 							}
 							drawHybBlock(rec, w, bx, by, bs, f, b, pat, mask)
 						}
@@ -250,6 +266,60 @@ func hybridEncodePlane(plane, rec []byte, w, h int, masks []uint64, t0, t1 int, 
 	typeW.flush()
 	patW.flush()
 	return [hybStreams][]byte{sizeB.Bytes(), typeB.Bytes(), patB.Bytes(), deltaBytes(fg[:fi]), deltaBytes(bg[:bi])}
+}
+
+// halfMaskBlock fits the two-tone block of side bs at (x, y) with a mask of
+// half resolution (a bit per 2x2 square, set where the square's mean is at
+// least the block's): its two values from the pixels under each half, the
+// mask (raster order, first highest) and the mask enlarged to the pixels.
+// A mask of one kind of bits gives a solid block.
+func halfMaskBlock(plane []byte, w, x, y, bs, step int) (f, b byte, pat bool, half, full uint64) {
+	h := bs / 2
+	var sq [16]int
+	total := 0
+	for j := 0; j < h; j++ {
+		for i := 0; i < h; i++ {
+			o := (y+2*j)*w + x + 2*i
+			s := int(plane[o]) + int(plane[o+1]) + int(plane[o+w]) + int(plane[o+w+1])
+			sq[j*h+i] = s
+			total += s
+		}
+	}
+	n := h * h
+	hiS, hiN, loS := 0, 0, 0
+	for i := 0; i < n; i++ {
+		half <<= 1
+		if sq[i]*n >= total {
+			half |= 1
+			hiS, hiN = hiS+sq[i], hiN+1
+		} else {
+			loS += sq[i]
+		}
+	}
+	if hiN == 0 || hiN == n {
+		v := quantizeLevel(byte(total/(bs*bs)), step)
+		return v, v, false, 0, 0
+	}
+	f = quantizeLevel(byte((hiS+2*hiN)/(4*hiN)), step)
+	b = quantizeLevel(byte((loS+2*(n-hiN))/(4*(n-hiN))), step)
+	if f == b {
+		return f, f, false, 0, 0
+	}
+	return f, b, true, half, expandHalfMask(half, bs)
+}
+
+// expandHalfMask enlarges a half resolution mask of a block of side bs to
+// its pixels (both raster order, first highest).
+func expandHalfMask(half uint64, bs int) uint64 {
+	h := bs / 2
+	var full uint64
+	for py := 0; py < bs; py++ {
+		for px := 0; px < bs; px++ {
+			i := (py/2)*h + px/2
+			full = full<<1 | half>>(h*h-1-i)&1
+		}
+	}
+	return full
 }
 
 // drawHybBlock draws a classic block: f, or where the mask (raster order,
@@ -290,7 +360,7 @@ func undelta(v []byte) {
 
 // hybridDecodePlane decodes the classic cells of tiles t0 to t1 of a plane
 // from its streams into rec.
-func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64, t0, t1, macro, small int) error {
+func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64, t0, t1, macro, small int, halfMask bool) error {
 	sizeR, typeR, patR := newBitReader(st[0]), newBitReader(st[1]), newBitReader(st[2])
 	fg, bg := st[3], st[4]
 	undelta(fg)
@@ -338,7 +408,12 @@ func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64,
 								}
 								b = bg[bi]
 								bi++
-								for k := bs * bs; k > 0; {
+								half := halfMask && bs >= 4
+								n := bs * bs
+								if half {
+									n /= 4
+								}
+								for k := n; k > 0; {
 									c := min(8, k)
 									v, err := patR.readBits(uint8(c))
 									if err != nil {
@@ -346,6 +421,9 @@ func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64,
 									}
 									mask = mask<<c | uint64(v)
 									k -= c
+								}
+								if half {
+									mask = expandHalfMask(mask, bs)
 								}
 							}
 							drawHybBlock(rec, w, bx, by, bs, f, b, pat, mask)
@@ -380,8 +458,10 @@ func hybridGroups(masks []uint64, w, h int) []int {
 // returns it: the macroblock and small block sides, then the streams (the
 // masks as 8 bytes a tile, then each plane's), each as its length, its
 // packed length, its method (0 raw, 1 byte range) and its bytes.
-func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, parallel bool) []byte {
+func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solidLuma float64, halfMask, flatChroma, compact, parallel bool) []byte {
 	g := hybridClassicAt(q)
+	g.lambda = solidLuma * float64(g.step[0]*g.step[0])
+	g.halfMask, g.flatChroma = halfMask, flatChroma
 	groups := hybridGroups(masks, w, h)
 	ng := len(groups) - 1
 	streams := make([][]byte, 1+hybStreams*len(planes)*ng)
@@ -403,7 +483,26 @@ func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, paral
 			}
 		}
 	})
-	out := []byte{byte(g.macro), byte(g.small)}
+	out := []byte{byte(g.macro), byte(g.small), byte(b2u(g.halfMask) | b2u(compact)<<1)}
+	if compact {
+		// The cells by a bit each in contexts of their left and top
+		// cells; each stream as its packed length and method in one
+		// number, the unpacked length only when packed.
+		cells := encodeCellFlags(masks, w, h)
+		out = binary.AppendUvarint(out, uint64(len(cells)))
+		out = append(out, cells...)
+		for i, s := range streams[1:] {
+			if p := packed[i+1]; p != nil {
+				out = binary.AppendUvarint(out, uint64(len(p))<<1|1)
+				out = binary.AppendUvarint(out, uint64(len(s)))
+				out = append(out, p...)
+			} else {
+				out = binary.AppendUvarint(out, uint64(len(s))<<1)
+				out = append(out, s...)
+			}
+		}
+		return out
+	}
 	for i, s := range streams {
 		out = binary.AppendUvarint(out, uint64(len(s)))
 		if packed[i] != nil {
@@ -422,10 +521,10 @@ func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, paral
 // decodeHybridLayer decodes the classic layer data of a w x h image with
 // the given number of planes into recs and returns the tiles' cells.
 func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]uint64, error) {
-	if len(data) < 2 {
+	if len(data) < 3 || data[2] > 3 {
 		return nil, fmt.Errorf("bsm4: truncated classic layer")
 	}
-	macro, small := int(data[0]), int(data[1])
+	macro, small, halfMask, compact := int(data[0]), int(data[1]), data[2]&1 != 0, data[2]&2 != 0
 	if !(macro == 8 && small == 4 || macro == 4 && small == 2 || macro == 2 && small == 1) {
 		return nil, fmt.Errorf("bsm4: invalid classic layer")
 	}
@@ -438,8 +537,41 @@ func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]u
 		src    []byte
 	}
 	var streams []stream
-	pos := 2
-	for i := 0; i == 0 || i < len(streams); i++ {
+	pos := 3
+	if compact {
+		n, k := binary.Uvarint(data[pos:])
+		if k <= 0 || n > uint64(len(data)-pos-k) {
+			return nil, fmt.Errorf("bsm4: truncated classic layer")
+		}
+		pos += k
+		var err error
+		if masks, err = decodeCellFlags(data[pos:pos+int(n)], w, h); err != nil {
+			return nil, err
+		}
+		pos += int(n)
+		groups = hybridGroups(masks, w, h)
+		streams = make([]stream, 1+hybStreams*len(recs)*(len(groups)-1))
+		for i := 1; i < len(streams); i++ {
+			v, k := binary.Uvarint(data[pos:])
+			if k <= 0 {
+				return nil, fmt.Errorf("bsm4: truncated classic layer")
+			}
+			pos += k
+			stored, method, raw := v>>1, byte(v&1), v>>1
+			if method == 1 {
+				if raw, k = binary.Uvarint(data[pos:]); k <= 0 || raw > uint64(2*w*h+16) {
+					return nil, fmt.Errorf("bsm4: invalid classic layer")
+				}
+				pos += k
+			}
+			if stored > uint64(len(data)-pos) {
+				return nil, fmt.Errorf("bsm4: truncated classic layer")
+			}
+			streams[i] = stream{int(raw), method, data[pos : pos+int(stored)]}
+			pos += int(stored)
+		}
+	}
+	for i := 0; !compact && (i == 0 || i < len(streams)); i++ {
 		n, k := binary.Uvarint(data[pos:])
 		if k <= 0 || n > uint64(2*w*h+16) {
 			return nil, fmt.Errorf("bsm4: invalid classic layer")
@@ -496,7 +628,7 @@ func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]u
 		k, gi := i/ng, i%ng
 		var st [hybStreams][]byte
 		copy(st[:], raw[1+hybStreams*i:])
-		errs[i] = hybridDecodePlane(st, recs[k], w, masks, groups[gi], groups[gi+1], macro, small)
+		errs[i] = hybridDecodePlane(st, recs[k], w, masks, groups[gi], groups[gi+1], macro, small, halfMask)
 	})
 	for _, err := range errs[:len(recs)*ng] {
 		if err != nil {
@@ -504,6 +636,53 @@ func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]u
 		}
 	}
 	return masks, nil
+}
+
+// encodeCellFlags codes the classic cells (8x8 cells inside the image, in
+// raster order) a bit each in contexts of their left and top cells.
+func encodeCellFlags(masks []uint64, w, h int) []byte {
+	e := newCtxEncoder(nil)
+	forCellGrid(masks, w, h, func(m *bitModel, v uint32) uint32 {
+		e.encode(m, v)
+		return v
+	})
+	return e.finish()
+}
+
+// decodeCellFlags decodes the tiles' classic cells.
+func decodeCellFlags(src []byte, w, h int) ([]uint64, error) {
+	d := newCtxDecoder(src)
+	tilesX, tilesY := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
+	masks := make([]uint64, tilesX*tilesY)
+	forCellGrid(masks, w, h, func(m *bitModel, _ uint32) uint32 { return d.decode(m) })
+	return masks, d.err()
+}
+
+// forCellGrid visits the cells inside the image in raster order: code gets
+// the cell's model and its flag (encoder) and returns the flag, which is
+// set in masks.
+func forCellGrid(masks []uint64, w, h int, code func(m *bitModel, v uint32) uint32) {
+	const s, n = bsm4HybridSide, bsm3Tile / bsm4HybridSide
+	cw, chh := w/s, h/s
+	tilesX := (w + bsm3Tile - 1) / bsm3Tile
+	var models [4]bitModel
+	resetBitModels(models[:])
+	prev := make([]byte, cw) // the row above
+	for cy := 0; cy < chh; cy++ {
+		left := byte(0)
+		for cx := 0; cx < cw; cx++ {
+			t := (cy/n)*tilesX + cx/n
+			b := uint(cy%n*n + cx%n)
+			v := uint32(masks[t] >> b & 1)
+			v = code(&models[left+2*prev[cx]], v)
+			if v != 0 {
+				masks[t] |= 1 << b
+			} else {
+				masks[t] &^= 1 << b
+			}
+			left, prev[cx] = byte(v), byte(v)
+		}
+	}
 }
 
 // hybridMasksOf unpacks the tiles' classic cells (8 bytes a tile, packed

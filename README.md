@@ -110,10 +110,17 @@ strength. `-minside=N` (2 to 32, experimental) keeps luma blocks from
 splitting below N pixels: faster, but the quality stops growing above
 about q60. `-hybrid` (experimental) codes noisy 8×8 cells with the classic mode
 itself, in a layer of its own ahead of the tree (more cells count as noisy
-at higher qualities); the search plans and codes only the rest. On the
-40 MP benchmark photo q61 it gives the classic mode's size and quality
-(24.3 MB, 35.9 dB against 25.3 MB, 36.2 dB) at about its speed (0.42 s
-encoding, 0.42 s decoding against 0.36 and 0.31 s).
+at higher qualities); the search plans and codes only the rest. The cells'
+masks are kept at half resolution, their chroma is one value per
+macroblock and the cell map is context coded (each also as its own key:
+`-hmask`, `-hcchroma`, `-hcompact`). On the 40 MP benchmark photo q61 it
+gives the classic mode's size and quality at about its speed; on ordinary
+photos the files are 16-68% larger than `-smooth` at the same PSNR, but
+the edges of hair and beards stay crisper at low sizes. Classic-mode
+experiments (each off by default): `-csolid=c` keeps a two-tone luma block
+only when it pays (c = 1 is best), `-cchroma` one chroma value per
+macroblock, `-cctx` and `-cx`, `-cxmask`, `-cxpred` context-coded streams
+(11-16% smaller at the same pixels, about twice as slow).
 The encoder does not try a split direction that a
 table of the full search's choices (by block shape, how much each cut
 reduces the error, and quality) finds needed in under 20% of such blocks of

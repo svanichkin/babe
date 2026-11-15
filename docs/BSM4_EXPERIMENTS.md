@@ -650,3 +650,40 @@ benchmark.jpg (40 MP), CLI times:
 Fresh memory is dear on a loaded machine (each new page reclaimed from
 other processes): plain stores into new buffers showed up as the largest
 cost of the layer.
+
+### Classic experiments and cheaper hybrid cells (2026-11-15)
+
+At the same number of luma glyphs (tree leaves plus classic blocks) the
+hybrid was larger: on 4.jpg -smooth q14 455 leaves, 763 B, against hybrid
+q13 426 leaves + 38 classic blocks, 1003 B. A leaf costs about 1.7-1.9 bytes,
+a classic glyph 8-10: masks a bit a pixel and two raw values, chroma as two
+more full-resolution planes of glyphs (53% of the layer at q25), and up to
+30% of the layer for the cell map and stream headers on small images.
+
+Ideas first tried on the classic mode itself (4 photos, q0-q90; bytes at
+the same PSNR against the classic mode):
+
+| key | effect | speed |
+|---|---|---|
+| `-cchroma` (one chroma value per macroblock) | -2 to -3%; on 2.jpg q60-90 chroma -4 to -5 dB | same |
+| `-csolid=c` (two-tone luma only when its error saving exceeds c·step² per bit) | c=1: -1.4 to -6.4% (SSIM -0.5 to -2%); c=3: PSNR better, SSIM worse | same |
+| `-cctx` (streams coded bit by bit in contexts of the previous bits) | -2 to -9% | 2-3 times slower |
+| `-cx -cxmask -cxpred` (BCX1: the same pixels, symbols context coded in reconstruction order: mask bits by their neighbours, values against the drawn pixels around) | -11 to -16% (mask contexts -7 to -11%, prediction the rest) | about twice as slow |
+
+In the hybrid's cells (noisy by choice) `-csolid=1` drops only 3-13% of the
+masks: -0.2 to -1.6%. Then (bytes at the same PSNR against the hybrid
+before; against -smooth):
+
+| key | hybrid | against -smooth |
+|---|---|---|
+| before | | +36 to +100% |
+| `-hmask` (masks of blocks of 4 and 8 at half resolution, values refitted) | -1.6 to -7.2% | +25 to +92% |
+| + `-hcchroma` (chroma one value per macroblock) | -3.9 to -10.7% | +16 to +69% |
+| + `-hcompact` (cell map a bit a cell in contexts, short stream headers; lossless) | -8.7 to -13.5% | +16 to +68% |
+
+The layer on 4.jpg q25 went 2295 -> 1125 bytes (5.2 -> 2.6 bits a pixel of
+the cells; the tree spends about 0.1 elsewhere); benchmark.jpg q30 4.25 ->
+2.57 MB. By eye at low sizes (4.jpg q11, 0.78 KB) the hybrid keeps the
+edges of hair and beard crisper than -smooth at the same size, though its
+PSNR is 0.6 dB lower. The three are now what -hybrid does on the command
+line; speed as before.
