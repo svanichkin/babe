@@ -166,12 +166,6 @@ type bsm3Models struct {
 	jsign    [2][bsm4SplitDepths * 2]bitModel
 	jmag     [2][bsm4SplitDepths * 2]uintModel
 	pattern  [3 * 4 * 81]bitModel
-	lzero    bitModel // inherited chroma slopes (appended: prior tables index the fields above)
-	lsign    bitModel
-	lmag     uintModel
-	lzero2   [3]bitModel
-	lsign2   [3]bitModel
-	lmag2    [3]uintModel
 	czero    [12]bitModel
 	csign    [12]bitModel
 	cmag     [12]uintModel
@@ -181,6 +175,8 @@ type bsm3Models struct {
 	btcShift [1]bitModel // textured leaf: log2 cell side
 	btcD     uintModel   // textured leaf: half difference in steps - 1
 	btcMask  [9]bitModel // two-tone leaf: mask bit by left and top bits
+	// Hybrid classic cells: the cell flags by left and top cells, luma
+	// blocks' modes, levels, contrasts and mask bits by size class, chroma.
 }
 
 func newBSM3Models() *bsm3Models {
@@ -204,10 +200,6 @@ func newBSM3Models() *bsm3Models {
 		resetBitModels(m.bmag[i][:])
 	}
 	resetBitModels(m.grain[:])
-	m.lzero, m.lsign = bitModel{prob: 1 << 15}, bitModel{prob: 1 << 15}
-	resetBitModels(m.lmag[:])
-	resetBitModels(m.lzero2[:])
-	resetBitModels(m.lsign2[:])
 	resetBitModels(m.czero[:])
 	resetBitModels(m.btern[:])
 	resetBitModels(m.fgTile[:])
@@ -219,9 +211,6 @@ func newBSM3Models() *bsm3Models {
 	resetBitModels(m.btcShift[:])
 	resetBitModels(m.btcMask[:])
 	resetBitModels(m.csign[:])
-	for i := range m.lmag2 {
-		resetBitModels(m.lmag2[i][:])
-	}
 	for i := range m.cmag {
 		resetBitModels(m.cmag[i][:])
 	}
@@ -420,17 +409,18 @@ type bsm3Coder struct {
 	tilePlanPos    int        // next preorder decision while emitting a kept plan
 	wpTop          [4][]uint8 // last coded error in each column
 	wpLeft         [4][]uint8 // last coded error in each row of this band
-	wpWeights      *[511]float64
+	wpWeights      *[511]uint64
 	inherit        bool // joint chroma of the leaves is inh
 	inh            [2]int
-	inhSlope       [2]int // eighths
-	inhY0          int
 	cbRes          int // the leaf's Cb correction (Cr contexts)
 	grainOn        bool
-	fgOn           bool // film grain: a factor follows each tile
-	btcOn          bool // leaves may be textured (BTC)
-	btcFine        bool // encoder: textures may have one-pixel cells
-	fast           bool // encoder: no ternary splits
+	fgOn           bool     // film grain: a factor follows each tile
+	btcOn          bool     // leaves may be textured (BTC)
+	btcFine        bool     // encoder: textures may have one-pixel cells
+	minSide        int      // no block splits into a side below this (0, 1: none)
+	noisyCells     uint64   // hybrid: the tile's classic 8x8 cells
+	noisyMasks     []uint64 // hybrid: every tile's classic cells (nil: none)
+	fast           bool     // encoder: no ternary splits
 }
 
 func (c *bsm3Coder) vertexIndex(vx, vy int) int {
@@ -537,6 +527,11 @@ func (c *bsm3Coder) avail(x, y int) bool {
 // codeTile codes (or decodes) the tile at (x, y).
 func (c *bsm3Coder) codeTile(x, y int) error {
 	if c.kind == bsm4Split {
+		c.tileX, c.tileY = x, y
+		c.noisyCells = 0
+		if c.noisyMasks != nil {
+			c.noisyCells = c.noisyMasks[(y/bsm3Tile)*((c.ch.w+bsm3Tile-1)/bsm3Tile)+x/bsm3Tile]
+		}
 		if c.tilePlans != nil {
 			c.tilePlan = c.tilePlans[(y/bsm3Tile)*((c.ch.w+bsm3Tile-1)/bsm3Tile)+x/bsm3Tile]
 			c.tilePlanPos = 0
@@ -554,7 +549,6 @@ func (c *bsm3Coder) codeTile(x, y int) error {
 				c.planChroma(x, y, bsm3Tile, bsm3Tile, 0)
 			}
 		}
-		c.tileX, c.tileY = x, y
 		_, err := c.splitNode(x, y, bsm3Tile, bsm3Tile, 0, 0, splitSib{})
 		if err == nil && c.grainOn {
 			err = c.codeGrain(x, y)
@@ -1034,7 +1028,10 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 	}
 	color = flags&1 != 0
 	bands := int(data[19])
-	if bands != bsm3Bands(w, h) {
+	// BSM4 encoders choose the bands by the expected stream (bsmCodeLayer):
+	// at least one, at most one per tile row and bsm4MaxBands.
+	if string(data[:4]) == bsm4Magic && (bands < 1 || bands > min((h+bsm3Tile-1)/bsm3Tile, max(bsm4MaxBands, bsm3Bands(w, h)))) ||
+		string(data[:4]) != bsm4Magic && bands != bsm3Bands(w, h) {
 		return 0, 0, false, fmt.Errorf("bsm3: invalid band count")
 	}
 	if bsm3Checksum(data) != binary.BigEndian.Uint32(data[20:]) {
@@ -1060,6 +1057,17 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 		m := newPaletteMap(steps[k], unpackPalette(data[base:base+n], paletteLevels(steps[k])))
 		pals[k] = &m
 		base += n
+	}
+	// BSM4: the classic layer of the hybrid (its length, 0: none).
+	var hybData []byte
+	if string(data[:4]) == bsm4Magic {
+		n, k := binary.Uvarint(data[base:])
+		if k <= 0 || n > uint64(len(data)-base-k) {
+			return 0, 0, false, fmt.Errorf("bsm3: truncated")
+		}
+		base += k
+		hybData = data[base : base+int(n)]
+		base += int(n)
 	}
 	var streams [][]byte
 	if bands == 1 {
@@ -1108,6 +1116,22 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 			}
 		}
 	}
+	var masks []uint64
+	if len(hybData) > 0 {
+		if flags&8 == 0 {
+			return 0, 0, false, fmt.Errorf("bsm3: classic layer without a split luma")
+		}
+		recs := [][]byte{nil}
+		if flags&64 != 0 {
+			recs = append(recs, nil, nil)
+		}
+		for k := range recs {
+			recs[k] = chans[k].rec
+		}
+		if masks, err = decodeHybridLayer(hybData, recs, w, h, parallel); err != nil {
+			return 0, 0, false, err
+		}
+	}
 	errs := make([]error, nstreams)
 	coders := make([]*bsm3Coder, nstreams)
 	for c := 0; c < len(chans); c++ {
@@ -1143,6 +1167,8 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 			// model.
 			cd.fgOn = cd.sc.codeFilmGrainOn(false)
 			cd.btcOn = cd.sc.direct(0, 1) != 0
+			cd.minSide = minSideOf(cd.sc.direct(0, minSideBits))
+			cd.noisyMasks = masks
 			if cd.fgOn && b == 0 {
 				cd.sc.codeFilmGrainParams(&chans[c].fg)
 				chans[c].fg.on = true
@@ -1243,11 +1269,7 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 					}
 					continue
 				}
-				cbs, crs := d.bsm3[1].rec[y*w:(y+1)*w], d.bsm3[2].rec[y*w:(y+1)*w]
-				for x, v := range ys {
-					p := row[x*4 : x*4+4 : x*4+4]
-					p[0], p[1], p[2], p[3] = ycbcrPixel(v, cbs[x], crs[x])
-				}
+				ycc2rgba(ys, d.bsm3[1].rec[y*w:(y+1)*w], d.bsm3[2].rec[y*w:(y+1)*w], row)
 			}
 		})
 		if d.ShowVertices && len(d.bsm3[0].blocks) != 0 {
@@ -1257,29 +1279,41 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 	}
 	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
-			row := pix[y*stride : y*stride+w*4]
-			ys := d.bsm3[0].rec[y*w : (y+1)*w]
-			for x := 0; x < w; x++ {
-				row[x*4], row[x*4+1], row[x*4+2], row[x*4+3] = ys[x], 128, 128, 255
-			}
-			if color {
-				cb, cr := d.bsm3[1].rec[y*w:(y+1)*w], d.bsm3[2].rec[y*w:(y+1)*w]
-				for x := 0; x < w; x++ {
-					row[x*4+1], row[x*4+2] = cb[x], cr[x]
-				}
-			}
+			// Guided chroma implies colour.
+			planes2rgba(d.bsm3[0].rec[y*w:(y+1)*w], d.bsm3[1].rec[y*w:(y+1)*w], d.bsm3[2].rec[y*w:(y+1)*w], pix[y*stride:y*stride+w*4])
 		}
 	})
 	if d.GlyphsOnly {
 		color = false // luma only, as grey
 	}
-	d.guidedChroma(pix, stride, w, h)
-	if split {
-		d.addFilmGrain(pix, stride, d.bsm3[0], &d.bsm3[0].fg, color)
+	out := d.guidedChromaOut(pix, stride, w, h)
+	grain := split && d.bsm3[0].fg.on && bsm4FilmGrain > 0
+	if out != nil && !grain {
+		// RGB straight from the luma plane and the filtered chroma.
+		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				ycc2rgba(d.bsm3[0].rec[y*w:(y+1)*w], out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w], pix[y*stride:y*stride+w*4])
+			}
+		})
+	} else {
+		if out != nil {
+			parallelRows(d.Parallel, w, h, func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					row := pix[y*stride:]
+					cb, cr := out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w]
+					for x := 0; x < w; x++ {
+						row[x*4+1], row[x*4+2] = cb[x], cr[x]
+					}
+				}
+			})
+		}
+		if split {
+			d.addFilmGrain(pix, stride, d.bsm3[0], &d.bsm3[0].fg, color)
+		}
+		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
+			ycbcrToRGB(pix, stride, w, y0, y1, color, color)
+		})
 	}
-	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
-		ycbcrToRGB(pix, stride, w, y0, y1, color, color)
-	})
 	if d.ShowVertices && len(d.bsm3[0].blocks) != 0 {
 		d.drawVertices(pix, stride, w, h)
 	}

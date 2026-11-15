@@ -16,6 +16,7 @@ import (
 // bbench in.ppm quality runs [classic]: Babe -smooth (or, with classic,
 // the default mode without -smooth) encode and decode in memory,
 // best of runs, plus RGB PSNR and luma SSIM of the decoded image.
+// DECODED_OUT=path also writes the decoded image as PPM.
 func main() {
 	f, err := os.Open(os.Args[1])
 	if err != nil {
@@ -51,6 +52,8 @@ func main() {
 			e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
 			e.GlyphDownscaleAuto, e.PatternLines = true, true
 			e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
+			// As the command line's -smooth: no 1:2:1 splits, textured leaves.
+			e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
 		}
 		t0 := time.Now()
 		data, err = e.Encode(src, q, false)
@@ -67,6 +70,9 @@ func main() {
 			panic(err)
 		}
 		if run == 0 {
+			if out := os.Getenv("DECODED_OUT"); out != "" {
+				writePPM(out, img.Pix, w, h)
+			}
 			var sq float64
 			for i := 0; i < w*h; i++ {
 				for c := 0; c < 3; c++ {
@@ -78,7 +84,22 @@ func main() {
 			ss = ssim(rgb, img.Pix, w, h)
 		}
 	}
-	fmt.Printf("%s q%d size %d encode %.3f s decode %.3f s psnr %.2f dB ssim %.5f\n", name, q, len(data), bestE.Seconds(), bestD.Seconds(), psnr, ss)
+	fmt.Printf("%s q%d size %d encode %.6f s decode %.6f s psnr %.2f dB ssim %.5f\n", name, q, len(data), bestE.Seconds(), bestD.Seconds(), psnr, ss)
+}
+
+// writePPM writes the RGBA pixels pix as a binary PPM.
+func writePPM(path string, pix []byte, w, h int) {
+	f, err := os.Create(path)
+	if err != nil {
+		panic(err)
+	}
+	bw := bufio.NewWriter(f)
+	fmt.Fprintf(bw, "P6\n%d %d\n255\n", w, h)
+	for i := 0; i < w*h; i++ {
+		bw.Write(pix[i*4 : i*4+3])
+	}
+	bw.Flush()
+	f.Close()
 }
 
 // ssim is the mean SSIM of luma over 8x8 windows at a 4 pixel step, as the

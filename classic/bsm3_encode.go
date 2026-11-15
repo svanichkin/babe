@@ -290,6 +290,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 		sq = bsm4Quality(quality)
 	}
 	qi := int(math.Round(max(0, sq)))
+	e.bsm4Hyb = nil
 	var flags byte
 	if color {
 		flags |= 1
@@ -319,12 +320,15 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 		}
 	}
 	bands := bsm3Bands(w, h)
+	// A single BSM4 layer chooses its bands after planning, by its
+	// expected size (see bsmCodeLayer).
+	autoBands := len(bsmSlots(flags)) == 1 && bsmKind(magic, flags, 0) == bsm4Split && flags&32 != 0 && bsm4ParallelPlan
 	var chans [4]*bsm3Channel
 	var streams [][]byte
 	// A single band codes every layer into one stream, saving the stream
 	// ends and lengths that matter in small files.
 	var shared *ctxEncoder
-	if bands == 1 {
+	if bands == 1 && !autoBands {
 		shared = newCtxEncoder(nil)
 	}
 	// params returns the parameters of channel slot c.
@@ -413,7 +417,8 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 			}
 		}
 		e.bsm3Luma = chans[0]
-		layer, err := e.bsmCodeLayer(plane, w, h, bands, bsmKind(magic, flags, c), p, chans[c], shared, joint)
+		layer, nb, err := e.bsmCodeLayer(plane, w, h, bands, autoBands, bsmKind(magic, flags, c), p, chans[c], shared, joint)
+		bands = nb
 		if err != nil {
 			return nil, err
 		}
@@ -445,6 +450,10 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	}
 	out[19] = byte(bands)
 	out = append(out, palBytes...)
+	if magic == bsm4Magic {
+		out = binary.AppendUvarint(out, uint64(len(e.bsm4Hyb)))
+		out = append(out, e.bsm4Hyb...)
+	}
 	if bands > 1 {
 		for _, s := range streams {
 			out = binary.BigEndian.AppendUint32(out, uint32(len(s)))
@@ -457,11 +466,21 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	return out, nil
 }
 
+// bsm4BandBytes is the expected stream per band when the encoder chooses
+// the bands, bsm4BytesPerNode the bytes per kept plan node it expects
+// (0.4-1.2 measured, about 0.6), bsm4MaxBands their most.
+const (
+	bsm4BandBytes    = 8000.0
+	bsm4BytesPerNode = 0.6
+	bsm4MaxBands     = 16
+)
+
 // bsmCodeLayer chooses the tree of one layer plane, tile by tile, and codes
 // it into ch, returning one stream per band.
 // With shared (one band only), the layer is coded into shared and no
-// streams are returned.
-func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params, ch *bsm3Channel, shared *ctxEncoder, joint []*bsm4Joint) ([][]byte, error) {
+// streams are returned. With autoBands it chooses the number of bands after
+// planning (at least bands); it returns the number used.
+func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, kind int, p bsm3Params, ch *bsm3Channel, shared *ctxEncoder, joint []*bsm4Joint) ([][]byte, int, error) {
 	tilesX, tilesY := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
 	tokens := make([][]bsm3Token, tilesX*tilesY)
 	runParallel(len(tokens), e.Parallel && kind != bsm4Split, func(t int) {
@@ -479,8 +498,34 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params
 		smooth = e.bsm4Smooth[0][:w*h]
 		boxSmoothPar(plane, w, h, smooth, e.Parallel)
 	}
+	// Hybrid: the noisy cells are coded first, by the classic mode itself;
+	// the tree pastes them.
+	var masks []uint64
+	if kind == bsm4Split && ch == e.bsm3Luma && e.Hybrid {
+		m := hybridMasks(plane, smooth, w, h, p.lambda, p.maxDiff, bsm4HybridAt(p.quality), e.Parallel)
+		for _, v := range m {
+			if v != 0 {
+				masks = m
+				break
+			}
+		}
+		if masks != nil {
+			planes, recs := [][]byte{plane}, [][]byte{nil}
+			for _, j := range joint {
+				planes, recs = append(planes, j.src), append(recs, nil)
+			}
+			chs := []*bsm3Channel{ch}
+			for _, j := range joint {
+				chs = append(chs, j.ch)
+			}
+			for k, c := range chs {
+				recs[k] = c.rec
+			}
+			e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.Parallel)
+		}
+	}
 	var fgDone chan struct{}
-	if kind == bsm4Split && ch == e.bsm3Luma && bsm4FilmGrain > 0 {
+	if kind == bsm4Split && ch == e.bsm3Luma && e.FilmGrain && bsm4FilmGrain > 0 {
 		var csrc, csm [2][]byte
 		for k, j := range joint {
 			csrc[k], csm[k] = j.src, j.smooth
@@ -488,13 +533,12 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params
 		// Estimated beside the planning: the bands need it to start.
 		fgDone = make(chan struct{})
 		go func() {
-			ch.fg = estimateFilmGrain(plane, smooth, csrc, csm, w, h)
+			ch.fg = estimateFilmGrain(plane, smooth, csrc, csm, w, h, e.Parallel)
 			close(fgDone)
 		}()
 	}
-	// Textured leaves pay below bsm4BTCMaxQ; above it they cost time for
-	// little.
-	btcOn := e.BTCLeaves && ch == e.bsm3Luma && p.quality < bsm4BTCMaxQ
+	// Textured leaves at every quality: each leaf weighs its texture.
+	btcOn := e.BTCLeaves && ch == e.bsm3Luma
 	var plans []tilePlan
 	// ready[t] closes when tile t is planned: with parallel planning the
 	// coding below follows the planners instead of waiting for all tiles.
@@ -525,6 +569,10 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params
 				pc.dirLimit, pc.dirMinArea = bsm4DirLimit, bsm4DirMinArea
 				pc.btcOn, pc.btcFine = btcOn, e.BTCFine
 				pc.fast = e.Fast
+				if ch == e.bsm3Luma {
+					// As the band flag below (luma only).
+					pc.minSide = minSideOf(minSideCode(e.MinSide))
+				}
 				for _, j := range joint {
 					pc.joint = append(pc.joint, j)
 				}
@@ -533,7 +581,12 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params
 					tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
 					pc.splitPlan.cur++
 					pc.tileX, pc.tileY = tx, ty
-					if bsm4UseRectTable {
+					pc.noisyCells = 0
+					if masks != nil {
+						pc.noisyCells = masks[t]
+					}
+					// A tile of classic cells only needs no statistics.
+					if bsm4UseRectTable && !(pc.noisyCells == ^uint64(0) && tx+bsm3Tile <= w && ty+bsm3Tile <= h) {
 						pc.buildRectStats(tx, ty)
 					}
 					pc.planSplit(tx, ty, bsm3Tile, bsm3Tile, 0, 0)
@@ -546,8 +599,21 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params
 			}()
 		}
 		feed := func() {
-			for t := range plans {
-				next <- t
+			if autoBands {
+				// Every eighth tile first: the sample the bands are
+				// chosen by.
+				for t := 0; t < len(plans); t += 8 {
+					next <- t
+				}
+				for t := range plans {
+					if t%8 != 0 {
+						next <- t
+					}
+				}
+			} else {
+				for t := range plans {
+					next <- t
+				}
 			}
 			close(next)
 		}
@@ -560,6 +626,27 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params
 	}
 	if fgDone != nil {
 		<-fgDone
+	}
+	if autoBands && plans != nil {
+		// Bands parse in parallel but each starts its models afresh (about
+		// 100 bytes): one band per bsm4BandBytes of the expected stream,
+		// at about bsm4BytesPerNode per kept plan node, and at least the
+		// one per half megapixel that filling the leaves wants. Every
+		// eighth tile (planned first) stands for the image, so the coding
+		// still follows the planners.
+		k, nodes := 0, 0
+		for t := 0; t < len(plans); t += 8 {
+			if ready != nil {
+				<-ready[t]
+			}
+			k, nodes = k+1, nodes+len(plans[t])
+		}
+		if ready == nil {
+			wg.Wait()
+		}
+		rows := (h + bsm3Tile - 1) / bsm3Tile
+		want := int(float64(nodes) * float64(len(plans)) / float64(k) * bsm4BytesPerNode / bsm4BandBytes)
+		bands = max(1, min(rows, min(bsm4MaxBands, max(bands, want))))
 	}
 	streams := make([][]byte, bands)
 	errs := make([]error, bands)
@@ -603,6 +690,8 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params
 			// model.
 			cd.fgOn = cd.sc.codeFilmGrainOn(ch.fg.on)
 			cd.btcOn = cd.sc.direct(uint32(b2i(btcOn)), 1) != 0
+			cd.minSide = minSideOf(cd.sc.direct(minSideCode(e.MinSide), minSideBits))
+			cd.noisyMasks = masks
 			cd.btcFine = e.BTCFine
 			cd.fast = e.Fast
 			if cd.fgOn && b == 0 {
@@ -628,13 +717,13 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands, kind int, p bsm3Params
 	})
 	for _, err := range errs {
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	if shared != nil {
-		return nil, nil
+		return nil, bands, nil
 	}
-	return streams, nil
+	return streams, bands, nil
 }
 
 // bsm3MeshVertex is the value of the lattice point (vx, vy): the rounded mean

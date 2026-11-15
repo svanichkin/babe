@@ -18,7 +18,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, "Usage:\n  babe <input-image> [quality] [bw] [-smooth [-thin] [-bsm3|-bsm2] [-optimize none|nolines|lines|8_4 4_2 ...]] [-glyphs-only] [-vertices] [-grain=X] [decoded.png]\n  babe <input.babe> [-smooth] [-glyphs-only] [-vertices] [-grain=X] [-postfilter]\n")
+		fmt.Fprint(os.Stderr, "Usage:\n  babe <input-image> [quality] [bw] [-smooth [-thin] [-hybrid] [-minside=N] [-bsm3|-bsm2] [-optimize none|nolines|lines|8_4 4_2 ...]] [-glyphs-only] [-vertices] [-grain[=X]] [decoded.png]\n  babe <input.babe> [-smooth] [-glyphs-only] [-vertices] [-grain=X] [-postfilter]\n")
 		os.Exit(1)
 	}
 	inputPath := os.Args[1]
@@ -72,6 +72,9 @@ func main() {
 	// -smooth searches no 1:2:1 splits unless -thin asks for them.
 	fast := true
 	vertices := false
+	minSide := 0
+	hybrid := false
+	grain := false
 	decodeOutPath := ""
 	var downscale []string
 	optimizing := false
@@ -100,7 +103,16 @@ func main() {
 		case "bw":
 			bwmode = true
 		default:
-			if parseGrain(a) {
+			if a == "-grain" || parseGrain(a) {
+				grain = true
+				continue
+			}
+			if a == "-hybrid" {
+				hybrid = true
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-minside="); ok {
+				minSide, _ = strconv.Atoi(v)
 				continue
 			}
 			if strings.EqualFold(filepath.Ext(a), ".png") {
@@ -124,6 +136,12 @@ func main() {
 		encoder.BTCLeaves, encoder.BTCFine = true, true
 		// No 1:2:1 splits (but with -thin).
 		encoder.Fast = fast
+		// -minside=N: no luma block side below N (2, 4, 8, 16 or 32).
+		encoder.MinSide = minSide
+		// -hybrid: noisy 8x8 blocks coded as glyphs without the search.
+		encoder.Hybrid = hybrid
+		// -grain (or -grain=X, its strength): code a film grain model.
+		encoder.FilmGrain = grain
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -147,7 +165,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || strings.HasPrefix(arg, "-grain=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin")) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || strings.HasPrefix(arg, "-minside="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)

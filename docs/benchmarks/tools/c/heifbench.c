@@ -1,44 +1,8 @@
 // heifbench in.ppm quality runs: HEIC encode and decode in memory with
-// libheif, best of runs, plus RGB PSNR and luma SSIM of the decoded image.
+// libheif (x265, its default 4:2:0; multithreaded), best of runs, plus RGB
+// PSNR and luma SSIM. DECODED_OUT=path also writes the decoded image as PPM.
 #include <libheif/heif.h>
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-
-
-// ssim is the mean SSIM of luma (0.299 R + 0.587 G + 0.114 B) over 8x8
-// windows at a 4 pixel step, as the BABE experiments measure it. a and b are
-// RGB with row strides sa and sb in bytes.
-static double ssim(const unsigned char *a, size_t sa, const unsigned char *b, size_t sb, int w, int h) {
-  const double c1 = 6.5025, c2 = 58.5225;
-  double total = 0;
-  long n = 0;
-  for (int y = 0; y + 8 <= h; y += 4)
-    for (int x = 0; x + 8 <= w; x += 4) {
-      double s1 = 0, s2 = 0, s11 = 0, s22 = 0, s12 = 0;
-      for (int yy = 0; yy < 8; yy++)
-        for (int xx = 0; xx < 8; xx++) {
-          const unsigned char *p = a + (size_t)(y + yy) * sa + (size_t)(x + xx) * 3;
-          const unsigned char *q = b + (size_t)(y + yy) * sb + (size_t)(x + xx) * 3;
-          double va = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
-          double vb = 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2];
-          s1 += va; s2 += vb; s11 += va * va; s22 += vb * vb; s12 += va * vb;
-        }
-      double m1 = s1 / 64, m2 = s2 / 64;
-      double v1 = s11 / 64 - m1 * m1, v2 = s22 / 64 - m2 * m2, cov = s12 / 64 - m1 * m2;
-      total += ((2 * m1 * m2 + c1) * (2 * cov + c2)) / ((m1 * m1 + m2 * m2 + c1) * (v1 + v2 + c2));
-      n++;
-    }
-  return total / n;
-}
-
-static double now(void) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return t.tv_sec + t.tv_nsec / 1e9;
-}
+#include "benchcommon.h"
 
 struct buf { unsigned char *p; size_t n, cap; };
 
@@ -64,14 +28,8 @@ static void check(struct heif_error e) {
 int main(int argc, char **argv) {
   if (argc < 4) return 2;
   int q = atoi(argv[2]), runs = atoi(argv[3]);
-  FILE *f = fopen(argv[1], "rb");
-  int w, h, mx;
-  if (fscanf(f, "P6 %d %d %d", &w, &h, &mx) != 3) return 3;
-  fgetc(f);
-  unsigned char *rgb = malloc((size_t)w * h * 3);
-  if (fread(rgb, 1, (size_t)w * h * 3, f) != (size_t)w * h * 3) return 4;
-  fclose(f);
-
+  int w, h;
+  unsigned char *rgb = readPPM(argv[1], &w, &h);
   struct heif_image *img;
   check(heif_image_create(w, h, heif_colorspace_RGB, heif_chroma_interleaved_RGB, &img));
   check(heif_image_add_plane(img, heif_channel_interleaved, w, h, 8));
@@ -79,7 +37,7 @@ int main(int argc, char **argv) {
   uint8_t *pl = heif_image_get_plane(img, heif_channel_interleaved, &stride);
   for (int y = 0; y < h; y++) memcpy(pl + (size_t)y * stride, rgb + (size_t)y * w * 3, (size_t)w * 3);
 
-  double best_enc = 1e9, best_dec = 1e9, psnr = 0, ss = 0;
+  double best_enc = 1e9, best_dec = 1e9, ps = 0, ss = 0;
   struct buf out = {0};
   for (int r = 0; r < runs; r++) {
     out.n = 0;
@@ -108,19 +66,14 @@ int main(int argc, char **argv) {
     if (r == 0) {
       int ds;
       const uint8_t *dp = heif_image_get_plane_readonly(dec, heif_channel_interleaved, &ds);
-      double sq = 0;
-      for (int y = 0; y < h; y++)
-        for (int x = 0; x < w * 3; x++) {
-          double d = (double)rgb[(size_t)y * w * 3 + x] - dp[(size_t)y * ds + x];
-          sq += d * d;
-        }
-      psnr = 10 * log10(255.0 * 255.0 * w * h * 3 / sq);
+      ps = psnr(rgb, (size_t)w * 3, dp, (size_t)ds, w, h);
       ss = ssim(rgb, (size_t)w * 3, dp, (size_t)ds, w, h);
+      writeDecoded(dp, (size_t)ds, w, h);
     }
     heif_image_release(dec);
     heif_image_handle_release(hd);
     heif_context_free(dctx);
   }
-  printf("heic q%d size %zu encode %.3f s decode %.3f s psnr %.2f dB ssim %.5f\n", q, out.n, best_enc, best_dec, psnr, ss);
+  printf("heic q%d size %zu encode %.6f s decode %.6f s psnr %.2f dB ssim %.5f\n", q, out.n, best_enc, best_dec, ps, ss);
   return 0;
 }

@@ -72,13 +72,25 @@ type Encoder struct {
 	TernaryThin bool
 	// BTCLeaves lets textured BSM4 luma leaves carry a two-tone texture: a
 	// mask of 2 x 2 pixel cells, enlarged smoothly by the decoder, around the
-	// leaf's value (experimental; below quality 60).
+	// leaf's value.
 	BTCLeaves bool
 	// BTCFine also allows one-pixel cells: more detail, sharper and noisier.
 	BTCFine bool
 	// Fast plans BSM4 without ternary (1:2:1) splits: about 1.5x faster
 	// encoding for about 3-8% more bytes.
 	Fast bool
+	// FilmGrain measures the source's grain and codes a model of it, which
+	// the decoder synthesizes on large BSM4 leaves (off: none; the noise
+	// does not match the source's, so it costs PSNR and SSIM).
+	FilmGrain bool
+	// Hybrid codes noisy 8x8 BSM4 cells by the classic mode itself, in a
+	// layer of their own ahead of the tree (more cells at higher
+	// qualities); the search plans and codes only the rest.
+	Hybrid bool
+	// MinSide (2, 4, 8, 16 or 32) keeps BSM4 luma blocks from splitting into a
+	// side below it: the smallest blocks are leaves, textured where that
+	// pays (experimental; 0: down to single pixels).
+	MinSide int
 
 	// LegacySplit keeps the earlier BSM4 split decisions and reconstruction.
 	LegacySplit bool
@@ -124,6 +136,7 @@ type Encoder struct {
 	bsm4Smooth [3][]byte       // smoothed planes of split layers
 	bsm3Luma   *bsm3Channel    // the luma channel being coded (grain)
 	bsm4Detail []byte
+	bsm4Hyb    []byte // the hybrid's classic layer of the current encode
 }
 
 func NewEncoder() *Encoder {

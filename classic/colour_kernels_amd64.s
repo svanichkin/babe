@@ -1,0 +1,213 @@
+//go:build amd64 && !purego
+
+#include "textflag.h"
+
+// func planes2rgbaSSE(y, cb, cr, dst *byte, n int)
+TEXT ·planes2rgbaSSE(SB), NOSPLIT, $0-40
+	MOVQ	y+0(FP), SI
+	MOVQ	cb+8(FP), BX
+	MOVQ	cr+16(FP), CX
+	MOVQ	dst+24(FP), DI
+	MOVQ	n+32(FP), DX
+	TESTQ	DX, DX
+	JZ	p2done
+	PCMPEQB	X15, X15 // 255s
+p2loop:
+	MOVOU	(SI), X0
+	MOVOU	(BX), X1
+	MOVOU	(CX), X2
+	MOVOA	X0, X3
+	PUNPCKLBW	X1, X0 // y cb, low eight
+	PUNPCKHBW	X1, X3 // high eight
+	MOVOA	X2, X4
+	PUNPCKLBW	X15, X2 // cr 255
+	PUNPCKHBW	X15, X4
+	MOVOA	X0, X5
+	PUNPCKLWL	X2, X0 // pixels 0-3
+	PUNPCKHWL	X2, X5 // 4-7
+	MOVOA	X3, X6
+	PUNPCKLWL	X4, X3 // 8-11
+	PUNPCKHWL	X4, X6 // 12-15
+	MOVOU	X0, (DI)
+	MOVOU	X5, 16(DI)
+	MOVOU	X3, 32(DI)
+	MOVOU	X6, 48(DI)
+	ADDQ	$16, SI
+	ADDQ	$16, BX
+	ADDQ	$16, CX
+	ADDQ	$64, DI
+	SUBQ	$16, DX
+	JNZ	p2loop
+p2done:
+	RET
+
+// func ycc2rgbaSSE(y, cb, cr, dst *byte, n int): eight pixels a step, as
+// ycbcrPixel in 16-bit lanes (exact for all inputs):
+// R = Y + Cr + (26345·Cr)>>16, B = Y + 2Cb + (-14942·Cb)>>16,
+// G = Y - Cr - (22554·Cb - 18734·Cr)>>16, with Cb, Cr less 128.
+TEXT ·ycc2rgbaSSE(SB), NOSPLIT, $0-40
+	MOVQ	y+0(FP), SI
+	MOVQ	cb+8(FP), BX
+	MOVQ	cr+16(FP), CX
+	MOVQ	dst+24(FP), DI
+	MOVQ	n+32(FP), DX
+	TESTQ	DX, DX
+	JZ	ycdone
+	PXOR	X15, X15
+	MOVL	$0x00800080, AX
+	MOVQ	AX, X14
+	PSHUFL	$0, X14, X14 // 128s
+	MOVL	$0x66e966e9, AX // 26345
+	MOVQ	AX, X13
+	PSHUFL	$0, X13, X13
+	MOVL	$0xc5a2c5a2, AX // -14942
+	MOVQ	AX, X12
+	PSHUFL	$0, X12, X12
+	MOVL	$0xb6d2581a, AX // 22554 (low), -18734 (high)
+	MOVQ	AX, X11
+	PSHUFL	$0, X11, X11
+	PCMPEQB	X10, X10 // 255s
+ycloop:
+	MOVQ	(SI), X0
+	MOVQ	(BX), X1
+	MOVQ	(CX), X2
+	PUNPCKLBW	X15, X0 // Y
+	PUNPCKLBW	X15, X1
+	PSUBW	X14, X1 // Cb
+	PUNPCKLBW	X15, X2
+	PSUBW	X14, X2 // Cr
+	// R
+	MOVOA	X2, X3
+	PMULHW	X13, X3
+	PADDW	X2, X3
+	PADDW	X0, X3
+	// B
+	MOVOA	X1, X4
+	PMULHW	X12, X4
+	PADDW	X1, X4
+	PADDW	X1, X4
+	PADDW	X0, X4
+	// G
+	MOVOA	X1, X5
+	PUNPCKLWL	X2, X5 // (Cb, Cr) pairs, pixels 0-3
+	MOVOA	X1, X6
+	PUNPCKHWL	X2, X6 // 4-7
+	PMADDWL	X11, X5
+	PMADDWL	X11, X6
+	PSRAL	$16, X5
+	PSRAL	$16, X6
+	PACKSSLW	X6, X5
+	PADDW	X2, X5
+	MOVOA	X0, X7
+	PSUBW	X5, X7
+	// Bytes, interleaved with alpha.
+	PACKUSWB	X3, X3
+	PACKUSWB	X7, X7
+	PACKUSWB	X4, X4
+	PUNPCKLBW	X7, X3 // R G
+	PUNPCKLBW	X10, X4 // B 255
+	MOVOA	X3, X8
+	PUNPCKLWL	X4, X3
+	PUNPCKHWL	X4, X8
+	MOVOU	X3, (DI)
+	MOVOU	X8, 16(DI)
+	ADDQ	$8, SI
+	ADDQ	$8, BX
+	ADDQ	$8, CX
+	ADDQ	$32, DI
+	SUBQ	$8, DX
+	JNZ	ycloop
+ycdone:
+	RET
+
+// RYGROUP turns the four pixels at off(SI) into the Y, Cb and Cr sums
+// (int32, before >>8) in OY, OB, OR. Uses X0-X4.
+#define RYGROUP(off, OY, OB, OR) \
+	MOVOU	off(SI), X0; MOVOA X0, X1; PUNPCKLBW X11, X0; PUNPCKHBW X11, X1; \
+	MOVOA	X0, X2; PMADDWL X14, X2; MOVOA X1, X3; PMADDWL X14, X3; MOVOA X2, X4; SHUFPS $0x88, X3, X2; SHUFPS $0xDD, X3, X4; PADDL X4, X2; MOVOA X2, OY; \
+	MOVOA	X0, X2; PMADDWL X13, X2; MOVOA X1, X3; PMADDWL X13, X3; MOVOA X2, X4; SHUFPS $0x88, X3, X2; SHUFPS $0xDD, X3, X4; PADDL X4, X2; MOVOA X2, OB; \
+	MOVOA	X0, X2; PMADDWL X12, X2; MOVOA X1, X3; PMADDWL X12, X3; MOVOA X2, X4; SHUFPS $0x88, X3, X2; SHUFPS $0xDD, X3, X4; PADDL X4, X2; MOVOA X2, OR
+
+// func rgba2yccSSE(pix, y, cb, cr *byte, n int)
+// Eight pixels a step: word products by PMADDWL, chroma as signed bytes
+// flipped by 0x80 for the +128 offset.
+TEXT ·rgba2yccSSE(SB), NOSPLIT, $0-40
+	MOVQ	pix+0(FP), SI
+	MOVQ	y+8(FP), DI
+	MOVQ	cb+16(FP), BX
+	MOVQ	cr+24(FP), CX
+	MOVQ	n+32(FP), DX
+	TESTQ	DX, DX
+	JZ	rydone
+	PXOR	X11, X11
+	MOVQ	$0x0000001D0096004D, AX // 77, 150, 29, 0
+	MOVQ	AX, X14
+	PUNPCKLQDQ	X14, X14
+	MOVQ	$0x00000080FFABFFD5, AX // -43, -85, 128, 0
+	MOVQ	AX, X13
+	PUNPCKLQDQ	X13, X13
+	MOVQ	$0x0000FFEBFF950080, AX // 128, -107, -21, 0
+	MOVQ	AX, X12
+	PUNPCKLQDQ	X12, X12
+	MOVQ	$0x8080808080808080, AX
+	MOVQ	AX, X15
+	PUNPCKLQDQ	X15, X15
+ryloop:
+	RYGROUP(0, X5, X6, X7)
+	RYGROUP(16, X8, X9, X10)
+	PSRLL	$8, X5
+	PSRLL	$8, X8
+	PACKSSLW	X8, X5
+	PACKUSWB	X5, X5
+	MOVQ	X5, (DI)
+	PSRAL	$8, X6
+	PSRAL	$8, X9
+	PACKSSLW	X9, X6
+	PACKSSWB	X6, X6
+	PXOR	X15, X6
+	MOVQ	X6, (BX)
+	PSRAL	$8, X7
+	PSRAL	$8, X10
+	PACKSSLW	X10, X7
+	PACKSSWB	X7, X7
+	PXOR	X15, X7
+	MOVQ	X7, (CX)
+	ADDQ	$32, SI
+	ADDQ	$8, DI
+	ADDQ	$8, BX
+	ADDQ	$8, CX
+	SUBQ	$8, DX
+	JNZ	ryloop
+rydone:
+	RET
+
+// func dup2SSE(a, b, sa, sb *byte, n int)
+TEXT ·dup2SSE(SB), NOSPLIT, $0-40
+	MOVQ	a+0(FP), DI
+	MOVQ	b+8(FP), BX
+	MOVQ	sa+16(FP), SI
+	MOVQ	sb+24(FP), CX
+	MOVQ	n+32(FP), DX
+	TESTQ	DX, DX
+	JZ	d2done
+d2loop:
+	MOVOU	(SI), X0
+	MOVOA	X0, X1
+	PUNPCKLBW	X0, X0
+	PUNPCKHBW	X1, X1
+	MOVOU	X0, (DI)
+	MOVOU	X1, 16(DI)
+	MOVOU	(CX), X2
+	MOVOA	X2, X3
+	PUNPCKLBW	X2, X2
+	PUNPCKHBW	X3, X3
+	MOVOU	X2, (BX)
+	MOVOU	X3, 16(BX)
+	ADDQ	$16, SI
+	ADDQ	$16, CX
+	ADDQ	$32, DI
+	ADDQ	$32, BX
+	SUBQ	$32, DX
+	JNZ	d2loop
+d2done:
+	RET

@@ -96,10 +96,25 @@ blocks can follow edges and strands of hair. Sides of 8 and more can also be
 split 1:2:1 (quarter, half, quarter); `-thin` also tries this across sides
 of 4 on thin blocks, which helps one-pixel lines in charts and screenshots
 but encodes more slowly. Without `-thin`, `-smooth` skips the 1:2:1 splits
-and lets textured leaves (16 to 1024 pixels, below quality 60) carry a
-two-tone mask of one- or two-pixel cells, enlarged smoothly: about 7% fewer
-bytes for the same SSIM and a quarter faster encoding than the full search
-without textures. The encoder does not try a split direction that a
+and lets textured leaves (16 to 1024 pixels) carry a two-tone mask of one-
+or two-pixel cells, enlarged smoothly: about 7% fewer bytes for the same
+SSIM and a quarter faster encoding than the full search without textures.
+The tree is coded in horizontal bands that decode in parallel; the encoder
+chooses about one band per 8 KB of expected stream (from a sample of the
+planned tiles), at least one per half megapixel and at most 16, so large
+files at high qualities decode up to about 40% faster for about 0.6% more
+bytes. Hot loops run as NEON (arm64) or SSE2 (amd64) assembly with the
+same results as the Go code; other architectures and `-tags purego` use Go. Film grain synthesis is off by default (it lowers PSNR and SSIM):
+`-grain` codes a model of the source's grain, `-grain=X` also sets its
+strength. `-minside=N` (2 to 32, experimental) keeps luma blocks from
+splitting below N pixels: faster, but the quality stops growing above
+about q60. `-hybrid` (experimental) codes noisy 8×8 cells with the classic mode
+itself, in a layer of its own ahead of the tree (more cells count as noisy
+at higher qualities); the search plans and codes only the rest. On the
+40 MP benchmark photo q61 it gives the classic mode's size and quality
+(24.3 MB, 35.9 dB against 25.3 MB, 36.2 dB) at about its speed (0.42 s
+encoding, 0.42 s decoding against 0.36 and 0.31 s).
+The encoder does not try a split direction that a
 table of the full search's choices (by block shape, how much each cut
 reduces the error, and quality) finds needed in under 20% of such blocks of
 32 pixels and more; this makes encoding about a fifth faster for files

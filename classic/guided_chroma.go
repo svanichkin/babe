@@ -50,17 +50,10 @@ func SetGuidedChroma(on bool) { guidedChromaOff = !on }
 // luma -smooth otherwise preserves: colour edges at detailed luma edges are
 // exactly where single-colour chroma blocks bleed.
 func (d *Decoder) guidedChroma(pix []byte, stride, w, h int) {
-	if guidedChromaOff {
+	out := d.guidedChromaOut(pix, stride, w, h)
+	if out == nil {
 		return
 	}
-	n := w * h
-	d.guidedOut = grow(d.guidedOut, 2*n)
-	out := d.guidedOut
-	bands := (h + guidedChromaBand - 1) / guidedChromaBand
-	runParallel(bands, d.Parallel && n >= 1<<16, func(i int) {
-		y0 := i * guidedChromaBand
-		guidedChromaRows(pix, stride, w, h, y0, min(h, y0+guidedChromaBand), out)
-	})
 	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			row := pix[y*stride:]
@@ -70,6 +63,23 @@ func (d *Decoder) guidedChroma(pix []byte, stride, w, h int) {
 			}
 		}
 	})
+}
+
+// guidedChromaOut computes the filtered chroma of pix without writing it
+// back: row y's Cb at 2yw and Cr at 2yw+w of the result (nil when off).
+func (d *Decoder) guidedChromaOut(pix []byte, stride, w, h int) []byte {
+	if guidedChromaOff {
+		return nil
+	}
+	n := w * h
+	d.guidedOut = grow(d.guidedOut, 2*n)
+	out := d.guidedOut
+	bands := (h + guidedChromaBand - 1) / guidedChromaBand
+	runParallel(bands, d.Parallel && n >= 1<<16, func(i int) {
+		y0 := i * guidedChromaBand
+		guidedChromaRows(pix, stride, w, h, y0, min(h, y0+guidedChromaBand), out)
+	})
+	return out
 }
 
 type guidedScratch struct {
@@ -83,7 +93,9 @@ var guidedPool = sync.Pool{New: func() any { return &guidedScratch{} }}
 // holds Cb at 2yw and Cr at 2yw+w. Windows are clipped to the image and
 // averaged over the pixels they contain. Box sums are separable: horizontal
 // sliding sums per row, then running vertical sums per column. The window
-// sums of Y, Y², Cb, Cr, Y·Cb and Y·Cr are exact integers.
+// sums of Y, Y², Cb, Cr, Y·Cb and Y·Cr are exact integers. Every buffer holds
+// one plane per value (w entries each), so the per-pixel kernels
+// (guidedFitRow, guidedApplyRow) run on contiguous arrays.
 func guidedChromaRows(pix []byte, stride, w, h, y0, y1 int, out []byte) {
 	r := guidedChromaRadius
 	// Output rows average a and b over [a0, a1); those need windows over
@@ -93,8 +105,8 @@ func guidedChromaRows(pix []byte, stride, w, h, y0, y1 int, out []byte) {
 	er, ar := e1-e0, a1-a0
 	sc := guidedPool.Get().(*guidedScratch)
 	defer guidedPool.Put(sc)
-	sc.i = grow(sc.i, w*(6*er+6))
-	sc.f = grow(sc.f, w*(8*ar+4+1))
+	sc.i = grow(sc.i, w*(6*er+12)+6*(w+2*r))
+	sc.f = grow(sc.f, w*(4*ar+10)+2*r) // invCols, ab, line, facc, zero4
 	ibuf, fbuf := sc.i, sc.f
 	takeI := func(n int) []int32 {
 		s := ibuf[:n]
@@ -106,39 +118,32 @@ func guidedChromaRows(pix []byte, stride, w, h, y0, y1 int, out []byte) {
 		fbuf = fbuf[n:]
 		return s
 	}
-	// Stage 1: horizontal window sums of the six moments per source row.
-	hs := takeI(6 * er * w) // row-major, six interleaved values per pixel
+	// Stage 1: horizontal window sums of the six moments per source row
+	// (six planes a row): the moments of the row, padded with r zeros on
+	// each side, summed over 2r+1 neighbours.
+	hs := takeI(6 * er * w)
+	mom := takeI(6 * (w + 2*r))
+	clear(mom)
 	for y := e0; y < e1; y++ {
-		row := pix[y*stride : y*stride+w*4]
-		dst := hs[(y-e0)*6*w : (y-e0+1)*6*w]
-		var s0, s1, s2, s3, s4, s5 int32
-		for j := 0; j < min(r, w); j++ {
-			v, cb, cr := int32(row[j*4]), int32(row[j*4+1]), int32(row[j*4+2])
-			s0, s1, s2, s3, s4, s5 = s0+v, s1+v*v, s2+cb, s3+cr, s4+v*cb, s5+v*cr
-		}
-		for x := 0; x < w; x++ {
-			if j := x + r; j < w {
-				v, cb, cr := int32(row[j*4]), int32(row[j*4+1]), int32(row[j*4+2])
-				s0, s1, s2, s3, s4, s5 = s0+v, s1+v*v, s2+cb, s3+cr, s4+v*cb, s5+v*cr
-			}
-			if j := x - r - 1; j >= 0 {
-				v, cb, cr := int32(row[j*4]), int32(row[j*4+1]), int32(row[j*4+2])
-				s0, s1, s2, s3, s4, s5 = s0-v, s1-v*v, s2-cb, s3-cr, s4-v*cb, s5-v*cr
-			}
-			o := x * 6
-			dst[o], dst[o+1], dst[o+2], dst[o+3], dst[o+4], dst[o+5] = s0, s1, s2, s3, s4, s5
+		guidedMomentsRow(pix[y*stride:y*stride+w*4], mom, w, r)
+		d := hs[(y-e0)*6*w : (y-e0+1)*6*w]
+		for k := 0; k < 6; k++ {
+			boxSumI32(mom[k*(w+2*r):(k+1)*(w+2*r)], d[k*w:(k+1)*w], w, r)
 		}
 	}
 	// Stage 2: running vertical sums give the window means; per window fit
-	// chroma = a·Y + b. Explicit float32 conversions keep results identical
-	// on every platform.
+	// chroma = a·Y + b.
 	acc := takeI(6 * w)
 	invCols := takeF(w)
 	for x := range invCols {
 		invCols[x] = 1 / float32(min(w-1, x+r)-max(0, x-r)+1)
 	}
-	ab := takeF(4 * ar * w) // a, b for Cb, then for Cr, interleaved per pixel
+	ab := takeF(4 * ar * w) // a, b for Cb, then for Cr: four planes a row
+	zero6 := takeI(6 * w)   // stays zero: the row added or removed outside the image
+	clear(zero6)
 	for y := a0; y < a1; y++ {
+		// The rows entering and leaving the vertical window (none: zero).
+		add, sub := zero6, zero6
 		if y == a0 {
 			clear(acc)
 			for yy := max(0, y-r); yy <= min(h-1, y+r); yy++ {
@@ -148,53 +153,35 @@ func guidedChromaRows(pix []byte, stride, w, h, y0, y1 int, out []byte) {
 			}
 		} else {
 			if yy := y + r; yy < h {
-				for k, v := range hs[(yy-e0)*6*w : (yy-e0+1)*6*w] {
-					acc[k] += v
-				}
+				add = hs[(yy-e0)*6*w : (yy-e0+1)*6*w]
 			}
 			if yy := y - r - 1; yy >= 0 {
-				for k, v := range hs[(yy-e0)*6*w : (yy-e0+1)*6*w] {
-					acc[k] -= v
-				}
+				sub = hs[(yy-e0)*6*w : (yy-e0+1)*6*w]
 			}
 		}
 		invRows := 1 / float32(min(h-1, y+r)-max(0, y-r)+1)
-		dst := ab[(y-a0)*4*w : (y-a0+1)*4*w]
-		for x := 0; x < w; x++ {
-			inv := invCols[x] * invRows
-			m := acc[x*6 : x*6+6]
-			mI, mII := float32(m[0])*inv, float32(m[1])*inv
-			vr := mII - float32(mI*mI) + guidedChromaEps
-			mP, mIP := float32(m[2])*inv, float32(m[4])*inv
-			a := (mIP - float32(mI*mP)) / vr
-			dst[x*4], dst[x*4+1] = a, mP-float32(a*mI)
-			mP, mIP = float32(m[3])*inv, float32(m[5])*inv
-			a = (mIP - float32(mI*mP)) / vr
-			dst[x*4+2], dst[x*4+3] = a, mP-float32(a*mI)
-		}
+		guidedFitRow(acc, add, sub, invCols, invRows, ab[(y-a0)*4*w:(y-a0+1)*4*w], w)
 	}
-	// Stage 3: horizontal sums of the four model values in place, then
+	// Stage 3: horizontal sums of the four model values in place (each the
+	// sum of its 2r+1 neighbours, left to right, zeros past the edges), then
 	// running vertical sums; average and apply to each output pixel.
-	line := takeF(4 * w)
+	line := takeF(w + 2*r)
+	clear(line)
 	for y := a0; y < a1; y++ {
-		row := ab[(y-a0)*4*w : (y-a0+1)*4*w]
-		copy(line, row)
-		var s0, s1, s2, s3 float32
-		for j := 0; j < min(r, w); j++ {
-			s0, s1, s2, s3 = s0+line[j*4], s1+line[j*4+1], s2+line[j*4+2], s3+line[j*4+3]
-		}
-		for x := 0; x < w; x++ {
-			if j := x + r; j < w {
-				s0, s1, s2, s3 = s0+line[j*4], s1+line[j*4+1], s2+line[j*4+2], s3+line[j*4+3]
-			}
-			if j := x - r - 1; j >= 0 {
-				s0, s1, s2, s3 = s0-line[j*4], s1-line[j*4+1], s2-line[j*4+2], s3-line[j*4+3]
-			}
-			row[x*4], row[x*4+1], row[x*4+2], row[x*4+3] = s0, s1, s2, s3
+		for k := 0; k < 4; k++ {
+			row := ab[((y-a0)*4+k)*w : ((y-a0)*4+k+1)*w]
+			copy(line[r:], row)
+			boxSumF32(line, row, w, r)
 		}
 	}
 	facc := takeF(4 * w)
+	zero4 := takeF(4 * w) // stays zero
+	clear(zero4)
 	for y := y0; y < y1; y++ {
+		// The model rows entering and leaving the window: added, then
+		// removed, in that order, as two passes over the row would (adding
+		// or removing zero leaves the sums as they are).
+		add, sub := zero4, zero4
 		if y == y0 {
 			clear(facc)
 			for yy := max(0, y-r); yy <= min(h-1, y+r); yy++ {
@@ -204,27 +191,101 @@ func guidedChromaRows(pix []byte, stride, w, h, y0, y1 int, out []byte) {
 			}
 		} else {
 			if yy := y + r; yy < h {
-				for k, v := range ab[(yy-a0)*4*w : (yy-a0+1)*4*w] {
-					facc[k] += v
-				}
+				add = ab[(yy-a0)*4*w : (yy-a0+1)*4*w]
 			}
 			if yy := y - r - 1; yy >= 0 {
-				for k, v := range ab[(yy-a0)*4*w : (yy-a0+1)*4*w] {
-					facc[k] -= v
-				}
+				sub = ab[(yy-a0)*4*w : (yy-a0+1)*4*w]
 			}
 		}
 		invRows := 1 / float32(min(h-1, y+r)-max(0, y-r)+1)
-		row := pix[y*stride:]
-		cb, cr := out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w]
-		for x := 0; x < w; x++ {
-			inv := invCols[x] * invRows
-			v := float32(row[x*4])
-			m := facc[x*4 : x*4+4]
-			q := float32(float32(m[0]*inv)*v) + float32(m[1]*inv) + 0.5
-			cb[x] = byte(max(0, min(255, int(q))))
-			q = float32(float32(m[2]*inv)*v) + float32(m[3]*inv) + 0.5
-			cr[x] = byte(max(0, min(255, int(q))))
+		guidedApplyRow(facc, add, sub, invCols, invRows, pix[y*stride:y*stride+w*4], out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w], w)
+	}
+}
+
+// guidedFitRow updates the six vertical window sums acc (planes of w) by the
+// rows add and sub, and writes the window models of the row into ab: a and b
+// for Cb, then for Cr (planes of w). Every product is rounded before it is
+// added (mul32: the compiler fuses x - y*z on arm64 even through float32
+// conversions), as in the assembly versions, so all platforms agree.
+// The Go version does pixels from x0 on.
+func guidedFitRowGo(acc, add, sub []int32, invCols []float32, invRows float32, ab []float32, w, x0 int) {
+	acc, add, sub, ab = acc[:6*w], add[:6*w], sub[:6*w], ab[:4*w]
+	invCols = invCols[:w]
+	for x := x0; x < w; x++ {
+		for k := 0; k < 6; k++ {
+			acc[k*w+x] += add[k*w+x] - sub[k*w+x]
 		}
+		inv := invCols[x] * invRows
+		mI, mII := mul32(float32(acc[x]), inv), mul32(float32(acc[w+x]), inv)
+		iv := 1 / (mII - mul32(mI, mI) + guidedChromaEps)
+		mP, mIP := mul32(float32(acc[2*w+x]), inv), mul32(float32(acc[4*w+x]), inv)
+		a := (mIP - mul32(mI, mP)) * iv
+		ab[x], ab[w+x] = a, mP-mul32(a, mI)
+		mP, mIP = mul32(float32(acc[3*w+x]), inv), mul32(float32(acc[5*w+x]), inv)
+		a = (mIP - mul32(mI, mP)) * iv
+		ab[2*w+x], ab[3*w+x] = a, mP-mul32(a, mI)
+	}
+}
+
+// guidedApplyRow updates the four vertical model sums facc (planes of w) by
+// the rows add, then sub, and writes each pixel's chroma, the averaged model
+// applied to its luma (pix: four bytes a pixel, luma first), into cb and cr.
+// The Go version does pixels from x0 on.
+func guidedApplyRowGo(facc, add, sub, invCols []float32, invRows float32, pix, cb, cr []byte, w, x0 int) {
+	facc, add, sub = facc[:4*w], add[:4*w], sub[:4*w]
+	invCols, pix, cb, cr = invCols[:w], pix[:4*w], cb[:w], cr[:w]
+	for x := x0; x < w; x++ {
+		for k := 0; k < 4; k++ {
+			m := facc[k*w+x] + add[k*w+x]
+			facc[k*w+x] = m - sub[k*w+x]
+		}
+		inv := invCols[x] * invRows
+		v := float32(pix[x*4])
+		q := float32(float32(facc[x]*inv)*v) + float32(facc[w+x]*inv) + 0.5
+		cb[x] = byte(max(0, min(255, int(q))))
+		q = float32(float32(facc[2*w+x]*inv)*v) + float32(facc[3*w+x]*inv) + 0.5
+		cr[x] = byte(max(0, min(255, int(q))))
+	}
+}
+
+// mul32 is x·y rounded to float32: as a call it cannot be fused into a
+// multiply-add.
+//
+//go:noinline
+func mul32(x, y float32) float32 { return x * y }
+
+// guidedMomentsRow writes the six moments of the row's pixels (four bytes
+// each: luma, Cb, Cr) into mom, six planes of w+2r with the values at r..r+w
+// (the pads stay as they are: zero).
+func guidedMomentsRowGo(pix []byte, mom []int32, w, r, x0 int) {
+	n := w + 2*r
+	for x := x0; x < w; x++ {
+		v, cb, cr := int32(pix[x*4]), int32(pix[x*4+1]), int32(pix[x*4+2])
+		i := r + x
+		mom[i], mom[n+i], mom[2*n+i] = v, v*v, cb
+		mom[3*n+i], mom[4*n+i], mom[5*n+i] = cr, v*cb, v*cr
+	}
+}
+
+// boxSumI32 writes into dst[x] the sum of src[x..x+2r] for x < w.
+func boxSumI32Go(src, dst []int32, w, r, x0 int) {
+	for x := x0; x < w; x++ {
+		var s int32
+		for _, v := range src[x : x+2*r+1] {
+			s += v
+		}
+		dst[x] = s
+	}
+}
+
+// boxSumF32 writes into dst[x] the sum of src[x..x+2r], added left to right,
+// for x < w.
+func boxSumF32Go(src, dst []float32, w, r, x0 int) {
+	for x := x0; x < w; x++ {
+		s := src[x]
+		for _, v := range src[x+1 : x+2*r+1] {
+			s += v
+		}
+		dst[x] = s
 	}
 }

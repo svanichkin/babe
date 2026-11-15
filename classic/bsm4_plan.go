@@ -26,13 +26,14 @@ type bsm4PlanNode struct {
 	cost  float64
 	// The tree and cost when the chroma is inherited from above: only
 	// luma decides.
-	costL  float64
-	splitL bool
-	dirL   bool
-	ternL  bool
-	level  byte
-	clevel [2]byte // joint chroma levels
-	btc    bool    // the leaf is two-tone
+	costL   float64
+	splitL  bool
+	dirL    bool
+	ternL   bool
+	level   byte
+	clevel  [2]byte // joint chroma levels
+	btc     bool    // the leaf is two-tone
+	classic bool    // a hybrid cell, coded as the classic mode does
 }
 
 // bsm4SplitDir lets square blocks choose the direction of their split.
@@ -109,19 +110,18 @@ var bsm4JointRDQ = 8.0
 // (sq ≤ 4096·255²), so one addition merges two of them.
 type splitStats struct {
 	s1     uint64 // Σv | Σsmoothed<<32
-	s2     uint64 // Σv² | Σ luma·v<<32 (chroma planes in the table)
+	s2     uint64 // Σv²
 	lo, hi byte
 }
 
 func (s splitStats) sum() uint32  { return uint32(s.s1) }
 func (s splitStats) ssum() uint32 { return uint32(s.s1 >> 32) }
 func (s splitStats) sq() uint32   { return uint32(s.s2) }
-func (s splitStats) yc() uint32   { return uint32(s.s2 >> 32) }
 
 // add adds a pixel v with smoothed value sm and luma l.
 func (s *splitStats) add(v, sm, l byte) {
 	s.s1 += uint64(v) | uint64(sm)<<32
-	s.s2 += uint64(uint32(v)*uint32(v)) | uint64(uint32(v)*uint32(l))<<32
+	s.s2 += uint64(uint32(v) * uint32(v))
 	s.lo = min(s.lo, sm)
 	s.hi = max(s.hi, sm)
 }
@@ -220,92 +220,86 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 	}
 	cw, ch := min(w, c.ch.w-x), min(h, c.ch.h-y)
 	area := cw * ch
-	st := c.rectStats(0, index, x, y, w, h, cw, ch)
+	rel := c.cellRel(x, y, w, h)
+	if rel == cellPartial || rel == cellExact {
+		// Hybrid: a block cutting a classic cell is impossible; the cell
+		// itself is coded apart (its cost is the same on every path).
+		node := &pl.nodes[index]
+		*node = bsm4PlanNode{gen: pl.cur, classic: rel == cellExact}
+		if rel == cellPartial {
+			node.cost, node.costL = math.Inf(1), math.Inf(1)
+		}
+		return node
+	}
 	// Rate estimates: a split flag (and direction) per split, roughly
 	// four bits per leaf level; not an exact trial of the adaptive coder.
 	lam := c.splitT * c.splitRate
 	node := &pl.nodes[index]
 	*node = bsm4PlanNode{}
-	var sse float64
-	node.level, sse = st.level(&c.ch.lv, area)
-	lumaSSE := sse
-	lumaLeaf := sse + lam*bsm4LeafBits
-	btcOK := c.btcOn && btcEligible(cw, ch)
-	if btcOK {
-		lumaLeaf += lam * bsm4BTCFlagBits
-	}
-	var cst [2]splitStats
 	chromaLeaf := 0.0
 	uniform := true
-	for k, j := range c.joint {
-		cst[k] = c.rectStats(k+1, index, x, y, w, h, cw, ch)
-		node.clevel[k], sse = cst[k].level(&j.ch.lv, area)
-		// Chroma errors weigh as in separate coding: by the ratio of the
-		// limits.
-		chromaLeaf += sse * c.splitT / j.splitT
-		if bsm4ChromaInhDev > 0 {
-			// Only chroma that is uniform over the node may be shared.
-			n := float64(area)
-			mean := float64(cst[k].ssum()) / n
-			dev := max(mean-float64(cst[k].lo), float64(cst[k].hi)-mean)
-			if dev > bsm4ChromaInhDev*float64(int(node.level)+16)/128 {
-				uniform = false
-			}
-		}
-	}
-	if len(c.joint) > 0 {
-		chromaLeaf += lam * bsm4JointChromaBits
-	}
 	test := false
-	if area > 1 {
-		f := pl.factor[depth]
-		if area != w*h {
-			f = bsm4SplitFactor(area)
+	if rel == cellCovers {
+		// Holding classic cells: it must split (no leaf to weigh), and its
+		// chroma is not shared.
+		node.costL, node.cost = math.Inf(1), math.Inf(1)
+		test, uniform = true, false
+	} else {
+		st := c.rectStats(0, index, x, y, w, h, cw, ch)
+		var sse float64
+		node.level, sse = st.level(&c.ch.lv, area)
+		lumaSSE := sse
+		lumaLeaf := sse + lam*bsm4LeafBits
+		btcOK := c.btcOn && btcEligible(cw, ch)
+		if btcOK {
+			lumaLeaf += lam * bsm4BTCFlagBits
 		}
-		test = st.exceeds(area, c.splitT*f, c.splitD*f)
+		var cst [2]splitStats
 		for k, j := range c.joint {
-			test = test || bsm4JointChromaTest && cst[k].exceeds(area, j.splitT*f, j.splitD*f)
-		}
-	}
-	if btcOK {
-		if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam, c.rects != nil); ok {
-			lumaLeaf, node.btc = lumaLeaf+cost, true
-		}
-	}
-	node.costL = lumaLeaf
-	node.cost = lumaLeaf + chromaLeaf
-	if area > 1 {
-		if test {
-			// Shared chroma with a slope on luma: the residual of the best linear
-			// fit (quantization ignored) plus the slope bits.
-			chromaLin := chromaLeaf
-			if bsm4InhLinear && c.rects != nil && len(c.joint) > 0 {
+			cst[k] = c.rectStats(k+1, index, x, y, w, h, cw, ch)
+			node.clevel[k], sse = cst[k].level(&j.ch.lv, area)
+			// Chroma errors weigh as in separate coding: by the ratio of the
+			// limits.
+			chromaLeaf += sse * c.splitT / j.splitT
+			if bsm4ChromaInhDev > 0 {
+				// Only chroma that is uniform over the node may be shared.
 				n := float64(area)
-				my := float64(st.sum()) / n
-				vy := float64(st.sq()) - float64(st.sum())*my
-				chromaLin = lam * bsm4JointChromaBits
-				for k, j := range c.joint {
-					mc := float64(cst[k].sum()) / n
-					vc := float64(cst[k].sq()) - float64(cst[k].sum())*mc
-					cov := float64(cst[k].yc()) - float64(cst[k].sum())*my
-					res := vc
-					if vy > 0 {
-						// Leaves follow their coarse decoded luma, not the source:
-						// trust only part of the fitted saving.
-						res = max(0, vc-bsm4InhLinTrust*cov*cov/vy)
-						if vc-res > 0 {
-							chromaLin += lam * bsm4InhSlopeBits
-						}
-					}
-					chromaLin += res * c.splitT / j.splitT
+				mean := float64(cst[k].ssum()) / n
+				dev := max(mean-float64(cst[k].lo), float64(cst[k].hi)-mean)
+				if dev > bsm4ChromaInhDev*float64(int(node.level)+16)/128 {
+					uniform = false
 				}
 			}
+		}
+		if len(c.joint) > 0 {
+			chromaLeaf += lam * bsm4JointChromaBits
+		}
+		if area > 1 && c.dirs(w, h) != nil {
+			f := pl.factor[depth]
+			if area != w*h {
+				f = bsm4SplitFactor(area)
+			}
+			test = st.exceeds(area, c.splitT*f, c.splitD*f)
+			for k, j := range c.joint {
+				test = test || bsm4JointChromaTest && cst[k].exceeds(area, j.splitT*f, j.splitD*f)
+			}
+		}
+		if btcOK {
+			if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam, c.rects != nil); ok {
+				lumaLeaf, node.btc = lumaLeaf+cost, true
+			}
+		}
+		node.costL = lumaLeaf
+		node.cost = lumaLeaf + chromaLeaf
+	}
+	if area > 1 {
+		if test {
 			inh := bsm4ChromaInherit && len(c.joint) > 0
 			flag := 0.0
 			if inh && bsm4JointPlan {
 				flag = lam * bsm4ChromaFlagBits
 			}
-			dirs := splitDirs(w, h)
+			dirs := c.feasibleDirs(x, y, w, h)
 			splitCost := lam
 			if len(dirs) == 2 {
 				splitCost += lam // the direction bit
@@ -314,9 +308,6 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 			// not yet planned.
 			lb := lam * bsm4LeafBits
 			sharedMin := flag + chromaLeaf
-			if bsm4InhLinear && c.rects != nil {
-				sharedMin = flag + min(chromaLeaf, chromaLin)
-			}
 			// hopeless reports that a split cannot beat the best option
 			// found, given the planned parts' costs and the least cost of
 			// the rest (rest: a leaf's luma bits per unplanned part inside
@@ -334,7 +325,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 				return lb
 			}
 			var skipDir [2]bool
-			if c.dirLimit > 0 && len(dirs) == 2 && area >= c.dirMinArea {
+			if c.dirLimit > 0 && len(dirs) == 2 && area >= c.dirMinArea && rel == cellNone {
 				skipDir = c.dirSkips(x, y, w, h)
 			}
 			for _, dir := range dirs {
@@ -342,7 +333,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 					continue
 				}
 				tbit := 0.0
-				if ternaryAllowed(w, h, dir) {
+				if c.ternOK(w, h, dir) {
 					tbit = lam // the ternary flag
 				}
 				x2, y2, w2, h2 := x+w/2, y, w/2, h
@@ -364,15 +355,12 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 				// children only when the reduction of error pays for their
 				// bits.
 				shared := chromaLeaf
-				if bsm4InhLinear && c.rects != nil {
-					shared = min(shared, chromaLin)
-				}
-				okL := binary && (a.splitL || b.splitL || a.level != b.level)
+				okL := binary && (a.splitL || b.splitL || a.classic || b.classic || a.level != b.level)
 				if cand := a.costL + b.costL + splitCost + tbit; okL && cand < node.costL {
 					node.splitL, node.dirL, node.ternL, node.costL = true, dir, false, cand
 				}
 				// Chroma coded per subtree below.
-				if binary && (a.split || b.split || a.level != b.level || !bsm4ExclLuma && a.clevel != b.clevel) {
+				if binary && (a.split || b.split || a.classic || b.classic || a.level != b.level || !bsm4ExclLuma && a.clevel != b.clevel) {
 					if cand := a.cost + b.cost + splitCost + tbit + flag; cand < node.cost {
 						node.split, node.dir, node.tern, node.chere, node.cost = true, dir, false, false, cand
 					}
@@ -589,40 +577,53 @@ func (c *bsm3Coder) buildRectStats(tx, ty int) {
 	cw, ch := min(64, W-tx), min(64, H-ty)
 	for p := 0; p < planes; p++ {
 		src, sm := c.planeSrc(p)
-		sat := &tab.sat[p]
-		// Row 0 and column 0 stay zero.
-		for y := 0; y < 64; y++ {
-			up := sat[y*65 : y*65+65]
-			row := sat[(y+1)*65 : (y+1)*65+65]
-			var r1, r2 uint64
-			x := 0
-			if y < ch {
-				o := (ty+y)*W + tx
-				sv, mv, lv := src[o:o+cw], sm[o:o+cw], c.src[o:o+cw]
-				for ; x < cw; x++ {
-					v := uint32(sv[x])
-					r1 += uint64(v) | uint64(mv[x])<<32
-					r2 += uint64(v*v) | uint64(v*uint32(lv[x]))<<32
-					row[x+1] = [2]uint64{up[x+1][0] + r1, up[x+1][1] + r2}
-				}
-			}
-			for ; x < 64; x++ {
-				row[x+1] = [2]uint64{up[x+1][0] + r1, up[x+1][1] + r2}
-			}
-		}
+		o := ty*W + tx
+		satRows(src[o:], sm[o:], W, &tab.sat[p], cw, ch)
 		c.buildBounds(p, tx, ty, cw, ch)
 	}
 	if c.btcOn {
-		for j := 0; j < 32; j++ {
-			for i := 0; i < 32; i++ {
-				sum := 0
-				for _, q := range [4][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
-					if px, py := 2*i+q[0], 2*j+q[1]; px < cw && py < ch {
-						sum += int(c.src[(ty+py)*W+tx+px])
-					}
-				}
-				tab.cell2[j*32+i] = uint16(sum)
+		cell2Sums(c.src[ty*W+tx:], W, &tab.cell2, cw, ch)
+	}
+}
+
+// satRowsGo fills the summed-area table sat of a tile from its row y0 on:
+// entry (y+1, x+1) sums Σv | Σsm<<32 and Σv² over the tile's pixels left of
+// and above (x, y) inclusive, of which cw x ch lie inside the image (src and
+// sm start at the tile's corner, stride W). Row 0 and column 0 stay zero.
+func satRowsGo(src, sm []byte, W int, sat *[65 * 65][2]uint64, cw, ch, y0 int) {
+	for y := y0; y < 64; y++ {
+		up := sat[y*65 : y*65+65]
+		row := sat[(y+1)*65 : (y+1)*65+65]
+		var r1, r2 uint64
+		x := 0
+		if y < ch {
+			o := y * W
+			sv, mv := src[o:o+cw], sm[o:o+cw]
+			for ; x < cw; x++ {
+				v := uint32(sv[x])
+				r1 += uint64(v) | uint64(mv[x])<<32
+				r2 += uint64(v * v)
+				row[x+1] = [2]uint64{up[x+1][0] + r1, up[x+1][1] + r2}
 			}
+		}
+		for ; x < 64; x++ {
+			row[x+1] = [2]uint64{up[x+1][0] + r1, up[x+1][1] + r2}
+		}
+	}
+}
+
+// cell2SumsGo fills dst with the sums of the 2x2 cells of a tile (src
+// starts at its corner, stride W), of which cw x ch pixels are inside.
+func cell2SumsGo(src []byte, W int, dst *[32 * 32]uint16, cw, ch int) {
+	for j := 0; j < 32; j++ {
+		for i := 0; i < 32; i++ {
+			sum := 0
+			for _, q := range [4][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+				if px, py := 2*i+q[0], 2*j+q[1]; px < cw && py < ch {
+					sum += int(src[py*W+px])
+				}
+			}
+			dst[j*32+i] = uint16(sum)
 		}
 	}
 }
@@ -635,42 +636,9 @@ func (c *bsm3Coder) buildBounds(p, tx, ty, cw, ch int) {
 	lo, hi := &c.rects.lo[p], &c.rects.hi[p]
 	b41, b14, b22 := bsm4AlignedBase[4][6], bsm4AlignedBase[6][4], bsm4AlignedBase[5][5]
 	if cw == 64 && ch == 64 {
-		for qy := 0; qy < 16; qy++ {
-			var r [4][]byte
-			for k := range r {
-				o := (ty+4*qy+k)*W + tx
-				r[k] = sm[o : o+64 : o+64]
-			}
-			// 4x1 rows.
-			for k := 0; k < 4; k++ {
-				rk := r[k]
-				row := (4*qy + k) << 4
-				for px := 0; px < 16; px++ {
-					i := 4 * px
-					a, b, c2, d := rk[i], rk[i+1], rk[i+2], rk[i+3]
-					lo[b41+row+px] = min(a, b, c2, d)
-					hi[b41+row+px] = max(a, b, c2, d)
-				}
-			}
-			// 1x4 columns.
-			r0, r1, r2, r3 := r[0], r[1], r[2], r[3]
-			for x := 0; x < 64; x++ {
-				a, b, c2, d := r0[x], r1[x], r2[x], r3[x]
-				lo[b14+qy<<6+x] = min(a, b, c2, d)
-				hi[b14+qy<<6+x] = max(a, b, c2, d)
-			}
-			// 2x2 squares, two rows of them.
-			for h := 0; h < 2; h++ {
-				ra, rb := r[2*h], r[2*h+1]
-				row := (2*qy + h) << 5
-				for qx := 0; qx < 32; qx++ {
-					i := 2 * qx
-					a, b, c2, d := ra[i], ra[i+1], rb[i], rb[i+1]
-					lo[b22+row+qx] = min(a, b, c2, d)
-					hi[b22+row+qx] = max(a, b, c2, d)
-				}
-			}
-		}
+		o := ty*W + tx
+		_ = sm[o+63*W+63]
+		boundsBase64(sm[o:], W, lo[b41:b41+1024], hi[b41:b41+1024], lo[b14:b14+1024], hi[b14:b14+1024], lo[b22:b22+1024], hi[b22:b22+1024])
 	} else {
 		for _, sh := range [3][2]int{{4, 6}, {6, 4}, {5, 5}} {
 			a, b := sh[0], sh[1]
@@ -702,21 +670,77 @@ func (c *bsm3Coder) buildBounds(p, tx, ty, cw, ch int) {
 			n := 1 << a
 			if w > 1 {
 				src := bsm4AlignedBase[a+1][b]
-				for i := 0; i < n<<b; i++ {
-					lo[base+i] = min(lo[src+2*i], lo[src+2*i+1])
-					hi[base+i] = max(hi[src+2*i], hi[src+2*i+1])
-				}
+				m := n << b
+				boundsPairs(lo[base:base+m], hi[base:base+m], lo[src:src+2*m], hi[src:src+2*m])
 			} else {
 				src := bsm4AlignedBase[a][b+1]
 				for py := 0; py < 1<<b; py++ {
 					t := src + (2*py)<<a
-					for px := 0; px < n; px++ {
-						lo[base+py<<a+px] = min(lo[t+px], lo[t+n+px])
-						hi[base+py<<a+px] = max(hi[t+px], hi[t+n+px])
-					}
+					d := base + py<<a
+					boundsRows(lo[d:d+n], hi[d:d+n], lo[t:t+n], hi[t:t+n], lo[t+n:t+2*n], hi[t+n:t+2*n])
 				}
 			}
 		}
+	}
+}
+
+// boundsBase64Go fills the bounds of a whole tile's smallest rectangles from
+// its 64 rows of smoothed pixels (stride W): 4x1 rows (l41, h41), 1x4
+// columns (l14, h14) and 2x2 squares (l22, h22), each row-major.
+func boundsBase64Go(sm []byte, W int, l41, h41, l14, h14, l22, h22 []byte) {
+	for qy := 0; qy < 16; qy++ {
+		var r [4][]byte
+		for k := range r {
+			o := (4*qy + k) * W
+			r[k] = sm[o : o+64 : o+64]
+		}
+		// 4x1 rows.
+		for k := 0; k < 4; k++ {
+			rk := r[k]
+			row := (4*qy + k) << 4
+			for px := 0; px < 16; px++ {
+				i := 4 * px
+				a, b, c2, d := rk[i], rk[i+1], rk[i+2], rk[i+3]
+				l41[row+px] = min(a, b, c2, d)
+				h41[row+px] = max(a, b, c2, d)
+			}
+		}
+		// 1x4 columns.
+		r0, r1, r2, r3 := r[0], r[1], r[2], r[3]
+		for x := 0; x < 64; x++ {
+			a, b, c2, d := r0[x], r1[x], r2[x], r3[x]
+			l14[qy<<6+x] = min(a, b, c2, d)
+			h14[qy<<6+x] = max(a, b, c2, d)
+		}
+		// 2x2 squares, two rows of them.
+		for h := 0; h < 2; h++ {
+			ra, rb := r[2*h], r[2*h+1]
+			row := (2*qy + h) << 5
+			for qx := 0; qx < 32; qx++ {
+				i := 2 * qx
+				a, b, c2, d := ra[i], ra[i+1], rb[i], rb[i+1]
+				l22[row+qx] = min(a, b, c2, d)
+				h22[row+qx] = max(a, b, c2, d)
+			}
+		}
+	}
+}
+
+// boundsPairsGo merges neighbouring pairs: lo[i] = min(sl[2i], sl[2i+1]) and
+// hi[i] = max(sh[2i], sh[2i+1]), from i0 on.
+func boundsPairsGo(lo, hi, sl, sh []byte, i0 int) {
+	for i := i0; i < len(lo); i++ {
+		lo[i] = min(sl[2*i], sl[2*i+1])
+		hi[i] = max(sh[2*i], sh[2*i+1])
+	}
+}
+
+// boundsRowsGo merges two rows: lo = min(al, bl), hi = max(ah, bh), from
+// i0 on.
+func boundsRowsGo(lo, hi, al, ah, bl, bh []byte, i0 int) {
+	for i := i0; i < len(lo); i++ {
+		lo[i] = min(al[i], bl[i])
+		hi[i] = max(ah[i], bh[i])
 	}
 }
 
@@ -784,9 +808,6 @@ func (c *bsm3Coder) releasePlan() {
 	c.splitPlan, c.rects = nil, nil
 
 }
-
-// bsm4InhLinTrust is the share of a fitted slope's saving the plan counts.
-var bsm4InhLinTrust = 0.5
 
 // bsm4PlanPrune skips children that cannot beat the best option so far.
 var bsm4PlanPrune = true
@@ -863,7 +884,7 @@ func (c *bsm3Coder) keepPlan(tx, ty int) tilePlan {
 			return
 		}
 		kids := inherited || bsm4ChromaInherit && len(c.joint) > 0 && nd.chere
-		if tern && ternaryAllowed(w, h, dir) {
+		if tern && c.ternOK(w, h, dir) {
 			for i, r := range ternaryParts(x, y, w, h, dir) {
 				dd := depth + 2
 				if i == 1 {

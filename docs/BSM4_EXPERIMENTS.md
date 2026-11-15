@@ -35,7 +35,7 @@ PSNR is over RGB.
 | Bump 25% stronger per 16 of level step above 16 | -0.1% | -0.2% | Decoder only; an oracle per-tile choice of the bump would add only 0.1-0.2 dB at q0 |
 | Box smoothing by running sums, compact 16-byte rectangle statistics, pooled plans and tables, separable bump tables, batched parallel drawing | | | Bit-identical; encoding 3.8 → 2.8 s, decoding 3.1 → 2.7 s over the 28 test encodes (sequential) |
 | Corrections coded within their range: zero flag, magnitude, then a sign only where both signs are possible (and the excluded sibling narrows the range) | -0.9% | -0.8% | Same image |
-| Inherited chroma as b + a·(Y − Y0): a shared node also codes a slope (eighths, up to ±1/2) against its predicted luma Y0; leaves follow their decoded luma; the plan counts half of the fitted saving | +0.4% | -4.8% | Truer colour on skin and leather; oracle with free exact slopes: chroma +1.8 to +3.3 dB before guided chroma |
+| (removed 2026-11-15) Inherited chroma as b + a·(Y − Y0): a shared node also codes a slope (eighths, up to ±1/2) against its predicted luma Y0; leaves follow their decoded luma; the plan counts half of the fitted saving | +0.4% | -4.8% | Truer colour on skin and leather; oracle with free exact slopes: chroma +1.8 to +3.3 dB before guided chroma |
 | Exact pruning in the plan: a child is skipped when it cannot beat the best option even if the rest costs only a leaf's bits (parts outside the image count zero) | | | Bit-identical, a few % faster |
 | Coons patch drawn in one pass: the patch mean in closed form from the side and corner sums, row terms hoisted | | | Same pixels; decoding 2× faster |
 | Cr corrections and slopes coded in contexts of Cb's (a light form of AV2 CCTX) | -0.24% | -0.22% | Chroma corrections are only 1-5% of the stream, slopes 1-10% |
@@ -225,7 +225,7 @@ amp·(A - mean A), with A the mask enlarged bilinearly between cell centres
 texture as drawn (gain in closed form from ΣA, ΣA², Σr·A), with the
 contrast fitted to the enlarged mask; the coder sends a flag per eligible
 leaf (start 1/16), the cell size, the contrast and the mask (contexts: left
-and top bits). The encoder turns textures off from q60. BD against plain
+and top bits). From q60 up textures are on only where they pay (below). BD against plain
 `-smooth`, 12 photos, q0-q90:
 
 | Variant | SSIM | PSNR | q0-q50 SSIM / PSNR | encode |
@@ -245,6 +245,49 @@ tabulated per tile; the blurred fit is skipped where the one-pixel texture
 already wins. Weighing textures after the splits instead of before gave the
 same files and time.
 
+From q60 up textures used to be off: on ordinary photos they give little
+there (12 photos, q60-q95, always on against off: SSIM BD -2.0% on average,
+PSNR -0.2%). On fine noise this made a dip: benchmark.jpg q60 gave SSIM
+0.588 at 6.1 MB against 0.756 at 5.5 MB for q50. Textures are now weighed
+at every quality, leaf by leaf, like everything else in the plan (no switch
+by quality). benchmark.jpg (MB / luma SSIM):
+
+| q | 60 | 65 | 70 | 75 | 80 | 90 |
+|---|---|---|---|---|---|---|
+| textures off from q60 | 6.14 / 0.588 | 9.26 / 0.684 | 13.6 / 0.798 | 17.8 / 0.880 | 21.8 / 0.931 | 28.8 / 0.983 |
+| textures at every q | 6.39 / 0.795 | 7.71 / 0.840 | 10.3 / 0.880 | | 19.8 / 0.939 | 28.7 / 0.983 |
+
+The price is encoding time from q60 up: on p1, p3, p4, p7 and p9 at q70 and
+q90 +6% to +40%, about +17% on average (most on large detailed photos);
+decoding is unchanged. A per-image switch (a sample of tiles planned with
+and without textures, on when the planned cost fell by 15%) kept ordinary
+photos unchanged and fixed the dip, but was dropped in favour of no
+switches.
+
+### Glyph cut (`-glyphcut[=X]`, removed)
+
+The search stops below a block whose textured leaf (a glyph) leaves a
+squared error per pixel of at most X times the split limit; the idea was
+to replace deep trees of small filled blocks with glyphs, as the classic
+mode does, for speed. 12 photos, against `-smooth` (BD, + = more bytes for
+the same quality):
+
+| X | q0-50 SSIM / PSNR | q60-90 SSIM / PSNR |
+|---|---|---|
+| 0.5 | +19.4% / +54.2% | |
+| 1 | +17.0% / +65.8% | +62.6% / +32.1% |
+| 2 | +16.2% / +73.4% | |
+
+Encoding at the same quality with X = 1 (best of 7, two interleaved runs
+each): p1 0% to -16%, p3 (2 MP) -30% to -52%, p4 +6% to -18%, p7 -5% to
+-25% over q10-q80, the most at middle and high qualities.
+
+At one quality X = 1 makes files about half as large and coarser; at the
+same size `-smooth` without the cut is better everywhere (4.jpg 1.2 KB:
+28.51 dB / SSIM 0.863 against 26.54 dB / 0.838). Small blocks of `-smooth`
+are drawn as gradients between vertices; a glyph is two flat levels, so
+the search's finer gradient trees are both cheaper and closer.
+
 ### Encoder: film grain estimate
 
 The film grain estimate fitted its 12-coefficient model on every sampled
@@ -260,6 +303,28 @@ over the leaf's gradient instead of flat (+2.3%), cells of 4 to 16 pixels
 leaves the split test would split (no gain, no time saved), the cell-level
 error instead of the drawn one (-4.7% instead of -9 to -12%).
 
+
+Later (2026-11-15) the estimate was still on the critical path at low
+qualities: the bands wait for it, and planning at q0 is quick (1.jpg waited
+3.9 ms of a 7.4 ms encode). It now runs over row parts in parallel, with
+integer sums (exact, so the parameters and files are unchanged; the model's
+every-n-th flat pixel is counted across parts), row slices instead of
+closures, and the tile factors from integer sums (squared strengths in
+quarter units). Serial estimate on 1.jpg 7.9 -> 4.0 ms, on 3.jpg 15 -> 6
+ms. The decoder's grain templates (Box-Muller noise, autoregressive filter,
+stretch to up to 256x256 at q0) took 1.1-1.6 ms per decode: the three
+planes are now built concurrently, the noise is generated once per process
+and the stretch precomputes its source cells and weights per row and
+column (same pixels): 0.2 ms. Command line, q0, best of 7 (including
+reading the JPEG and writing the PNG):
+
+| | encode before / after | decode before / after |
+|---|---|---|
+| 4.jpg | 3.10 / 2.60 ms | 2.52 / 1.86 ms |
+| 1.jpg | 7.70 / 5.77 ms | 5.60 / 5.20 ms |
+
+In memory (best of 15) 4.jpg q0 encodes in 1.34 ms and decodes in 1.06 ms;
+without grain it would be 0.99 and 0.70 ms.
 ### Encoder variants (former keys `-fast`, `-classic`, `-pattern`)
 
 All three change only the encoder's choices; the format is the same. BD
@@ -303,3 +368,285 @@ comparable libjpeg-turbo/HEIC API benchmark remains separate work.
 
 Split direction, sibling exclusion and grain are not yet signalled in the
 header: encoder and decoder of one build agree.
+
+### What each part costs and gives (2026-11-15)
+
+Each part switched off alone, 12 photos, q0-q90, best of 3 runs per point,
+times summed (BD: + = more bytes for the same quality):
+
+| switched off | SSIM | PSNR | encoding | decoding |
+|---|---|---|---|---|
+| the RD plan (the earlier threshold splits) | +244% | +172% | +103% | +70% |
+| free split direction | +18% | +19% | -19% | -4% |
+| textured leaves | +17% | +4% | -19% | +2% |
+| level palette | +17% | +4% | +1% | +1% |
+| chroma inherited by subtrees | +6% | +14% | +7% | +5% |
+| luma level rounding by rate | +3% | +4% | +1% | +3% |
+| linear inherited chroma | -0.2% | +0.8% | -3% | +1% |
+| guided chroma | 0% | +0.4% | +1% | -10% |
+| film grain | -24% | -9% | -4% | -5% |
+| direction, textures, grain, guided chroma | +8% | +16% | -33% | -15% |
+| (the classic mode instead) | +126% | +210% | -79% | -72% |
+
+Single-thread phases (1.jpg, 3.jpg): planning is 70-78% of encoding (of it
+the per-tile rectangle tables 6-8 ms on 1.jpg, most at q0, and the search),
+the entropy coding 15-25%; decoding parses 16-58% (growing with quality),
+draws gradients 30-38%, and guided chroma, grain and RGB take up to 60% at
+q0-q30. The plan visits about 6000 of a tile's 16129 rectangles at q90
+(127 ns each), 66 at q0. Filling the rectangle bounds on demand (with
+generation stamps) instead of all of them per tile gave the same files but
+was slower (q0 plan 9.4 -> 12.3 ms): the tile's root already needs most of
+them. Letting the direction table decide smaller nodes (from 8 or 16 pixels
+instead of 32) changed nothing; textures without one-pixel cells: -4% time
+for +2.8% / +3.8%.
+
+Film grain lowers the metrics because its noise does not match the source:
+benchmark.jpg q60 without grain gives SSIM 0.878 and 30.8 dB at 6.4 MB
+(with grain 0.795 and 28.3 dB), better than the classic mode's 0.871 and
+30.0 dB at 6.55 MB, which encodes 8 times faster. Grain also costs bytes:
+4.jpg q0 167 B with, 145 B without.
+
+The linear inherited chroma (b + a·(Y - Y0) per shared node) was removed:
+-0.4% SSIM, +0.7% PSNR, -3.9% encoding against keeping it. It had been kept
+for truer colour on skin and leather.
+
+### Film grain off by default (2026-11-15)
+
+The encoder codes no grain unless `Encoder.FilmGrain` (CLI `-grain`, or
+`-grain=X` with the strength) asks: it lowered SSIM BD by 24% and PSNR by 9%
+and cost bytes (4.jpg q0 145 B without, 167 B with).
+
+### Split direction one step ahead (`bsm4DirLook`, off)
+
+Instead of searching both directions of a node, the plan compares the two
+halves as leaves (luma and chroma, no texture) in each direction and searches
+only the cheaper one; with a margin both are searched when the two are
+within it. 12 photos, q0-q90, best of 3:
+
+| variant | SSIM | PSNR | encoding |
+|---|---|---|---|
+| one step, always one direction | +6.3% | +9.2% | -25% |
+| one step, both within 5% | +1.0% | +2.7% | -11% |
+| one step, both within 15% | +0.1% | +1.4% | -5% |
+| two steps (a half: the least of a leaf and its two halves) | +3.1% | +4.8% | -17% |
+| two steps, both within 5% | -0.1% | +0.8% | +5% |
+| (direction by the block's shape) | +18.7% | +20.6% | -24% |
+| a search over the node's 4x4 grid of cells (16 sums and sums of squares from the tables, all 49 cell rectangles as leaves or halves), nodes of 64 pixels and more | +3.3% | +3.5% | -14% |
+| the same, nodes of 256 and more | +2.6% | +2.5% | -11% |
+| the same, nodes of 1024 and more | +1.2% | +1.3% | -7% |
+| the same from 64, both within 5% | +0.2% | +0.2% | +10% |
+
+The plan prices leaves as flat (gradients come only when drawing), so the
+look-ahead has to predict the search's own choice, not the drawing: slopes
+do not help. Every variant trades about 10% of encoding time for 1.5-2.5%
+of bytes; none is a free win.
+
+### A plan without search per tile (measured, not kept)
+
+The idea was to code some tiles as the classic mode does: without the
+rate-distortion search, as glyphs (textured leaves). Both plans were priced
+by the plan's own cost on every luma tile against the full search (12 photos
+and benchmark.jpg, q10-q70):
+
+| plan without search | photos, whole image | benchmark.jpg, whole image |
+|---|---|---|
+| halves by shape down to 8x8, textured leaves | +59% to +595% | +8% (q50) to +62% |
+| halves while the split test says so, textured leaves | +84% to +115% | +30% to +132% |
+
+Tiles within 5% of the search are 10-20% of the photos' tiles, the flat
+ones, which the search plans quickly anyway; on benchmark.jpg only the 8x8
+grid at q50. The right block size depends on the quality and the place too
+much for a plan without search.
+
+### Decoder: guided chroma and bands (2026-11-15)
+
+Guided chroma: the vertical window updates of stages 2 and 3 now run inside
+the per-pixel loops (one pass instead of three, the same order of
+operations, so the same pixels): 3.jpg q30 single-thread 39.5 -> 32 ms.
+
+Bands: each band starts its context models afresh (about 80-150 bytes) but
+parses in parallel; the encoder chose them by area only (one per half
+megapixel: 1.jpg one, 3.jpg three). A plan node kept for coding costs
+0.4-1.2 bytes (about 0.6), so the encoder now plans every eighth tile
+first and from those chooses about one band per 40 KB (later 8 KB) of expected stream,
+at least the area's, at most 16 (the coding still follows the planners;
+the choice depends only on the image). 12 photos, q0-q99, best of 3,
+against the area rule:
+
+| q | SSIM | PSNR | encoding | decoding |
+|---|---|---|---|---|
+| 0-50 | 0% | 0% | +2% | -2% |
+| 70-99 | +0.2% | +0.2% | -7% | -33% |
+| all | +0.03% | +0.07% | -5% | -27% |
+
+Waiting for the whole plan before choosing gave -31% decoding at q70-99
+but +26% encoding at q0-50 (the coding no longer followed the planners);
+choosing from the first eighth of the tiles (often sky) only -19%.
+
+Guided chroma, later: one division per pixel instead of two (the
+reciprocal of the variance, then two products): at most 0.004% of the
+colour values change, by at most 2; 3.jpg q30 decoding about 6% faster.
+
+### Hybrid (`-hybrid`, `Encoder.Hybrid`, experimental, off)
+
+The idea: code noisy places as the classic mode does, in one pass, and
+search only the rest (no staircases on gradients).
+
+First tried inside the search: nodes inside noisy cells split only by their
+shape. Restricting only the paths through the 8x8 square did nothing (its
+parts are reached through other shapes); with a cell mask, 12 photos:
+-4% to -12% encoding for +1.2% to +7.8% PSNR, benchmark.jpg no faster.
+Replaced by the following.
+
+Now: each tile flags its noisy 8x8 cells (the split test would split them
+and at least X of the luma variance is left after the 3x3 smoothing; the
+flags are coded at the tile's start, a bit per band says whether they are
+there). A classic cell is coded without the search: one colour per chroma
+plane, luma blocks of 8, 4 or 2 pixels, each solid or two-tone (two levels
+and a mask in contexts of the left and top bits) or four quarters, by
+limits on the squared error (L times the split limit). The tree around
+them: a node holding classic cells always splits (no flag), one cutting a
+cell is impossible, one equal to a cell codes it. Decoded cells are luma
+blocks drawn as decoded with their mean as the level for the neighbours'
+gradients. Before tuning, the cells hold 46-92% of the search's nodes
+(threshold 0.1).
+
+12 photos, q0-q90, best of 3:
+
+| X, L | SSIM | PSNR | encoding | decoding |
+|---|---|---|---|---|
+| 0.1, 1 | +154% | +87% | -36% | -16% |
+| 0.2, 1 | +66% | +44% | -20% | -9% |
+| 0.2, 0.25 | +38% | +23% | -16% | -6% |
+| 0.3, 0.25 | +19% | +12% | -7% | -1% |
+| 0.5, 1 | +4.5% | +4.8% | +7% | +6% |
+
+benchmark.jpg (fine noise): X 0.1, q80: 6.66 MB, SSIM 0.867, 30.6 dB in
+0.81 s, decoding 0.46 s; the search alone at q60: 6.39 MB, 0.878, 30.8 dB in
+2.31 s and 0.70 s (the classic mode q10: 6.55 MB, 0.871, 30.0 dB in 0.30 s).
+With X 0.5 still 2.4 times faster. At low qualities (q30-q60) the cells are
+too coarse there (SSIM about 0.3).
+
+So the classic cells pay on fine noise, where they keep the quality at a
+third of the time, but on photos (hair, foliage) the search with textured
+leaves is much better per byte: classic cells have no gradients and one
+colour per 8x8.
+
+Later the same day the classic cells were reworked:
+
+1. Modes chosen by rate-distortion with the plan's λ (solid, two-tone,
+   four quarters; a 2x2 block may also be four pixels), not by limits:
+   with limits nearly every cell was one solid 8x8 block (4.jpg q21: 274 of
+   276), flat bricks on hair.
+2. Solid blocks of classic cells are drawn as filled leaves (gradients),
+   only two-tone ones as decoded: no bricks.
+3. The cells are chosen in the planner (parallel over tiles), bottom-up in
+   one pass, not in the per-band coding: the same files, encoding -36% to
+   -28% at threshold 0.1 instead of -8%.
+4. A cell is classic only when it costs less than one leaf of the search
+   (textured if that pays) at the same λ; the classic cost is not computed
+   where the leaf costs less than a solid block's bits.
+5. The noise threshold falls smoothly with the quality: 0.5 at q0 to 0 at
+   q99 (linear), so more cells are classic at high qualities, where the
+   classic cells are fine and fast. Chroma per 4x4 instead of 8x8 was
+   worse (+16% / +21% against +13% / +15%).
+
+12 photos, q0-q90, best of 3 (threshold 0.5 -> 0, gate 1): SSIM +3.2%,
+PSNR +5.4%, encoding -14% (q50-q90: +7% / +11%, -18%), decoding +5%.
+A gate growing with q (up to 2 or 3 times a leaf) is faster and coarser
+(-17%: +8% / +8%; -22%: +19% / +15%); a stricter gate at low q (0.5-0.7
+of a leaf) gives the files of the search alone, encoded more slowly.
+
+benchmark.jpg: q45 5.89 MB, SSIM 0.850 in 1.03 s (the search alone q50
+5.49 MB, 0.855 in 2.01 s); q60 11.5 MB, 0.912 in 1.26 s (alone q70 10.3 MB,
+0.903 in 3.11 s); q70 27.8 MB, 0.995, 41.2 dB in 1.66 s (alone q90 28.7 MB,
+0.983, 38.5 dB in about 5 s). Below about 1 MB (q35) no gain: the search's
+large leaves cost less than any classic cell there.
+
+### Assembly kernels (2026-11-15)
+
+Hot loops of `-smooth` run as NEON (arm64) and SSE2 (amd64) assembly;
+other architectures and `-tags purego` use the Go versions. All kernels
+are integer or keep the Go order of float operations, so their results are
+the Go ones bit for bit: the same files and the same decoded pixels from
+arm64 and amd64, with and without `purego` (checked over every RGB colour,
+random tables and CLI round trips of five images).
+
+Go fuses x·y ± z into FMA on arm64 (even through `float32()`), so float
+code could decode differently across architectures. Fixed in the decoder:
+the weighted predictor's weights are integers, the bump products are
+precomputed, and the guided filter's products feeding sums go through a
+non-inlined multiply. The encoder's search still gives slightly different
+(valid) files on arm64 and amd64, as before.
+
+| kernel | where | effect (Apple M3) |
+|---|---|---|
+| guided chroma: moments, box sums, fit, apply | decoder | 3.jpg q30 7.4 -> 5.1 ms, q10 9.9 -> 5.0 ms |
+| YCbCr -> RGBA, planes -> RGBA | decoder | 3.jpg q10 15.5 -> 13.9 ms |
+| smoothed bounds (4x1, 1x4, 2x2, pairs, rows) | encoder | 21 -> 3.6 ms CPU on 3.jpg q0 |
+| 3x3 box smoothing (multiply by 7282, >>16 for /9) | encoder | 2.4 -> 0.4 ms |
+| RGBA -> YCbCr input, 2:1 chroma upsampling (JPEG input, now in parallel stripes) | encoder | 0.8 -> 0.3 ms; JPEG input 0.95 -> 0.06 ms, 40 MP 18.9 -> 3.3 ms |
+| summed-area tables (prefix sums in lanes, entries built by zips) | encoder | 3.2 -> 2.2 us per tile and plane alone; about -20% inside the encoder (cache bound) |
+| 2x2 cell sums of the textured leaves | encoder | 3.0 -> 0.24 ms CPU |
+
+3.jpg (2 MP) and 1.jpg, best of 9, encoding / decoding in ms:
+
+| | purego | asm |
+|---|---|---|
+| 3.jpg q0 | 13.4 / 5.8 | 7.7 / 5.0 |
+| 3.jpg q10 | 25.4 / 32 | 19.2 / 11.8 |
+| 3.jpg q30 | 39.8 / 35.4 | 33.6 / 15.8 |
+| 3.jpg q50 | 70.4 / 46.7 | 65.0 / 26.3 |
+| 3.jpg q80 | 134.4 / 59.0 | 128.7 / 57.7 |
+| 1.jpg q0 | 3.5 / 3.3 | 2.3 / 3.1 |
+| 1.jpg q10 | 5.8 / 2.8 | 4.4 / 2.6 |
+| 1.jpg q50 | 16.0 / 13.4 | 14.2 / 8.5 |
+
+Above q30 the encoder's time is the search itself (300 ms CPU at q50 on
+3.jpg, the wall is the planners' throughput): branchy code spread over many
+functions, no single loop worth a kernel (the largest, the textured leaves'
+blur fit, is about 5%). A row kernel for the per-pixel span renderer gave
+nothing and was dropped; cutting kept plans from slabs instead of growing
+them removed the page-mapping time from the profile but not from the wall.
+
+### Hybrid redone as a real classic layer (2026-11-15)
+
+The classic cells above copied only the classic mode's block shapes: their
+modes were chosen by rate (each against a textured leaf of the search) and
+coded value by value through the adaptive binary coder of the tree. At q80
+on benchmark.jpg 95% of the cells were classic, yet encoding took 1.3 s
+(the classic mode 0.3 s): about 16 times the classic mode's work, 30% of
+the CPU only in mapping fresh memory, and decoding 1.3 s, 60% of it in the
+cells' binary decoding.
+
+Now the cells are coded by the classic mode itself, in a layer ahead of
+the tree (after the palettes: its length, 0 without one): the cells of
+every tile (8 bytes a tile), then per group of tile rows (about one per
+8192 cells, at most 32, coded in parallel) and per plane (luma and, with
+joint chroma, Cb and Cr at full resolution) the classic streams: macroblock
+sizes, block types, masks (bits), first and second values (deltas), each
+packed by the byte range coder. The macroblocks (8/4, 4/2, 2/1), the spread
+they stay whole below, the level steps and the solid chroma limit are the
+classic mode's at the quality. A cell is classic when the split test would
+split it and its luma is noisy (threshold 0.5 at q0 to 0 at q99, no cost
+gate). The layer is drawn straight into the reconstructions; the tree
+pastes a cell without any symbols (a block drawn as decoded, its mean the
+level for the neighbours' gradients). The planner skips the statistics of
+nodes holding cells (they must split) and the tables of tiles of cells
+only: the same files, the tree's time 388 -> 106 ms at q61.
+
+benchmark.jpg (40 MP), CLI times:
+
+| | size | PSNR | encoding | decoding |
+|---|---|---|---|---|
+| classic q61 | 25.25 MB | 36.18 dB | 0.36 s | 0.31 s |
+| hybrid q61 (98% of cells classic) | 24.32 MB | 35.94 dB | 0.42 s | 0.42 s |
+| hybrid before, q80 | 28.99 MB | | 1.30 s | 1.1-1.7 s |
+| classic q90 | 33.58 MB | 49.74 dB | 0.37 s | 0.45 s |
+| hybrid q90 | 33.87 MB | 47.77 dB | 0.37 s | 0.34 s |
+| hybrid q30 (39% of cells) | 4.25 MB | 26.64 dB | 0.46 s | 0.42 s |
+| -smooth q61 | 6.30 MB | 30.96 dB | 2.54 s | 0.70 s |
+
+Fresh memory is dear on a loaded machine (each new page reclaimed from
+other processes): plain stores into new buffers showed up as the largest
+cost of the layer.

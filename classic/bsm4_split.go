@@ -118,8 +118,19 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 		index = c.tilePlanPos
 		c.tilePlanPos++
 	}
+	forced := false
+	if c.noisyCells != 0 {
+		switch c.cellRel(x, y, w, h) {
+		case cellExact:
+			return splitSib{}, c.classicCell(x, y, depth)
+		case cellPartial:
+			return splitSib{}, errCtxStream
+		case cellCovers:
+			forced = true // it must split: no flag
+		}
+	}
 	cw, chh := min(w, ch.w-x), min(h, ch.h-y)
-	if cw*chh > 1 {
+	if cw*chh > 1 && c.dirs(w, h) != nil {
 		ctx := 0
 		if c.avail(x-1, y) && int(ch.size[y*ch.w+x-1]) > depth+1 {
 			ctx++
@@ -147,10 +158,10 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 			}
 		}
 		ctx = (min(depth, bsm4SplitDepths-1)*3+ctx)*4 + c.edgeActivity(x, y, cw, chh)
-		if c.sc.bit(&c.m.bsplit[ctx], v) != 0 {
+		if forced || c.sc.bit(&c.m.bsplit[ctx], v) != 0 {
 			var a splitSib
 			var err error
-			dirs := splitDirs(w, h)
+			dirs := c.feasibleDirs(x, y, w, h)
 			dir := dirs[0]
 			if len(dirs) == 2 {
 				var dv uint32
@@ -181,7 +192,7 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 					defer func() { c.inherit = false }()
 				}
 			}
-			if ternaryAllowed(w, h, dir) {
+			if c.ternOK(w, h, dir) {
 				var tv uint32
 				if c.sc.e != nil && c.hasPlan() {
 					nd := c.planNode(index)
@@ -292,8 +303,39 @@ func boxSmoothPar(plane []byte, w, h int, out []byte, parallel bool) {
 	})
 }
 
-// boxSmoothRows writes rows [y0, y1) of boxSmooth3.
+// boxSmoothRows writes rows [y0, y1) of boxSmooth3. With the 3x3 window
+// the inner rows go to the box3Row kernel (the edges keep their own
+// divisors); the result is the same.
 func boxSmoothRows(plane []byte, w, h int, out []byte, y0, y1 int) {
+	if bsm4SplitSmoothRadius != 1 || w < 3 || h < 3 {
+		boxSmoothRowsGen(plane, w, h, out, y0, y1)
+		return
+	}
+	for y := y0; y < y1; y++ {
+		if y == 0 || y == h-1 {
+			boxSmoothRowsGen(plane, w, h, out, y, y+1)
+			continue
+		}
+		p, c, n := plane[(y-1)*w:y*w], plane[y*w:(y+1)*w], plane[(y+1)*w:(y+2)*w]
+		o := out[y*w : (y+1)*w]
+		box3Row(p, c, n, o, w)
+		// The first and last columns: 2x3 windows.
+		o[0] = byte((int(p[0]) + int(p[1]) + int(c[0]) + int(c[1]) + int(n[0]) + int(n[1]) + 3) / 6)
+		o[w-1] = byte((int(p[w-2]) + int(p[w-1]) + int(c[w-2]) + int(c[w-1]) + int(n[w-2]) + int(n[w-1]) + 3) / 6)
+	}
+}
+
+// box3RowGo writes o[x] = (the 3x3 sum around x + 4) / 9 for x from x0 to
+// w-2, from the rows p, c, n.
+func box3RowGo(p, c, n, o []byte, w, x0 int) {
+	for x := max(1, x0); x < w-1; x++ {
+		s := int(p[x-1]) + int(p[x]) + int(p[x+1]) + int(c[x-1]) + int(c[x]) + int(c[x+1]) + int(n[x-1]) + int(n[x]) + int(n[x+1])
+		o[x] = byte((s + 4) / 9)
+	}
+}
+
+// boxSmoothRowsGen writes rows [y0, y1) of boxSmooth3 for any radius.
+func boxSmoothRowsGen(plane []byte, w, h int, out []byte, y0, y1 int) {
 	// Separable running sums: per row the horizontal window sums, then a
 	// running vertical sum of them; one rounding at the end, so the result
 	// equals the direct mean. Only the 2r+2 rows of horizontal sums inside
@@ -558,10 +600,6 @@ func (c *bsm3Coder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (split
 		jl := &j.ch.lv
 		if c.inherit {
 			ji := c.inh[n]
-			if c.inhSlope[n] != 0 {
-				v := float64(jl.lvl[ji]) + float64(c.inhSlope[n])/8*float64(int(lv.lvl[idx])-c.inhY0)
-				ji = int(jl.near[max(0, min(255, int(math.Round(v))))])
-			}
 			got[n+1] = ji
 			if c.sc.d != nil {
 				j.blocks = append(j.blocks, bsm4Block{x: int32(x), y: int32(y), w: uint8(w), h: uint8(h), v: jl.lvl[ji]})
@@ -863,12 +901,20 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, strengt
 			g := H*(R-L) - 2*((H-V)*(c1-c0)+V*(c3-c2))
 			row := ch.rec[(y+py)*w+x : (y+py)*w+x+bw]
 			if bump {
+				// The bump's products first, each rounded: a product fused
+				// into the sum (arm64 does, amd64 does not) would change
+				// pixels between platforms. num·invDen is exact (a power
+				// of two).
 				kv := k * pv[py]
+				var kvpu [64]float64
+				for px := range row {
+					kvpu[px] = kv * pu[px]
+				}
 				if invDen != 0 {
 					for px := range row {
 						U := int64(2*px + 1)
 						num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
-						f := float64(num)*invDen + kv*pu[px]
+						f := float64(num)*invDen + kvpu[px]
 						row[px] = byte(max(0, min(255, int(f+0.5))))
 					}
 					continue
@@ -876,7 +922,7 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, strengt
 				for px := range row {
 					U := int64(2*px + 1)
 					num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
-					f := float64(num)/float64(den) + kv*pu[px]
+					f := float64(num)/float64(den) + kvpu[px]
 					row[px] = byte(max(0, min(255, int(f+0.5))))
 				}
 				continue
@@ -908,6 +954,36 @@ var bsm4MaxAspect = 0
 // Read-only candidate lists avoid allocating at each searched tree node.
 var splitDirChoices = [3][]bool{{false}, {true}, {false, true}}
 
+// dirs are the split directions of the w x h block that leave no side
+// below c.minSide (false: left and right halves, true: top and bottom);
+// none when the block is a leaf of the least size.
+func (c *bsm3Coder) dirs(w, h int) []bool {
+	d := splitDirs(w, h)
+	if c.minSide <= 1 {
+		return d
+	}
+	lr, tb := w/2 >= c.minSide, h/2 >= c.minSide
+	switch {
+	case len(d) == 2 && lr && tb:
+		return d
+	case len(d) == 2 && lr, len(d) == 1 && !d[0] && lr:
+		return splitDirChoices[0]
+	case len(d) == 2 && tb, len(d) == 1 && d[0] && tb:
+		return splitDirChoices[1]
+	}
+	return nil
+}
+
+// ternOK reports whether the 1:2:1 split of w x h in direction dir is
+// allowed: its quarters keep at least c.minSide.
+func (c *bsm3Coder) ternOK(w, h int, dir bool) bool {
+	dim := w
+	if dir {
+		dim = h
+	}
+	return ternaryAllowed(w, h, dir) && (c.minSide <= 1 || dim/4 >= c.minSide)
+}
+
 func splitDirs(w, h int) []bool {
 	def := splitDirChoices[0]
 	if w < h {
@@ -936,33 +1012,13 @@ func splitDirs(w, h int) []bool {
 // nodeChroma codes the chroma of a split node's subtree into c.inh.
 func (c *bsm3Coder) nodeChroma(x, y, w, h, depth, index int) error {
 	k := min(depth, bsm4SplitDepths-1) * 2
-	// The luma the subtree's chroma is anchored to: the node's luma
-	// prediction, known to the decoder now.
-	c.inhY0 = int(c.ch.lv.lvl[c.leafPredict(c.ch, x, y, w, h, c.lastIdx)])
 	for n, j := range c.joint {
 		jl := &j.ch.lv
 		jp := c.leafPredict(j.ch, x, y, w, h, j.lastIdx)
 		jw := 0
-		slope := 0
-		if c.sc.e != nil && bsm4InhLinear {
-			slope = c.fitInhSlope(j, x, y, w, h)
-		}
 		if c.sc.e != nil {
 			nd := c.planNode(index)
 			jw = int(jl.idx[nd.clevel[n]])
-			if slope != 0 {
-				// The value at the anchor luma.
-				var sc, sy int
-				for py := y; py < y+h; py++ {
-					for px := x; px < x+w; px++ {
-						sc += int(j.src[py*c.ch.w+px])
-						sy += int(c.src[py*c.ch.w+px])
-					}
-				}
-				nn := w * h
-				b := float64(sc)/float64(nn) + float64(slope)/8*(float64(c.inhY0)-float64(sy)/float64(nn))
-				jw = int(jl.near[max(0, min(255, int(math.Round(b))))])
-			}
 			if bsm4JointRDQ > 0 && jw != jp && (bsm4ChromaCapT == 0 || float64(absInt(int(jl.lvl[jw])-int(jl.lvl[jp]))) <= bsm4ChromaCapT*float64(int(nd.level)+16)/128) {
 				st := blockSplitStats(j.src, j.src, c.ch.w, x, y, w, h)
 				nn := int64(w * h)
@@ -981,70 +1037,9 @@ func (c *bsm3Coder) nodeChroma(x, y, w, h, depth, index int) error {
 		}
 		c.inh[n] = ji
 		j.lastIdx = ji
-		c.inhSlope[n] = 0
-		if bsm4InhLinear {
-			zm, sm, mm := &c.m.lzero, &c.m.lsign, &c.m.lmag
-			if bsm4CrCtx && n == 1 {
-				// Cr given Cb's slope: its sign and whether it was zero.
-				t := 1
-				if c.inhSlope[0] < 0 {
-					t = 0
-				} else if c.inhSlope[0] > 0 {
-					t = 2
-				}
-				zm, sm, mm = &c.m.lzero2[t], &c.m.lsign2[t], &c.m.lmag2[t]
-			}
-			c.inhSlope[n] = c.sc.codeRes(zm, sm, mm, slope, 0, false, -bsm4InhSlopeMax, bsm4InhSlopeMax)
-			if absInt(c.inhSlope[n]) > bsm4InhSlopeMax {
-				return errCtxStream
-			}
-		}
 	}
 	return nil
 }
-
-// bsm4InhLinear inherits chroma as b + a·(Y − Y0): a node also codes a
-// slope a in eighths (|a| ≤ bsm4InhSlopeMax/8) and its leaves take chroma
-// from their decoded luma.
-var bsm4InhLinear = true
-var bsm4InhSlopeMax = 4
-
-// fitInhSlope chooses the slope (eighths) for chroma channel j over the
-// node by least squares on the source, kept only when it pays.
-func (c *bsm3Coder) fitInhSlope(j *bsm4Joint, x, y, w, h int) int {
-	var n, sy, sc, syy, syc float64
-	for py := y; py < y+h; py++ {
-		for px := x; px < x+w; px++ {
-			i := py*c.ch.w + px
-			yv, cv := float64(c.src[i]), float64(j.src[i])
-			n++
-			sy += yv
-			sc += cv
-			syy += yv * yv
-			syc += yv * cv
-		}
-	}
-	vy := syy - sy*sy/n
-	if vy <= 0 {
-		return 0
-	}
-	a := (syc - sy*sc/n) / vy
-	q := max(-bsm4InhSlopeMax, min(bsm4InhSlopeMax, int(math.Round(a*8))))
-	if q == 0 {
-		return 0
-	}
-	// Error saved by the slope, against its bits.
-	cov := syc - sy*sc/n
-	af := float64(q) / 8
-	saved := 2*af*cov - af*af*vy
-	if saved*c.splitT/j.splitT < c.splitT*c.splitRate*bsm4InhSlopeBits {
-		return 0
-	}
-	return q
-}
-
-// bsm4InhSlopeBits is the estimated price of a nonzero slope.
-var bsm4InhSlopeBits = 4.0
 
 // bsm4BumpOff disables the mean-restoring bump (diagnostics).
 var bsm4BumpOff = false
@@ -1139,11 +1134,15 @@ var bsm4WP = 256.0
 
 var bsm4WPWeights = makeWPWeights(256)
 
-func makeWPWeights(base float64) *[511]float64 {
-	t := new([511]float64)
+// makeWPWeights are the mix weights by error e, 1/(base + e²) in fixed point
+// (2^24 units): integers, so every platform mixes alike (in floating point
+// arm64 fuses the products into the sums and amd64 does not, which changed
+// rounded predictions and so the decoded stream).
+func makeWPWeights(base float64) *[511]uint64 {
+	t := new([511]uint64)
 	for i := range t {
 		e := float64(i)
-		t[i] = 1 / (base + e*e)
+		t[i] = uint64(math.Round((1 << 24) / (base + e*e)))
 	}
 	return t
 }
@@ -1181,14 +1180,14 @@ func (c *bsm3Coder) wpPredict(x, y, w, h, fallback int) (int, [4]int, bool) {
 	t, l := (ts+w/2)/w, (ls+h/2)/h
 	g := t + l - int(ch.rec[(y-1)*ch.w+x-1])
 	p = [4]int{t, l, max(0, min(255, g)), max(min(t, l), min(max(t, l), g))}
-	var sw, sv float64
+	var sw, sv uint64
 	for k := range p {
 		e := int(c.wpTop[k][x]) + int(c.wpLeft[k][y-c.y0])
 		wt := c.wpWeights[e]
 		sw += wt
-		sv += wt * float64(p[k])
+		sv += wt * uint64(p[k])
 	}
-	return int(ch.lv.near[max(0, min(255, int(sv/sw+0.5)))]), p, true
+	return int(ch.lv.near[min(255, (sv+sw/2)/sw)]), p, true
 }
 
 // Traversal advances left-to-right within each row and top-to-bottom within
@@ -1280,5 +1279,5 @@ func (s *symCoder) signedRange(zero, sign *bitModel, mag *uintModel, v, lo, hi i
 	return m
 }
 
-// bsm4CrCtx codes Cr corrections and slopes in contexts of Cb's.
+// bsm4CrCtx codes Cr corrections in contexts of Cb's.
 var bsm4CrCtx = true

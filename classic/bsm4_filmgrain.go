@@ -1,6 +1,10 @@
 package classic
 
-import "math"
+import (
+	"math"
+	"runtime"
+	"sync"
+)
 
 // Film grain synthesis for BSM4, after AV1. Large leaves lose the source's
 // fine texture (skin, hair, fabric). The encoder measures that texture on
@@ -85,62 +89,121 @@ type filmGrain struct {
 
 // estimateFilmGrain measures the texture of luma src against smooth, its
 // 3x3 mean, and of the chroma planes csrc against csmooth (nil: none).
-func estimateFilmGrain(src, smooth []byte, csrc, csmooth [2][]byte, w, h int) filmGrain {
+// With parallel the rows are measured concurrently. The sums are of
+// integers, so the result does not depend on the order.
+func estimateFilmGrain(src, smooth []byte, csrc, csmooth [2][]byte, w, h int, parallel bool) filmGrain {
 	var fg filmGrain
 	if w < 8 || h < 8 {
 		return fg
 	}
-	res := func(x, y int) float64 { i := y*w + x; return float64(src[i]) - float64(smooth[i]) }
-	flat := func(x, y int) bool {
-		i := y*w + x
-		gx := int(smooth[i+1]) - int(smooth[i-1])
-		gy := int(smooth[i+w]) - int(smooth[i-w])
-		return absInt(gx)+absInt(gy) < 24
-	}
 	// Sample about 200 thousand pixels for the strengths and every arEvery-th
-	// flat one of them, about 20 thousand, for the autoregressive model.
+	// flat one of them (in raster order), about 20 thousand, for the
+	// autoregressive model.
 	step := max(1, int(math.Sqrt(float64(w*h)/200000)))
 	arEvery := max(1, (w/step)*(h/step)/20000)
-	arSkip := 0
-	var sum, sq, cnt [fgLevels]float64
-	var csq [2]float64
-	var ccnt float64
-	var ata [fgCoeffs][fgCoeffs]float64
-	var atb [fgCoeffs]float64
-	for y := 3; y < h-3; y += step {
-		for x := 3; x < w-3; x += step {
-			if !flat(x, y) {
-				continue
-			}
-			r := res(x, y)
-			k := int(smooth[y*w+x]) * fgLevels / 256
-			sum[k] += r
-			sq[k] += r * r
-			cnt[k]++
-			for p := range csrc {
-				if csrc[p] != nil {
-					i := y*w + x
-					d := float64(csrc[p][i]) - float64(csmooth[p][i])
-					csq[p] += d * d
+	nRows := (h - 6 + step - 1) / step // rows 3, 3+step, ... below h-3
+	parts := 1
+	if parallel {
+		parts = min(nRows, 4*runtime.GOMAXPROCS(0))
+	}
+	type part struct {
+		sum, sq, cnt [fgLevels]int64
+		csq          [2]int64
+		flats        int
+		ata          [fgCoeffs][fgCoeffs]int64
+		atb          [fgCoeffs]int64
+	}
+	ps := make([]part, parts)
+	rowsOf := func(i int) (int, int) { return 3 + i*nRows/parts*step, 3 + (i+1)*nRows/parts*step }
+	// The strengths, and how many flat pixels each part has.
+	runParallel(parts, parallel, func(i int) {
+		p := &ps[i]
+		y0, y1 := rowsOf(i)
+		for y := y0; y < y1; y += step {
+			up, mid, dn := smooth[(y-1)*w:y*w], smooth[y*w:(y+1)*w], smooth[(y+1)*w:(y+2)*w]
+			sr := src[y*w : (y+1)*w]
+			var cs, cm [2][]byte
+			for c := range csrc {
+				if csrc[c] != nil {
+					cs[c], cm[c] = csrc[c][y*w:(y+1)*w], csmooth[c][y*w:(y+1)*w]
 				}
 			}
-			ccnt++
-			if arSkip--; arSkip > 0 {
-				continue
+			for x := 3; x < w-3; x += step {
+				if !flatAt(up, mid, dn, x) {
+					continue
+				}
+				m := mid[x]
+				r := int64(sr[x]) - int64(m)
+				k := m >> 5 // of fgLevels
+				p.sum[k] += r
+				p.sq[k] += r * r
+				p.cnt[k]++
+				for c := range cs {
+					if cs[c] != nil {
+						d := int64(cs[c][x]) - int64(cm[c][x])
+						p.csq[c] += d * d
+					}
+				}
+				p.flats++
 			}
-			arSkip = arEvery
-			var f [fgCoeffs]float64
-			for j, o := range fgOffsets {
-				f[j] = res(x+o[0], y+o[1])
-			}
-			for a := range f {
-				atb[a] += f[a] * r
-				for b := a; b < fgCoeffs; b++ {
-					ata[a][b] += f[a] * f[b]
+		}
+	})
+	// The model from every arEvery-th flat pixel, counted from the image's
+	// first.
+	first := make([]int, parts)
+	for i := 1; i < parts; i++ {
+		first[i] = first[i-1] + ps[i-1].flats
+	}
+	runParallel(parts, parallel, func(i int) {
+		p := &ps[i]
+		n := first[i]
+		y0, y1 := rowsOf(i)
+		for y := y0; y < y1; y += step {
+			up, mid, dn := smooth[(y-1)*w:y*w], smooth[y*w:(y+1)*w], smooth[(y+1)*w:(y+2)*w]
+			for x := 3; x < w-3; x += step {
+				if !flatAt(up, mid, dn, x) {
+					continue
+				}
+				i := y*w + x
+				n++
+				if (n-1)%arEvery != 0 {
+					continue
+				}
+				r := int64(src[i]) - int64(smooth[i])
+				var f [fgCoeffs]int64
+				for j, o := range fgOffsets {
+					q := i + o[1]*w + o[0]
+					f[j] = int64(src[q]) - int64(smooth[q])
+				}
+				for a := range f {
+					p.atb[a] += f[a] * r
+					for b := a; b < fgCoeffs; b++ {
+						p.ata[a][b] += f[a] * f[b]
+					}
 				}
 			}
 		}
+	})
+	var sum, sq, cnt [fgLevels]int64
+	var csq [2]int64
+	var flats int
+	var ata [fgCoeffs][fgCoeffs]int64
+	var atb [fgCoeffs]int64
+	for i := range ps {
+		p := &ps[i]
+		for k := range sum {
+			sum[k], sq[k], cnt[k] = sum[k]+p.sum[k], sq[k]+p.sq[k], cnt[k]+p.cnt[k]
+		}
+		csq[0], csq[1] = csq[0]+p.csq[0], csq[1]+p.csq[1]
+		flats += p.flats
+		for a := range atb {
+			atb[a] += p.atb[a]
+			for b := a; b < fgCoeffs; b++ {
+				ata[a][b] += p.ata[a][b]
+			}
+		}
 	}
+	ccnt := float64(flats)
 	if ccnt < 256 {
 		return fg
 	}
@@ -149,8 +212,9 @@ func estimateFilmGrain(src, smooth []byte, csrc, csmooth [2][]byte, w, h int) fi
 	var known [fgLevels]bool
 	for k := range sd {
 		if cnt[k] >= 32 {
-			m := sum[k] / cnt[k]
-			sd[k] = math.Sqrt(max(0, sq[k]/cnt[k]-m*m))
+			n := float64(cnt[k])
+			m := float64(sum[k]) / n
+			sd[k] = math.Sqrt(max(0, float64(sq[k])/n-m*m))
 			known[k] = true
 		}
 	}
@@ -171,16 +235,16 @@ func estimateFilmGrain(src, smooth []byte, csrc, csmooth [2][]byte, w, h int) fi
 		fg.scale[k] = uint8(min(lim5, int(v*2+0.5)))
 	}
 	for p := range csq {
-		fg.chroma[p] = uint8(min(lim5, int(math.Sqrt(csq[p]/ccnt)*2+0.5)))
+		fg.chroma[p] = uint8(min(lim5, int(math.Sqrt(float64(csq[p])/ccnt)*2+0.5)))
 	}
 	// The autoregressive model by least squares, with a small ridge.
 	var a [fgCoeffs][fgCoeffs + 1]float64
 	for i := range ata {
 		for j := range ata {
-			a[i][j] = ata[min(i, j)][max(i, j)] // the upper triangle
+			a[i][j] = float64(ata[min(i, j)][max(i, j)]) // the upper triangle
 		}
-		a[i][i] += 1e-3*ata[i][i] + 1
-		a[i][fgCoeffs] = atb[i]
+		a[i][i] += 1e-3*float64(ata[i][i]) + 1
+		a[i][fgCoeffs] = float64(atb[i])
 	}
 	coef := gaussSolve(a)
 	// Keep the filter stable: the coefficients' magnitudes below 0.9.
@@ -197,28 +261,35 @@ func estimateFilmGrain(src, smooth []byte, csrc, csmooth [2][]byte, w, h int) fi
 	for i, c := range coef {
 		fg.ar[i] = int8(max(-lim, min(lim-1, int(math.Round(c*float64(lim))))))
 	}
-	// Tile factors: each tile's texture against the levels' strengths.
+	// Tile factors: each tile's texture against the levels' strengths
+	// (squared, in quarter units).
+	var want4 [fgLevels]int64
+	for k, v := range fg.scale {
+		want4[k] = int64(v) * int64(v)
+	}
 	tw, th := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
 	fg.tiles = make([]uint8, tw*th)
-	for ty := 0; ty < th; ty++ {
+	runParallel(th, parallel, func(ty int) {
 		for tx := 0; tx < tw; tx++ {
-			var got, want float64
+			var got, want int64
 			n := 0
+			x0, x1 := max(3, tx*bsm3Tile), min(w-3, (tx+1)*bsm3Tile)
 			for y := max(3, ty*bsm3Tile); y < min(h-3, (ty+1)*bsm3Tile); y++ {
-				for x := max(3, tx*bsm3Tile); x < min(w-3, (tx+1)*bsm3Tile); x++ {
-					if !flat(x, y) {
+				up, mid, dn := smooth[(y-1)*w:y*w], smooth[y*w:(y+1)*w], smooth[(y+1)*w:(y+2)*w]
+				sr := src[y*w : (y+1)*w]
+				for x := x0; x < x1; x++ {
+					if !flatAt(up, mid, dn, x) {
 						continue
 					}
-					r := res(x, y)
+					r := int64(sr[x]) - int64(mid[x])
 					got += r * r
-					e := float64(fg.scale[int(smooth[y*w+x])*fgLevels/256]) / 2
-					want += e * e
+					want += want4[mid[x]>>5]
 					n++
 				}
 			}
 			f := 2 // without measurements, as the image
 			if n >= 64 && want > 0 {
-				ratio := math.Sqrt(got / want)
+				ratio := math.Sqrt(float64(got) / (float64(want) / 4))
 				for i, v := range fgFactors {
 					if math.Abs(ratio-v) < math.Abs(ratio-fgFactors[f]) {
 						f = i
@@ -227,9 +298,23 @@ func estimateFilmGrain(src, smooth []byte, csrc, csmooth [2][]byte, w, h int) fi
 			}
 			fg.tiles[ty*tw+tx] = uint8(f)
 		}
-	}
+	})
 	fg.on = true
 	return fg
+}
+
+// flatAt reports whether the smoothed gradient at x of the row mid (between
+// up and dn) is small.
+func flatAt(up, mid, dn []byte, x int) bool {
+	gx := int(mid[x+1]) - int(mid[x-1])
+	gy := int(dn[x]) - int(up[x])
+	if gx < 0 {
+		gx = -gx
+	}
+	if gy < 0 {
+		gy = -gy
+	}
+	return gx+gy < 24
 }
 
 // gaussSolve solves the augmented system a by Gaussian elimination.
@@ -299,28 +384,51 @@ func (c *bsm3Coder) codeFilmGrainTile(x, y int) {
 	ch.fg.tiles[i] = uint8(hi<<1 | lo)
 }
 
+// fgNoise caches the Gaussian noise of the templates of seeds 0-2 (the
+// planes): it depends on nothing else.
+var (
+	fgNoiseOnce [3]sync.Once
+	fgNoise     [3][]float64
+)
+
+// fgNoiseOf is the template's Gaussian noise for seed.
+func fgNoiseOf(seed uint64) []float64 {
+	gen := func() []float64 {
+		const pad = 3
+		W, H := fgTemplate+2*pad, fgTemplate+pad
+		g := make([]float64, W*H)
+		rng := 0x9E3779B97F4A7C15 ^ seed*0xBF58476D1CE4E5B9
+		next := func() float64 {
+			rng ^= rng << 13
+			rng ^= rng >> 7
+			rng ^= rng << 17
+			return float64(rng>>11) / (1 << 53)
+		}
+		for i := 0; i < len(g); i += 2 {
+			// Box-Muller.
+			u1, u2 := max(next(), 1e-12), next()
+			r := math.Sqrt(-2 * math.Log(u1))
+			g[i] = r * math.Cos(2*math.Pi*u2)
+			if i+1 < len(g) {
+				g[i+1] = r * math.Sin(2*math.Pi*u2)
+			}
+		}
+		return g
+	}
+	if seed >= uint64(len(fgNoise)) {
+		return gen()
+	}
+	fgNoiseOnce[seed].Do(func() { fgNoise[seed] = gen() })
+	return fgNoise[seed]
+}
+
 // grainTemplate grows a unit-variance template of fg's model from noise
 // seeded by seed.
 func grainTemplate(fg *filmGrain, seed uint64) []float64 {
 	const pad = 3
 	W, H := fgTemplate+2*pad, fgTemplate+pad
 	g := make([]float64, W*H)
-	rng := 0x9E3779B97F4A7C15 ^ seed*0xBF58476D1CE4E5B9
-	next := func() float64 {
-		rng ^= rng << 13
-		rng ^= rng >> 7
-		rng ^= rng << 17
-		return float64(rng>>11) / (1 << 53)
-	}
-	for i := 0; i < len(g); i += 2 {
-		// Box-Muller.
-		u1, u2 := max(next(), 1e-12), next()
-		r := math.Sqrt(-2 * math.Log(u1))
-		g[i] = r * math.Cos(2*math.Pi*u2)
-		if i+1 < len(g) {
-			g[i+1] = r * math.Sin(2*math.Pi*u2)
-		}
-	}
+	copy(g, fgNoiseOf(seed))
 	lim := float64(int(1) << (fgCoeffBits - 1))
 	for y := 2; y < H; y++ {
 		for x := 2; x < W-2; x++ {
@@ -400,9 +508,9 @@ func (d *Decoder) addFilmGrainRows(ch *bsm3Channel, fg *filmGrain, color bool, s
 	c := &d.fgCache
 	if c.scale != fg.scale || c.ar != fg.ar || c.size != size || c.planes < planes {
 		c.scale, c.ar, c.size, c.planes, c.tsize = fg.scale, fg.ar, size, planes, tsize
-		for p := 0; p < planes; p++ {
+		runParallel(planes, d.Parallel, func(p int) {
 			c.tmpl[p] = stretchTemplate(grainTemplate(fg, uint64(p)), size, tsize)
-		}
+		})
 	}
 	tmpl := c.tmpl
 	var lut [256]float64
@@ -494,22 +602,30 @@ func stretchTemplate(t []float64, size float64, tsize int) []float64 {
 		return t
 	}
 	out := make([]float64, tsize*tsize)
-	at := func(x, y int) float64 {
-		return t[min(fgTemplate-1, y)*fgTemplate+min(fgTemplate-1, x)]
+	// The source cells and weights of each output row and column, clamped
+	// at the template's edge.
+	type axis struct {
+		i0, i1 int
+		u      float64
+	}
+	ax := make([]axis, tsize)
+	for x := range ax {
+		fx := (float64(x)+0.5)/size - 0.5
+		x0 := int(math.Floor(fx))
+		u := fx - float64(x0)
+		x0 = max(0, x0)
+		ax[x] = axis{min(fgTemplate-1, x0), min(fgTemplate-1, x0+1), u}
 	}
 	var sum, sq float64
 	for y := 0; y < tsize; y++ {
-		fy := (float64(y)+0.5)/size - 0.5
-		y0 := int(math.Floor(fy))
-		v := fy - float64(y0)
-		y0 = max(0, y0)
-		for x := 0; x < tsize; x++ {
-			fx := (float64(x)+0.5)/size - 0.5
-			x0 := int(math.Floor(fx))
-			u := fx - float64(x0)
-			x0 = max(0, x0)
-			g := (1-v)*((1-u)*at(x0, y0)+u*at(x0+1, y0)) + v*((1-u)*at(x0, y0+1)+u*at(x0+1, y0+1))
-			out[y*tsize+x] = g
+		ay := ax[y]
+		r0, r1 := t[ay.i0*fgTemplate:(ay.i0+1)*fgTemplate], t[ay.i1*fgTemplate:(ay.i1+1)*fgTemplate]
+		v := ay.u
+		row := out[y*tsize : (y+1)*tsize]
+		for x, a := range ax {
+			u := a.u
+			g := (1-v)*((1-u)*r0[a.i0]+u*r0[a.i1]) + v*((1-u)*r1[a.i0]+u*r1[a.i1])
+			row[x] = g
 			sum += g
 			sq += g * g
 		}

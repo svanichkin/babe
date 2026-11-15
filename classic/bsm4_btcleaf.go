@@ -31,10 +31,6 @@ const (
 // on: larger ones gain little for much search.
 const bsm4BTCFineArea = 64
 
-// bsm4BTCMaxQ is the quality from which the encoder codes no textures: they
-// pay little there for their search time.
-var bsm4BTCMaxQ = 60
-
 // bsm4Tex is the texture of a leaf: a gx x gy mask of cells of side 1<<k,
 // row-major from bit 0, and the level difference of its two tones.
 type bsm4Tex struct {
@@ -493,5 +489,23 @@ func drawTexture(rec []byte, W int, t bsm4Tex) {
 	}
 }
 
-// SetBTCMaxQ sets bsm4BTCMaxQ (temporary, for tuning).
-func SetBTCMaxQ(q int) { bsm4BTCMaxQ = q }
+// minSideBits codes the least block side.
+const minSideBits = 3
+
+// minSideCode is the code of a least block side: 0 none, k for 1<<k (2 to
+// 32; others round down).
+func minSideCode(side int) uint32 {
+	k := uint32(0)
+	for k < 5 && 2<<k <= side {
+		k++
+	}
+	return k
+}
+
+// minSideOf is the least block side of a code.
+func minSideOf(code uint32) int {
+	if code == 0 {
+		return 0
+	}
+	return 1 << code
+}
