@@ -92,6 +92,17 @@ type Encoder struct {
 	// CurveOuter (-curveout) keeps the outer edge curves alone, those seen
 	// from the image's border, for Curves, CurveCells and CurveWeight.
 	CurveOuter bool
+	// CurveLost (experimental, -curvelost=T) keeps the edge curves only
+	// where the decoded image lost at least T levels of the luma step
+	// across the edge (0: all edges).
+	CurveLost float64
+	// CurveLuma (experimental, -curveluma) codes and draws the edge curves
+	// in luma alone, without chroma.
+	CurveLuma bool
+	// CurveMin and CurveCalm (experimental, -curvemin=L, -curvecalm=D) keep
+	// the edge curves at least L pixels long turning at most D degrees per
+	// 10 pixels (0: any).
+	CurveMin, CurveCalm float64
 	// HybridBlocks (-hblock=M[:S]) sets the classic layer's macroblock and
 	// small block sides (zero: by quality; see ValidHybridBlocks).
 	HybridBlocks [2]int

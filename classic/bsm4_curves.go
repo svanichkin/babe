@@ -76,6 +76,45 @@ func crvUint(sc *symCoder, m *uintModel, v uint32) uint32 {
 	return crvBig + sc.direct(v-crvBig, 32)
 }
 
+// crvKeepLost drops the edge pixels the decoded luma p.dec kept: the step
+// across the edge (between ±3 px along the luma gradient) there is at most
+// p.lost levels below the source's.
+func crvKeepLost(p *crvParams, e []bool, Y []float64, W, H int) {
+	at := func(f func(i int) float64, x, y float64) float64 {
+		x, y = max(0, min(float64(W-1), x)), max(0, min(float64(H-1), y))
+		x0, y0 := int(x), int(y)
+		x1, y1 := min(W-1, x0+1), min(H-1, y0+1)
+		fx, fy := x-float64(x0), y-float64(y0)
+		a := f(y0*W+x0)*(1-fx) + f(y0*W+x1)*fx
+		b := f(y1*W+x0)*(1-fx) + f(y1*W+x1)*fx
+		return a*(1-fy) + b*fy
+	}
+	src := func(i int) float64 { return Y[i] }
+	dec := func(i int) float64 { return float64(p.dec[i]) }
+	py := func(x, y int) float64 { return Y[min(H-1, max(0, y))*W+min(W-1, max(0, x))] }
+	for i, on := range e {
+		if !on {
+			continue
+		}
+		x, y := i%W, i/W
+		gx := py(x+1, y-1) + 2*py(x+1, y) + py(x+1, y+1) - py(x-1, y-1) - 2*py(x-1, y) - py(x-1, y+1)
+		gy := py(x-1, y+1) + 2*py(x, y+1) + py(x+1, y+1) - py(x-1, y-1) - 2*py(x, y-1) - py(x+1, y-1)
+		g := math.Hypot(gx, gy)
+		if g == 0 {
+			e[i] = false
+			continue
+		}
+		nx, ny := 3*gx/g, 3*gy/g
+		fx, fy := float64(x), float64(y)
+		cs := at(src, fx+nx, fy+ny) - at(src, fx-nx, fy-ny)
+		cd := at(dec, fx+nx, fy+ny) - at(dec, fx-nx, fy-ny)
+		// The step lost (a reversed one counts as lost too).
+		if math.Abs(cs)-cd*math.Copysign(1, cs) < p.lost {
+			e[i] = false
+		}
+	}
+}
+
 // median3 is the middle of a, b and c.
 func median3(a, b, c int) int { return max(min(a, b), min(max(a, b), c)) }
 
@@ -103,6 +142,16 @@ type crvParams struct {
 	minLen, qy, qc int
 	// outer keeps the outer curves alone (Encoder.CurveOuter).
 	outer bool
+	// minPx and maxTurn (Encoder.CurveMin, CurveCalm) keep the curves at
+	// least minPx pixels long turning at most maxTurn degrees per 10 pixels
+	// (0: any).
+	minPx, maxTurn float64
+	// luma draws the curves in luma alone (no chroma coded).
+	luma bool
+	// lost (Encoder.CurveLost) keeps the edges whose luma step across the
+	// decoded image dec lost at least lost levels (0: all edges).
+	lost float64
+	dec  []byte
 }
 
 // crvLevel is the parameters of level 1 (main curves) to 4 (detailed).
@@ -162,7 +211,11 @@ func findCurves(p *crvParams, yp, cb, cr []byte, W, H int) []crvCurve {
 		}
 	}
 	var out []crvCurve
-	for _, c := range crvLink(crvCanny(p, Y, W, H), W, H) {
+	edges := crvCanny(p, Y, W, H)
+	if p.lost > 0 && p.dec != nil {
+		crvKeepLost(p, edges, Y, W, H)
+	}
+	for _, c := range crvLink(edges, W, H) {
 		if len(c) < p.minLen {
 			continue
 		}
@@ -264,8 +317,27 @@ func crvStats(p *crvParams, c *crvCurve) (length, density, contrast float64) {
 
 // crvKeep reports whether curve c passes the filters.
 func crvKeep(p *crvParams, c *crvCurve) bool {
-	_, d, ct := crvStats(p, c)
-	return (p.maxDensity == 0 || d <= p.maxDensity) && ct >= p.minContrast
+	l, d, ct := crvStats(p, c)
+	return (p.maxDensity == 0 || d <= p.maxDensity) && ct >= p.minContrast &&
+		l >= p.minPx && (p.maxTurn == 0 || crvTurn(c, l) <= p.maxTurn)
+}
+
+// crvTurn is how much curve c (length l) turns: the sum of the angles
+// between its segments, in degrees per 10 pixels.
+func crvTurn(c *crvCurve, l float64) float64 {
+	sum := 0.0
+	for j := 1; j+1 < len(c.p); j++ {
+		a, b, d := c.p[j-1].f(), c.p[j].f(), c.p[j+1].f()
+		t := math.Atan2(d.y-b.y, d.x-b.x) - math.Atan2(b.y-a.y, b.x-a.x)
+		for t > math.Pi {
+			t -= 2 * math.Pi
+		}
+		for t < -math.Pi {
+			t += 2 * math.Pi
+		}
+		sum += math.Abs(t)
+	}
+	return sum * 180 / math.Pi * 10 / max(l, 1)
 }
 
 // crvOuter keeps the curves seen from outside: the curves drawn on a map,
@@ -515,14 +587,16 @@ func crvRef(pix []byte, stride, W, H, x, y int) [3]int {
 
 // codeCurves codes the curves of level (encoder: cs given; decoder: read);
 // their colours as differences from the decoded image pix (nil: none).
-func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H int) (int, []crvCurve) {
+func codeCurves(sc *symCoder, level int, luma bool, cs []crvCurve, pix []byte, stride, W, H int) (int, bool, []crvCurve) {
 	level = int(sc.direct(uint32(level-1), 2)) + 1
+	// Luma alone: the side colours without chroma, drawn in luma.
+	luma = sc.direct(b2u(luma), 1) != 0
 	p := crvLevel(level)
 	m := newCrvModels()
 	n := int(crvUint(sc, &m.count, uint32(len(cs))))
 	if sc.d != nil {
 		if n > W*H {
-			return level, nil
+			return level, luma, nil
 		}
 		cs = make([]crvCurve, n)
 	}
@@ -538,7 +612,7 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 		np := int(crvUint(sc, &m.npts, uint32(max(0, len(c.p)-2)))) + 2
 		if sc.d != nil {
 			if np > W*H {
-				return level, nil
+				return level, luma, nil
 			}
 			c.p, c.l, c.r = make([]crvQ, np), make([][3]int, np), make([][3]int, np)
 		}
@@ -596,7 +670,7 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 			if !key[j] {
 				continue
 			}
-			keyC[j] = nk%crvChromaEvery == 0 || j == np-1
+			keyC[j] = !luma && (nk%crvChromaEvery == 0 || j == np-1)
 			nk++
 			refL, refR := mid, mid
 			if pix != nil {
@@ -636,7 +710,7 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 			crvFill(c, keyC, 1, 3)
 		}
 	}
-	return level, cs
+	return level, luma, cs
 }
 
 // curveCellMasks marks, as the hybrid's classic cells, the cells the curves
@@ -694,10 +768,11 @@ func (c *bsm3Coder) curveWeight(x, y, w, h int) float64 {
 }
 
 // encodeCurves is the section of the curves of level of the planes.
-func encodeCurves(level int, outer bool, yp, cb, cr, pix []byte, stride, W, H int) []byte {
+func encodeCurves(level int, outer, luma bool, lost, minPx, maxTurn float64, yp, cb, cr, pix []byte, stride, W, H int) []byte {
 	p := crvLevel(level)
 	p.outer = outer
 	f := crvScale(W, H)
+	p.minPx, p.maxTurn = minPx/float64(f), maxTurn
 	sw, sh := (W+f-1)/f, (H+f-1)/f
 	if f > 1 {
 		yp = crvShrink(yp, W, W, H, f, 1)
@@ -706,11 +781,19 @@ func encodeCurves(level int, outer bool, yp, cb, cr, pix []byte, stride, W, H in
 		}
 		pix, stride = crvShrink(pix, stride, W, H, f, 4), sw*4
 	}
+	if lost > 0 {
+		// The decoded luma, to keep the edges it lost.
+		p.lost, p.dec = lost, make([]byte, sw*sh)
+		for i := range p.dec {
+			o := (i/sw)*stride + (i%sw)*4
+			p.dec[i], _, _ = color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
+		}
+	}
 	cs := findCurves(&p, yp, cb, cr, sw, sh)
 	e := newCtxEncoder(nil)
 	sc := &symCoder{e: e}
 	sc.direct(uint32(f-1), 4)
-	codeCurves(sc, level, cs, pix, stride, sw, sh)
+	codeCurves(sc, level, luma, cs, pix, stride, sw, sh)
 	return e.finishShort()
 }
 
@@ -762,11 +845,12 @@ func drawCurves(data []byte, pix []byte, stride, W, H int, parallel bool) error 
 	if f > 1 {
 		small, sstride = crvShrink(pix, stride, W, H, f, 4), sw*4
 	}
-	level, cs := codeCurves(sc, 1, nil, small, sstride, sw, sh)
+	level, luma, cs := codeCurves(sc, 1, false, nil, small, sstride, sw, sh)
 	if err := d.err(); err != nil {
 		return err
 	}
 	p := crvLevel(level)
+	p.luma = luma
 	crvCorrect(&p, cs, small, sstride, sw, sh, pix, stride, W, H, f, parallel)
 	return nil
 }
@@ -791,8 +875,10 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst
 			o := y*stride + x*4
 			yy, cb, cr := color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
 			c[3*i] = (int32(v[0]) - int32(yy)) * 256
-			c[3*i+1] = (int32(v[1]) - int32(cb)) * 256
-			c[3*i+2] = (int32(v[2]) - int32(cr)) * 256
+			if !prm.luma {
+				c[3*i+1] = (int32(v[1]) - int32(cb)) * 256
+				c[3*i+2] = (int32(v[2]) - int32(cr)) * 256
+			}
 			if state[i] != 1 {
 				state[i] = 1
 				fixed = append(fixed, int32(i))

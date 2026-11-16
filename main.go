@@ -79,6 +79,9 @@ func main() {
 	curveCells := 0
 	stats := false
 	curveOuter := false
+	curveLost := 0.0
+	curveLuma := false
+	curveMin, curveCalm := 0.0, 0.0
 	var hybBlocks [2]int
 	nohmask := false
 	curveW := 0.0
@@ -149,6 +152,22 @@ func main() {
 			}
 			if a == "-curveout" {
 				curveOuter = true
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-curvemin="); ok {
+				curveMin, _ = strconv.ParseFloat(v, 64)
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-curvecalm="); ok {
+				curveCalm, _ = strconv.ParseFloat(v, 64)
+				continue
+			}
+			if a == "-curveluma" {
+				curveLuma = true
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-curvelost="); ok {
+				curveLost, _ = strconv.ParseFloat(v, 64)
 				continue
 			}
 			if a == "-hmask" {
@@ -233,6 +252,14 @@ func main() {
 		// -curveout: only the outer edge curves (for -curves, -curvecells,
 		// -curvew).
 		encoder.CurveOuter = curveOuter
+		// -curvelost=T (experimental): curves only where the decoded image
+		// lost at least T levels of the step across the edge.
+		encoder.CurveLost = curveLost
+		// -curveluma (experimental): curves in luma alone.
+		encoder.CurveLuma = curveLuma
+		// -curvemin=L, -curvecalm=D (experimental): only curves at least L
+		// px long turning at most D degrees per 10 px.
+		encoder.CurveMin, encoder.CurveCalm = curveMin, curveCalm
 		// -hblock=M[:S]: the glyph layer's macroblock and small block sides.
 		encoder.HybridBlocks = hybBlocks
 		// -hybrid: noisy 8x8 blocks coded as glyphs without the search.
@@ -289,7 +316,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)

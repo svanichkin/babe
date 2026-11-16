@@ -802,6 +802,18 @@ over the steepest slope): 90-97% of the curves are 1 px wide, no visible
 change; fading the correction over 4-16 px at the curve ends: softer ends
 but short curves vanish, −0.3…−1 dB.
 
+Choosing curves at small files (4.jpg, 750 B and 1 KB, `-smooth` and
+`-smooth -hybrid`): at these sizes the tree loses almost every edge, and
+18-30% of the curve points made the image worse. `-curvelost=T` (keep the
+edge pixels whose luma step the decoded tree lost by T levels) found the
+lost inner ear but missed its outer edge; `-curveluma` (no chroma, a flag
+in the stream) drops 25-40% of the curve bytes, softer look.
+`-curvemin=L -curvecalm=D` keeps curves at least L px long turning at most
+D degrees per 10 px: L4 32/60 keeps the outer ear and jaw, drops the hair
+and beard scribbles, +232 B instead of +1533 B at hybrid q12; best by
+eye: `-smooth` q17 and `-smooth -hybrid` q13 with `-curves=4 -curvemin=32
+-curvecalm=60`.
+
 Curve cells (`-curvecells=N`): the cells crossed by the curves coded as
 hybrid glyphs, the curves not stored; blockier than the curves. Curve
 weight (`-curvew=W[:L]`): the tree's errors there weigh W times; cleaner
