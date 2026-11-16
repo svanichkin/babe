@@ -103,6 +103,9 @@ type Encoder struct {
 	// the edge curves at least L pixels long turning at most D degrees per
 	// 10 pixels (0: any).
 	CurveMin, CurveCalm float64
+	// CurveBudget (experimental, -curvebudget=B) keeps the most valuable
+	// edge curves (the luma step the tree lost along them) within B bytes.
+	CurveBudget int
 	// HybridBlocks (-hblock=M[:S]) sets the classic layer's macroblock and
 	// small block sides (zero: by quality; see ValidHybridBlocks).
 	HybridBlocks [2]int

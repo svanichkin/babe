@@ -514,7 +514,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 		if color {
 			cb, cr = e.cbPlane[:w*h], e.crPlane[:w*h]
 		}
-		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.CurveLuma, e.CurveLost, e.CurveMin, e.CurveCalm, e.yPlane[:w*h], cb, cr, img.Pix, img.Stride, w, h))
+		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.CurveLuma, e.CurveBudget, e.CurveLost, e.CurveMin, e.CurveCalm, e.yPlane[:w*h], cb, cr, img.Pix, img.Stride, w, h))
 	}
 	return out, nil
 }

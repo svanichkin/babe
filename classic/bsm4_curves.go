@@ -768,7 +768,7 @@ func (c *bsm3Coder) curveWeight(x, y, w, h int) float64 {
 }
 
 // encodeCurves is the section of the curves of level of the planes.
-func encodeCurves(level int, outer, luma bool, lost, minPx, maxTurn float64, yp, cb, cr, pix []byte, stride, W, H int) []byte {
+func encodeCurves(level int, outer, luma bool, budget int, lost, minPx, maxTurn float64, yp, cb, cr, pix []byte, stride, W, H int) []byte {
 	p := crvLevel(level)
 	p.outer = outer
 	f := crvScale(W, H)
@@ -790,11 +790,85 @@ func encodeCurves(level int, outer, luma bool, lost, minPx, maxTurn float64, yp,
 		}
 	}
 	cs := findCurves(&p, yp, cb, cr, sw, sh)
-	e := newCtxEncoder(nil)
-	sc := &symCoder{e: e}
-	sc.direct(uint32(f-1), 4)
-	codeCurves(sc, level, luma, cs, pix, stride, sw, sh)
-	return e.finishShort()
+	code := func(cs []crvCurve) []byte {
+		e := newCtxEncoder(nil)
+		sc := &symCoder{e: e}
+		sc.direct(uint32(f-1), 4)
+		codeCurves(sc, level, luma, cs, pix, stride, sw, sh)
+		return e.finishShort()
+	}
+	if budget > 0 && len(cs) > 0 {
+		// The most valuable curves that fit the budget: by the luma step
+		// the decoded image lost along them.
+		dec := make([]byte, sw*sh)
+		for i := range dec {
+			o := (i/sw)*stride + (i%sw)*4
+			dec[i], _, _ = color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
+		}
+		Y := make([]float64, sw*sh)
+		for i, v := range yp[:sw*sh] {
+			Y[i] = float64(v)
+		}
+		val := make([]float64, len(cs))
+		order := make([]int, len(cs))
+		for i := range cs {
+			val[i], order[i] = crvValue(&cs[i], Y, dec, sw, sh), i
+		}
+		sort.SliceStable(order, func(a, b int) bool { return val[order[a]] > val[order[b]] })
+		pick := func(n int) []crvCurve {
+			idx := append([]int(nil), order[:n]...)
+			sort.Ints(idx) // back in start order
+			out := make([]crvCurve, n)
+			for k, i := range idx {
+				out[k] = cs[i]
+			}
+			return out
+		}
+		lo, hi := 0, len(cs) // the most curves within the budget
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if len(code(pick(mid))) <= budget {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		cs = pick(lo)
+	}
+	return code(cs)
+}
+
+// crvValue is what curve c is worth: the sum along it (per pixel) of the
+// luma step across it (±3 px) the decoded luma dec lost against Y.
+func crvValue(c *crvCurve, Y []float64, dec []byte, W, H int) float64 {
+	at := func(f func(i int) float64, x, y float64) float64 {
+		x, y = max(0, min(float64(W-1), x)), max(0, min(float64(H-1), y))
+		x0, y0 := int(x), int(y)
+		x1, y1 := min(W-1, x0+1), min(H-1, y0+1)
+		fx, fy := x-float64(x0), y-float64(y0)
+		a := f(y0*W+x0)*(1-fx) + f(y0*W+x1)*fx
+		b := f(y1*W+x0)*(1-fx) + f(y1*W+x1)*fx
+		return a*(1-fy) + b*fy
+	}
+	src := func(i int) float64 { return Y[i] }
+	dc := func(i int) float64 { return float64(dec[i]) }
+	v := 0.0
+	for j := range c.p {
+		ox, oy := crvOffset(c.p, j, 48)
+		nx, ny := float64(ox)/16, float64(oy)/16
+		x, y := float64(c.p[j].x)/16, float64(c.p[j].y)/16
+		s := at(src, x+nx, y+ny) - at(src, x-nx, y-ny)
+		d := at(dc, x+nx, y+ny) - at(dc, x-nx, y-ny)
+		seg := 0.0
+		if j > 0 {
+			seg += float64(crvLen(c.p[j-1], c.p[j])) / 32
+		}
+		if j+1 < len(c.p) {
+			seg += float64(crvLen(c.p[j], c.p[j+1])) / 32
+		}
+		v += max(0, math.Abs(s)-d*math.Copysign(1, s)) * seg
+	}
+	return v
 }
 
 // crvArea is about the area (pixels) the curves work at: a larger image is

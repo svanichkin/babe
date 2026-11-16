@@ -814,6 +814,17 @@ and beard scribbles, +232 B instead of +1533 B at hybrid q12; best by
 eye: `-smooth` q17 and `-smooth -hybrid` q13 with `-curves=4 -curvemin=32
 -curvecalm=60`.
 
+At 750 B those curves cost ~235 B and push the tree down to q7-9 (the nose
+and eye go). `-curvebudget=B` ranks the kept curves by the luma step the
+tree lost across them (at ±3 px) times their length and keeps the most
+valuable that fit B bytes, so the tree stays at q11-12. 4.jpg about 750 B:
+`-smooth` q12 32/60 budget 100: 737 B, 27.01 dB (outer ear, face close to
+q14 without curves: 766 B, 27.24 dB); `-smooth -hybrid` q9 budget 140:
+731 B, 26.34 dB (ear, weaker nose; hybrid q11 without curves 781 B,
+26.76 dB). The nose ridge is never a long curve (Canny finds only
+fragments), so it rests on the tree's q. Colour keys every N px on L4
+(`-curvecstep`) saved only 15-20% of the curve bytes: removed.
+
 Curve cells (`-curvecells=N`): the cells crossed by the curves coded as
 hybrid glyphs, the curves not stored; blockier than the curves. Curve
 weight (`-curvew=W[:L]`): the tree's errors there weigh W times; cleaner
