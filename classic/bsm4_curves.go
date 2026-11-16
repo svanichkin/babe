@@ -61,6 +61,24 @@ func crvLen(a, b crvQ) int64 {
 	return isqrt(dx*dx + dy*dy)
 }
 
+// crvChromaEvery: the curves' chroma is kept at every crvChromaEvery-th
+// colour key (chroma changes slowly along an edge; 4 looks the same as 1,
+// 12% smaller).
+const crvChromaEvery = 4
+
+// crvUint codes v with m (which holds values below 1<<17), values from
+// crvBig on as crvBig then the rest in 32 direct bits.
+func crvUint(sc *symCoder, m *uintModel, v uint32) uint32 {
+	const crvBig = 1<<16 - 1
+	if u := sc.uint(m, min(v, crvBig)); u < crvBig {
+		return u
+	}
+	return crvBig + sc.direct(v-crvBig, 32)
+}
+
+// median3 is the middle of a, b and c.
+func median3(a, b, c int) int { return max(min(a, b), min(max(a, b), c)) }
+
 // crvPix is the pixel nearest a coordinate in 1/16 pixel.
 func crvPix(v int64) int { return int((v + 8) >> 4) }
 
@@ -206,7 +224,7 @@ func crvKeys(p []crvQ, step float64) []bool {
 }
 
 // crvFill interpolates the colours of the points between keys by length.
-func crvFill(c *crvCurve, key []bool) {
+func crvFill(c *crvCurve, key []bool, k0, k1 int) {
 	last := 0
 	for j := 1; j < len(c.p); j++ {
 		if !key[j] {
@@ -219,7 +237,7 @@ func crvFill(c *crvCurve, key []bool) {
 		run := int64(0)
 		for i := last + 1; i < j; i++ {
 			run += crvLen(c.p[i-1], c.p[i])
-			for k := 0; k < 3; k++ {
+			for k := k0; k < k1; k++ {
 				if total == 0 {
 					c.l[i][k], c.r[i][k] = c.l[last][k], c.r[last][k]
 					continue
@@ -455,8 +473,8 @@ type crvModels struct {
 	gm          [2]uintModel
 	tz, ts      [5]bitModel
 	tm          [5]uintModel
-	cz, cs      [6]bitModel
-	cm          [6]uintModel
+	cz, cs      [12]bitModel
+	cm          [12]uintModel
 }
 
 func newCrvModels() *crvModels {
@@ -474,7 +492,7 @@ func newCrvModels() *crvModels {
 		m.tz[k], m.ts[k] = bitModel{prob: 1 << 15}, bitModel{prob: 1 << 15}
 		resetBitModels(m.tm[k][:])
 	}
-	for k := 0; k < 6; k++ {
+	for k := 0; k < 12; k++ {
 		m.cz[k], m.cs[k] = bitModel{prob: 1 << 15}, bitModel{prob: 1 << 15}
 		resetBitModels(m.cm[k][:])
 	}
@@ -501,7 +519,7 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 	level = int(sc.direct(uint32(level-1), 2)) + 1
 	p := crvLevel(level)
 	m := newCrvModels()
-	n := int(sc.uint(&m.count, uint32(len(cs))))
+	n := int(crvUint(sc, &m.count, uint32(len(cs))))
 	if sc.d != nil {
 		if n > W*H {
 			return level, nil
@@ -517,7 +535,7 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 	for i := range cs {
 		c := &cs[i]
 		statsCat = statCurveGeo
-		np := int(sc.uint(&m.npts, uint32(max(0, len(c.p)-2)))) + 2
+		np := int(crvUint(sc, &m.npts, uint32(max(0, len(c.p)-2)))) + 2
 		if sc.d != nil {
 			if np > W*H {
 				return level, nil
@@ -563,16 +581,24 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 				c.p[j] = crvQ{c.p[j-1].x + dx*g, c.p[j-1].y + dy*g}
 			}
 		}
-		// Colours, at the key points: the differences from the decoded image
-		// beside the point (none without it), each from the last key's.
+		// Colours, at the key points (chroma at every crvChromaEvery-th and
+		// the last, interpolated between), each side's YCbCr predicted: at the
+		// first key by the decoded image beside the point (none without
+		// it), then chroma by the last key's, luma by the median of the
+		// last key's, the decoded image's and that plus the last key's
+		// difference from it.
 		statsCat = statCurveCol
 		key := crvKeys(c.p, p.cstep)
-		var lastL, lastR [3]int
-		for j := 0; j < np; j++ {
+		var lastL, lastR, resL, resR [3]int
+		first := true
+		keyC := make([]bool, np)
+		for j, nk := 0, 0; j < np; j++ {
 			if !key[j] {
 				continue
 			}
-			var refL, refR [3]int
+			keyC[j] = nk%crvChromaEvery == 0 || j == np-1
+			nk++
+			refL, refR := mid, mid
 			if pix != nil {
 				q := c.p[j]
 				at := func(d float64) [3]int {
@@ -580,23 +606,34 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 					return crvRef(pix, stride, W, H, crvPix(int64(q.x)+ox), crvPix(int64(q.y)+oy))
 				}
 				l, r := at(p.side), at(-p.side)
-				lc, rc := at(p.sideC), at(-p.sideC)
-				l[1], l[2], r[1], r[2] = lc[1], lc[2], rc[1], rc[2]
+				if first {
+					lc, rc := at(p.sideC), at(-p.sideC)
+					l[1], l[2], r[1], r[2] = lc[1], lc[2], rc[1], rc[2]
+				}
 				refL, refR = p.quantI(l), p.quantI(r)
-			} else {
-				refL, refR = mid, mid
+			}
+			ctx := 0
+			predL, predR := refL, refR
+			if !first {
+				ctx = 6
+				predL, predR = lastL, lastR
+				predL[0] = median3(lastL[0], refL[0], refL[0]+resL[0])
+				predR[0] = median3(lastR[0], refR[0], refR[0]+resR[0])
 			}
 			for k := 0; k < 3; k++ {
-				dl := c.l[j][k] - refL[k]
-				dl = lastL[k] + sc.signed(&m.cz[k], &m.cs[k], &m.cm[k], dl-lastL[k])
-				c.l[j][k], lastL[k] = refL[k]+dl, dl
-				dr := c.r[j][k] - refR[k]
-				dr = lastR[k] + sc.signed(&m.cz[3+k], &m.cs[3+k], &m.cm[3+k], dr-lastR[k])
-				c.r[j][k], lastR[k] = refR[k]+dr, dr
+				if k > 0 && !keyC[j] {
+					break
+				}
+				c.l[j][k] = predL[k] + sc.signed(&m.cz[ctx+k], &m.cs[ctx+k], &m.cm[ctx+k], c.l[j][k]-predL[k])
+				c.r[j][k] = predR[k] + sc.signed(&m.cz[ctx+3+k], &m.cs[ctx+3+k], &m.cm[ctx+3+k], c.r[j][k]-predR[k])
+				lastL[k], lastR[k] = c.l[j][k], c.r[j][k]
 			}
+			resL[0], resR[0] = c.l[j][0]-refL[0], c.r[j][0]-refR[0]
+			first = false
 		}
 		if sc.d != nil {
-			crvFill(c, key)
+			crvFill(c, key, 0, 1)
+			crvFill(c, keyC, 1, 3)
 		}
 	}
 	return level, cs
@@ -660,22 +697,77 @@ func (c *bsm3Coder) curveWeight(x, y, w, h int) float64 {
 func encodeCurves(level int, outer bool, yp, cb, cr, pix []byte, stride, W, H int) []byte {
 	p := crvLevel(level)
 	p.outer = outer
-	cs := findCurves(&p, yp, cb, cr, W, H)
+	f := crvScale(W, H)
+	sw, sh := (W+f-1)/f, (H+f-1)/f
+	if f > 1 {
+		yp = crvShrink(yp, W, W, H, f, 1)
+		if cb != nil {
+			cb, cr = crvShrink(cb, W, W, H, f, 1), crvShrink(cr, W, W, H, f, 1)
+		}
+		pix, stride = crvShrink(pix, stride, W, H, f, 4), sw*4
+	}
+	cs := findCurves(&p, yp, cb, cr, sw, sh)
 	e := newCtxEncoder(nil)
-	codeCurves(&symCoder{e: e}, level, cs, pix, stride, W, H)
+	sc := &symCoder{e: e}
+	sc.direct(uint32(f-1), 4)
+	codeCurves(sc, level, cs, pix, stride, sw, sh)
 	return e.finishShort()
+}
+
+// crvArea is about the area (pixels) the curves work at: a larger image is
+// shrunk by the whole factor crvScale (at most 16) to no less, so a photo
+// has the curves of its smaller copy, not of its every hair.
+const crvArea = 1 << 20
+
+func crvScale(W, H int) int {
+	return int(max(1, min(16, isqrt(int64(W)*int64(H)/crvArea))))
+}
+
+// crvShrink is the w x h image of n bytes per pixel (stride bytes a row)
+// shrunk f times, each pixel the rounded mean of its (up to) f x f; n is 1
+// or 4 (RGBA: the alpha left as it is).
+func crvShrink(pix []byte, stride, w, h, f, n int) []byte {
+	sw, sh := (w+f-1)/f, (h+f-1)/f
+	out := make([]byte, sw*sh*n)
+	for sy := 0; sy < sh; sy++ {
+		for sx := 0; sx < sw; sx++ {
+			var sum [4]int
+			cnt := 0
+			for y := sy * f; y < min(h, sy*f+f); y++ {
+				for x := sx * f; x < min(w, sx*f+f); x++ {
+					o := y*stride + x*n
+					for k := 0; k < n; k++ {
+						sum[k] += int(pix[o+k])
+					}
+					cnt++
+				}
+			}
+			o := (sy*sw + sx) * n
+			for k := 0; k < n; k++ {
+				out[o+k] = byte((sum[k] + cnt/2) / cnt)
+			}
+		}
+	}
+	return out
 }
 
 // drawCurves decodes the curves section data and corrects the w x h RGBA
 // image pix beside them.
 func drawCurves(data []byte, pix []byte, stride, W, H int, parallel bool) error {
 	d := newCtxDecoder(data)
-	level, cs := codeCurves(&symCoder{d: d}, 1, nil, pix, stride, W, H)
+	sc := &symCoder{d: d}
+	f := int(sc.direct(0, 4)) + 1
+	sw, sh := (W+f-1)/f, (H+f-1)/f
+	small, sstride := pix, stride
+	if f > 1 {
+		small, sstride = crvShrink(pix, stride, W, H, f, 4), sw*4
+	}
+	level, cs := codeCurves(sc, 1, nil, small, sstride, sw, sh)
 	if err := d.err(); err != nil {
 		return err
 	}
 	p := crvLevel(level)
-	crvCorrect(&p, cs, pix, stride, W, H, parallel)
+	crvCorrect(&p, cs, small, sstride, sw, sh, pix, stride, W, H, f, parallel)
 	return nil
 }
 
@@ -685,7 +777,11 @@ func drawCurves(data []byte, pix []byte, stride, W, H int, parallel bool) error 
 // each pixel the sum of its n neighbours times crvSpread[n]/65536; the
 // pixels of one parity depend only on the other's, so they update in
 // parallel with the same result).
-func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, parallel bool) {
+//
+// The curves are of the image shrunk f times (pix, W x H; the full one
+// itself when f is 1); the correction is added to the full image dst, DW x
+// DH, enlarged bilinearly.
+func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst []byte, dstride, DW, DH, f int, parallel bool) {
 	c := make([]int32, 3*W*H)   // the corrections, channels interleaved
 	state := make([]uint8, W*H) // 1 fixed, 2 in the band
 	var fixed []int32
@@ -773,22 +869,59 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, par
 			}
 		}
 	}
-	parallelRows(parallel, W, H, func(y0, y1 int) {
+	if f == 1 {
+		parallelRows(parallel, W, H, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				for x := 0; x < W; x++ {
+					if i := y*W + x; state[i] != 0 {
+						crvAdd(dst[y*dstride+x*4:], c[3*i]<<2, c[3*i+1]<<2, c[3*i+2]<<2)
+					}
+				}
+			}
+		})
+		return
+	}
+	// The pixel centres of dst in the small image, in 1/(2f): (2x + 1 - f);
+	// the weights of the two nearest columns (rows) sum to 2f.
+	f2 := int32(2 * f)
+	at := func(x, n int) (int, int, int32) {
+		t := 2*x + 1 - f
+		x0 := t / int(f2)
+		if t < 0 {
+			x0 = -1
+		}
+		w := int32(t - x0*int(f2))
+		return max(0, x0), min(n-1, x0+1), w
+	}
+	parallelRows(parallel, DW, DH, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
-			for x := 0; x < W; x++ {
-				i := y*W + x
-				if state[i] == 0 {
+			ya, yb, wy := at(y, H)
+			for x := 0; x < DW; x++ {
+				xa, xb, wx := at(x, W)
+				i00, i10, i01, i11 := ya*W+xa, ya*W+xb, yb*W+xa, yb*W+xb
+				if state[i00]|state[i10]|state[i01]|state[i11] == 0 {
 					continue
 				}
-				o := y*stride + x*4
-				yy, cb, cr := color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
-				v0 := max(0, min(255, int32(yy)+(c[3*i]+128)>>8))
-				v1 := max(0, min(255, int32(cb)+(c[3*i+1]+128)>>8))
-				v2 := max(0, min(255, int32(cr)+(c[3*i+2]+128)>>8))
-				pix[o], pix[o+1], pix[o+2] = color.YCbCrToRGB(uint8(v0), uint8(v1), uint8(v2))
+				// Bilinear, in 1/(256·4f²) level, then to 1/1024.
+				var v [3]int32
+				for k := 0; k < 3; k++ {
+					top := int64(c[3*i00+k])*int64(f2-wx) + int64(c[3*i10+k])*int64(wx)
+					bot := int64(c[3*i01+k])*int64(f2-wx) + int64(c[3*i11+k])*int64(wx)
+					v[k] = int32(rdiv((top*int64(f2-wy)+bot*int64(wy))*4, int64(f2)*int64(f2)))
+				}
+				crvAdd(dst[y*dstride+x*4:], v[0], v[1], v[2])
 			}
 		}
 	})
+}
+
+// crvAdd adds a YCbCr correction (in 1/1024 level) to the RGB pixel p.
+func crvAdd(p []byte, dy, dcb, dcr int32) {
+	yy, cb, cr := color.RGBToYCbCr(p[0], p[1], p[2])
+	v0 := max(0, min(255, int32(yy)+(dy+512)>>10))
+	v1 := max(0, min(255, int32(cb)+(dcb+512)>>10))
+	v2 := max(0, min(255, int32(cr)+(dcr+512)>>10))
+	p[0], p[1], p[2] = color.YCbCrToRGB(uint8(v0), uint8(v1), uint8(v2))
 }
 
 // crvBand is how far the correction spreads from the curves (12 + 4/√α

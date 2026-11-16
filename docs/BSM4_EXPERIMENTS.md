@@ -773,9 +773,34 @@ outer only with `-curveout`: 1.36). Drawing is in integers (points in
 cos/sin table, diffusion in 1/256 level): arm64, amd64 and purego decode
 the same pixels; sizes and PSNR within ±1% of the float version (1.jpg L3
 3528 → 3557 B, 23.03 → 23.01 dB). The diffusion updates each parity in
-parallel: 1.jpg L3 decode 108 → 45 ms, 4.jpg 34 → 12 ms. Open:
-thresholds in pixels (too many curves on large photos), side colours are
-half the curve bytes.
+parallel: 1.jpg L3 decode 108 → 45 ms, 4.jpg 34 → 12 ms.
+
+Side colours (half the curve bytes): luma predicted by the median of the
+last key's, the decoded image's and that plus the last key's difference
+from it, chroma by the last key's (the decoded image only at the first
+key): lossless −4…−8% of the colours. Rejected (0…+10%): contexts by the
+last difference, by the luma error at the same key, the right side from
+the left. Chroma kept at every 4th key, interpolated between (tried 1 to
+4 as `-curvechroma=N`, no visible difference): 4.jpg L4 2111 → 1803 B,
+1.jpg L4 11513 → 9874 B (−14%, −0.1 dB).
+
+Large images: the curves are found, coded and drawn on the image shrunk
+by a whole factor (stored, 4 bits) to at least 1 MP; the correction is
+enlarged bilinearly onto the full image (below ~4 MP nothing changes).
+benchmark.jpg (40 MP) q0 `-curves=3`: 735 → 16 KB (curves 724 → 4.2 KB),
+decode 5.25 → 0.51 s, encode memory 2.7 → 1.3 GB; at 100% the curves are
+soft (6× enlarged). The curve count and point count no longer overflow
+the uint model (above 2^16 an escape and 32 direct bits; 162k curves
+crashed the encoder).
+
+Checked: the drawn curves lie within 1.5 px of the Canny edge pixels
+(mean 0.4-0.6 px; the pixel grid alone gives ~0.35), so smoothing does
+not pull them off the edges. The hard look beside them is the flat side
+colour (keyed every 12 px) replacing the tree's blur near the curve.
+Rejected: per-curve edge width (1/2/4/8 px ramp, measured as contrast
+over the steepest slope): 90-97% of the curves are 1 px wide, no visible
+change; fading the correction over 4-16 px at the curve ends: softer ends
+but short curves vanish, −0.3…−1 dB.
 
 Curve cells (`-curvecells=N`): the cells crossed by the curves coded as
 hybrid glyphs, the curves not stored; blockier than the curves. Curve
