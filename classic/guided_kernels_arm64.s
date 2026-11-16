@@ -273,6 +273,31 @@ TEXT ·boxSum7I32NEON(SB), NOSPLIT, $0-24
 	MOVD	dst+8(FP), R1
 	MOVD	n+16(FP), R2
 	CBZ	R2, bsidone
+	CMP	$4, R2
+	BEQ	bsiloop
+	// Keep overlapping source vectors in registers. After the prologue
+	// each four outputs need one new load instead of seven. Leave the
+	// last four to the bounded tail: src has only n+6 elements.
+	// Adjacent integer pairs can be regrouped exactly; float sums cannot.
+	VLD1.P	32(R0), [V16.S4, V17.S4]
+	VEXT	$4, V17.B16, V16.B16, V1.B16
+	VADD	V1.S4, V16.S4, V19.S4 // adjacent pairs x..x+4
+bsicached:
+	VLD1.P	16(R0), [V18.S4]
+	VEXT	$4, V18.B16, V17.B16, V1.B16
+	VADD	V1.S4, V17.S4, V20.S4 // adjacent pairs x+4..x+8
+	VEXT	$8, V20.B16, V19.B16, V2.B16
+	VADD	V2.S4, V19.S4, V3.S4 // four-term sums
+	VEXT	$8, V18.B16, V17.B16, V4.B16
+	VADD	V4.S4, V20.S4, V5.S4 // next three terms
+	VADD	V5.S4, V3.S4, V0.S4
+	VST1.P	[V0.S4], 16(R1)
+	VMOV	V20.B16, V19.B16
+	VMOV	V18.B16, V17.B16
+	SUB	$4, R2, R2
+	CMP	$4, R2
+	BGT	bsicached
+	SUB	$32, R0, R0
 bsiloop:
 	ADD	$4, R0, R3
 	ADD	$8, R0, R4

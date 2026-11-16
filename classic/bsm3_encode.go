@@ -436,7 +436,16 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 			e.bsm3Rec = append(e.bsm3Rec, ch)
 		}
 	}
-	out := make([]byte, bsm3HeaderSize, bsm3HeaderSize+4*len(streams))
+	// All stream sizes are known. In hybrid mode growing after appending
+	// the classic layer would copy almost the entire file once more.
+	capacity := bsm3HeaderSize + len(palBytes) + 4*len(streams)
+	if magic == bsm4Magic {
+		capacity += binary.MaxVarintLen64 + len(e.bsm4Hyb)
+	}
+	for _, stream := range streams {
+		capacity += len(stream)
+	}
+	out := make([]byte, bsm3HeaderSize, capacity)
 	copy(out, magic)
 	binary.BigEndian.PutUint32(out[4:], uint32(w))
 	binary.BigEndian.PutUint32(out[8:], uint32(h))
@@ -450,19 +459,63 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	}
 	out[19] = byte(bands)
 	out = append(out, palBytes...)
-	if magic == bsm4Magic {
-		out = binary.AppendUvarint(out, uint64(len(e.bsm4Hyb)))
-		out = append(out, e.bsm4Hyb...)
-	}
-	if bands > 1 {
-		for _, s := range streams {
-			out = binary.BigEndian.AppendUint32(out, uint32(len(s)))
+	head := out
+	// build completes the file after head with the curves' section crv.
+	build := func(crv []byte) []byte {
+		out := append([]byte(nil), head...)
+		statSection("header", bsm3HeaderSize)
+		statSection("palettes", len(palBytes))
+		if magic == bsm4Magic {
+			// The low bit of the classic layer's length: edge curves follow it.
+			n0 := len(out)
+			out = binary.AppendUvarint(out, uint64(len(e.bsm4Hyb))<<1|uint64(b2i(crv != nil)))
+			statSection("lengths", len(out)-n0)
+			out = append(out, e.bsm4Hyb...)
+			if len(e.bsm4Hyb) > 0 {
+				statSection("glyph layer (hybrid)", len(e.bsm4Hyb))
+			}
+			if crv != nil {
+				n0 = len(out)
+				out = binary.AppendUvarint(out, uint64(len(crv)))
+				statSection("lengths", len(out)-n0)
+				out = append(out, crv...)
+				statSection("curves", len(crv))
+			}
 		}
+		if bands > 1 {
+			for _, s := range streams {
+				out = binary.BigEndian.AppendUint32(out, uint32(len(s)))
+			}
+			statSection("lengths", 4*len(streams))
+		}
+		for _, s := range streams {
+			out = append(out, s...)
+			statSection("tree streams", len(s))
+		}
+		binary.BigEndian.PutUint32(out[20:], bsm3Checksum(out))
+		return out
 	}
-	for _, s := range streams {
-		out = append(out, s...)
+	statsOn0 := statsOn
+	if e.Curves > 0 {
+		// The first build is decoded only: no statistics.
+		statsOn = false
 	}
-	binary.BigEndian.PutUint32(out[20:], bsm3Checksum(out))
+	out = build(nil)
+	statsOn = statsOn0
+	if magic == bsm4Magic && e.Curves > 0 {
+		// The curves' colours are coded against the decoded image.
+		d := NewDecoder()
+		d.Parallel = e.Parallel
+		img, err := d.decodeBSM3(out)
+		if err != nil {
+			return nil, err
+		}
+		var cb, cr []byte
+		if color {
+			cb, cr = e.cbPlane[:w*h], e.crPlane[:w*h]
+		}
+		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.yPlane[:w*h], cb, cr, img.Pix, img.Stride, w, h))
+	}
 	return out, nil
 }
 
@@ -498,11 +551,34 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 		smooth = e.bsm4Smooth[0][:w*h]
 		boxSmoothPar(plane, w, h, smooth, e.Parallel)
 	}
+	// CurveWeight: the cells on edge curves, where errors weigh more.
+	var curveMasks []uint64
+	if kind == bsm4Split && ch == e.bsm3Luma && e.CurveWeight > 1 {
+		lvl := e.CurveWeightLevel
+		if lvl <= 0 || lvl > 4 {
+			lvl = 4
+		}
+		curveMasks = curveCellMasks(lvl, e.CurveOuter, plane, w, h)
+	}
 	// Hybrid: the noisy cells are coded first, by the classic mode itself;
 	// the tree pastes them.
 	var masks []uint64
-	if kind == bsm4Split && ch == e.bsm3Luma && e.Hybrid {
-		m := hybridMasks(plane, smooth, w, h, p.lambda, p.maxDiff, bsm4HybridAt(p.quality), e.Parallel)
+	if kind == bsm4Split && ch == e.bsm3Luma && (e.Hybrid || e.CurveCells > 0) {
+		var m []uint64
+		if e.Hybrid {
+			m = hybridMasks(plane, smooth, w, h, p.lambda, p.maxDiff, bsm4HybridAt(p.quality), e.Parallel)
+		}
+		if e.CurveCells > 0 {
+			// The cells the edge curves pass through.
+			cm := curveCellMasks(min(4, e.CurveCells), e.CurveOuter, plane, w, h)
+			if m == nil {
+				m = cm
+			} else {
+				for i := range m {
+					m[i] |= cm[i]
+				}
+			}
+		}
 		for _, v := range m {
 			if v != 0 {
 				masks = m
@@ -521,7 +597,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			for k, c := range chs {
 				recs[k] = c.rec
 			}
-			e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.ClassicSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.Parallel)
+			e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.ClassicSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.HybridBlocks, e.Parallel)
 		}
 	}
 	var fgDone chan struct{}
@@ -568,6 +644,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 				pc.dirQ = dirQBucket(p.quality)
 				pc.dirLimit, pc.dirMinArea = bsm4DirLimit, bsm4DirMinArea
 				pc.btcOn, pc.btcFine = btcOn, e.BTCFine
+				pc.curveW, pc.curveMasks = e.CurveWeight, curveMasks
 				pc.fast = e.Fast
 				if ch == e.bsm3Luma {
 					// As the band flag below (luma only).
@@ -585,10 +662,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 					if masks != nil {
 						pc.noisyCells = masks[t]
 					}
-					// A tile of classic cells only needs no statistics.
-					if bsm4UseRectTable && !(pc.noisyCells == ^uint64(0) && tx+bsm3Tile <= w && ty+bsm3Tile <= h) {
-						pc.buildRectStats(tx, ty)
-					}
+					pc.preparePlanStats(tx, ty)
 					pc.planSplit(tx, ty, bsm3Tile, bsm3Tile, 0, 0)
 					plans[t] = pc.keepPlan(tx, ty)
 					if ready != nil {
@@ -693,6 +767,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			cd.minSide = minSideOf(cd.sc.direct(minSideCode(e.MinSide), minSideBits))
 			cd.noisyMasks = masks
 			cd.btcFine = e.BTCFine
+			cd.curveW, cd.curveMasks = e.CurveWeight, curveMasks
 			cd.fast = e.Fast
 			if cd.fgOn && b == 0 {
 				g := ch.fg

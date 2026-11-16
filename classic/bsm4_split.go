@@ -110,6 +110,7 @@ type splitSib struct {
 // splitNode codes (or decodes) the block (x, y, w, h) at depth. sib is the
 // first sibling when this is the second child.
 func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitSib, error) {
+	statsCat = statSplit
 	ch := c.ch
 	if x >= ch.w || y >= ch.h {
 		return splitSib{}, nil
@@ -512,6 +513,7 @@ func (s *symCoder) signedExcl(zero, sign *bitModel, mag *uintModel, v, ex int) i
 
 // splitLeaf codes a filled block's value and draws it.
 func (c *bsm3Coder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitSib, error) {
+	statsCat = statLuma
 	ch, lv := c.ch, &c.ch.lv
 	// With a plan, two leaf siblings never share their levels.
 	excl := bsm4Excl && c.optimizeSplit && sib.state == 1
@@ -596,6 +598,7 @@ func (c *bsm3Coder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (split
 	if res != 0 {
 		jk++
 	}
+	statsCat = statChroma
 	for n, j := range c.joint {
 		jl := &j.ch.lv
 		if c.inherit {
@@ -784,6 +787,110 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool) {
 		})
 	}
 	draw(strength)
+	if t := d.Seam; t >= 0 {
+		if t == 0 {
+			t = bsm4SeamDefault
+		}
+		smoothSeams(ch, t)
+	}
+}
+
+// boxBlurPlane blurs the w x h plane p by a (2r+1)^2 box, edges clamped,
+// in integers (a sum times a reciprocal, rounded): rows by running sums,
+// then columns by running sums of whole rows, both in parallel bands.
+func boxBlurPlane(p []byte, w, h, r int, parallel bool) {
+	n := 2*r + 1
+	inv := (1<<16 + n/2) / n // 1/n in 1/65536
+	tmp := make([]byte, w*h)
+	parallelRows(parallel, w, h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row, out := p[y*w:(y+1)*w], tmp[y*w:(y+1)*w]
+			s := 0
+			for i := -r; i <= r; i++ {
+				s += int(row[min(w-1, max(0, i))])
+			}
+			for x := 0; x < w; x++ {
+				out[x] = byte((s*inv + 1<<15) >> 16)
+				s += int(row[min(w-1, x+r+1)]) - int(row[max(0, x-r)])
+			}
+		}
+	})
+	parallelRows(parallel, w, h, func(y0, y1 int) {
+		col := make([]int, w)
+		for i := y0 - r; i <= y0+r; i++ {
+			row := tmp[min(h-1, max(0, i))*w:]
+			for x := range col {
+				col[x] += int(row[x])
+			}
+		}
+		for y := y0; y < y1; y++ {
+			out := p[y*w : (y+1)*w]
+			add, sub := tmp[min(h-1, y+r+1)*w:], tmp[max(0, y-r)*w:]
+			for x := range out {
+				out[x] = byte((col[x]*inv + 1<<15) >> 16)
+				col[x] += int(add[x]) - int(sub[x])
+			}
+		}
+	})
+}
+
+// bsm4SeamDefault is the largest step across the border of a block drawn
+// as decoded (a textured leaf or a classic cell) the decoder smooths as a
+// seam by default (Decoder.Seam); larger steps are edges.
+const bsm4SeamDefault = 64
+
+// smoothSeams softens the small steps across the borders of the blocks of
+// ch drawn as decoded: the two pixels on either side move towards each
+// other, by a third of the step next to the border and a sixth one pixel
+// further.
+func smoothSeams(ch *bsm3Channel, t int) {
+	w, h, rec := ch.w, ch.h, ch.rec
+	// pair blends the pixels a (inside, a2 further in) and b (outside, b2
+	// further out) when their step is a seam.
+	pair := func(a2, a, b, b2 int) {
+		d := int(rec[b]) - int(rec[a])
+		if d == 0 || d > t || d < -t {
+			return
+		}
+		rec[a] = byte(int(rec[a]) + d/3)
+		rec[b] = byte(int(rec[b]) - d/3)
+		if a2 >= 0 {
+			rec[a2] = byte(int(rec[a2]) + d/6)
+		}
+		if b2 >= 0 {
+			rec[b2] = byte(int(rec[b2]) - d/6)
+		}
+	}
+	for _, b := range ch.blocks {
+		if !b.btc {
+			continue
+		}
+		x, y, bw, bh := int(b.x), int(b.y), int(b.w), int(b.h)
+		for py := y; py < y+bh; py++ {
+			r := py * w
+			if x > 0 {
+				pair(ifInt(bw > 1, r+x+1, -1), r+x, r+x-1, ifInt(x > 1, r+x-2, -1))
+			}
+			if x+bw < w {
+				pair(ifInt(bw > 1, r+x+bw-2, -1), r+x+bw-1, r+x+bw, ifInt(x+bw+1 < w, r+x+bw+1, -1))
+			}
+		}
+		for px := x; px < x+bw; px++ {
+			if y > 0 {
+				pair(ifInt(bh > 1, (y+1)*w+px, -1), y*w+px, (y-1)*w+px, ifInt(y > 1, (y-2)*w+px, -1))
+			}
+			if y+bh < h {
+				pair(ifInt(bh > 1, (y+bh-2)*w+px, -1), (y+bh-1)*w+px, (y+bh)*w+px, ifInt(y+bh+1 < h, (y+bh+1)*w+px, -1))
+			}
+		}
+	}
+}
+
+func ifInt(c bool, a, b int) int {
+	if c {
+		return a
+	}
+	return b
 }
 
 // splitSide fills e[0..n] along a side of a block of value own from (sx,

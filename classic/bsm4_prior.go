@@ -39,6 +39,13 @@ func loadBSM4Prior() map[int][]bitModel {
 }
 
 func applyPrior(m *bsm3Models, step int) {
+	// The textured leaves' mask contexts by the step's class.
+	sc := btcStepClass(step)
+	for k := range m.btcMask2 {
+		for c := range m.btcMask2[k] {
+			m.btcMask2[k][c] = bitModel{prob: max(1024, min(64512, btcMask2Init[sc*2+k][c])), n: btcMask2Trust}
+		}
+	}
 	t, ok := bsm4Prior[step]
 	if !ok {
 		return

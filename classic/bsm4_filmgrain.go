@@ -466,6 +466,7 @@ type fgTemplates struct {
 	planes int
 	tsize  int
 	tmpl   [3][]float64
+	tq     [3][]int16 // tmpl in 1/64
 }
 
 // addFilmGrain adds fg's grain to pix (Y, Cb, Cr per 4 bytes, stride per
@@ -510,10 +511,16 @@ func (d *Decoder) addFilmGrainRows(ch *bsm3Channel, fg *filmGrain, color bool, s
 		c.scale, c.ar, c.size, c.planes, c.tsize = fg.scale, fg.ar, size, planes, tsize
 		runParallel(planes, d.Parallel, func(p int) {
 			c.tmpl[p] = stretchTemplate(grainTemplate(fg, uint64(p)), size, tsize)
+			q := make([]int16, len(c.tmpl[p]))
+			for i, v := range c.tmpl[p] {
+				q[i] = int16(max(-2047, min(2047, math.Round(v*64))))
+			}
+			c.tq[p] = q
 		})
 	}
-	tmpl := c.tmpl
-	var lut [256]float64
+	// Integer arithmetic from here (the same pixels on every platform):
+	// strengths in 1/16, weights in 1/256, templates in 1/64.
+	var lut [256]int32
 	for v := range lut {
 		// Piecewise linear between the levels' centres.
 		f := (float64(v)+0.5)*fgLevels/256 - 0.5
@@ -521,36 +528,40 @@ func (d *Decoder) addFilmGrainRows(ch *bsm3Channel, fg *filmGrain, color bool, s
 		u := f - float64(k)
 		a := fg.scale[max(0, min(fgLevels-1, k))]
 		b := fg.scale[max(0, min(fgLevels-1, k+1))]
-		lut[v] = ((1-u)*float64(a) + u*float64(b)) / 2 * bsm4FilmGrain
+		lut[v] = int32(math.Round(((1-u)*float64(a) + u*float64(b)) / 2 * bsm4FilmGrain * 16))
 	}
-	cs := [3]float64{0, float64(fg.chroma[0]) / 2 * bsm4FilmGrain, float64(fg.chroma[1]) / 2 * bsm4FilmGrain}
+	cs := [3]int32{0, int32(math.Round(float64(fg.chroma[0]) / 2 * bsm4FilmGrain * 16)), int32(math.Round(float64(fg.chroma[1]) / 2 * bsm4FilmGrain * 16))}
 	tw, th := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
-	// The weight by leaf size, per stored size (depth+1).
+	// The weight by leaf size, per stored size (depth+1), in 1/128.
 	span := float64(bsm4FGNoneDepth - bsm4FGFullDepth)
-	var depthWt [256]float64
+	var depthWt [256]int32
 	for sz := range depthWt {
-		depthWt[sz] = max(0, min(1, float64(bsm4FGNoneDepth-(sz-1))/span))
+		depthWt[sz] = int32(math.Round(128 * max(0, min(1, float64(bsm4FGNoneDepth-(sz-1))/span))))
 	}
-	// Tile factors padded by one tile on every side (clamped).
+	// Tile factors in 1/256, padded by one tile on every side (clamped).
 	fw := tw + 2
-	fac := make([]float64, fw*(th+2))
+	fac := make([]int32, fw*(th+2))
 	for ty := -1; ty <= th; ty++ {
 		for tx := -1; tx <= tw; tx++ {
 			cx, cy := max(0, min(tw-1, tx)), max(0, min(th-1, ty))
-			fac[(ty+1)*fw+tx+1] = fgFactors[fg.tiles[cy*tw+cx]]
+			fac[(ty+1)*fw+tx+1] = int32(math.Round(fgFactors[fg.tiles[cy*tw+cx]] * 256))
 		}
 	}
-	// Pixel column x lies between tile columns tx(x) and tx(x)+1 at u(x).
+	// Pixel column x lies between tile columns tx(x) and tx(x)+1 at u(x)
+	// (in 1/256).
 	txs := make([]int, w)
-	us := make([]float64, w)
+	us := make([]int32, w)
 	for x := range txs {
 		fx := (float64(x)+0.5)/bsm3Tile - 0.5
 		tx := int(math.Floor(fx))
-		txs[x], us[x] = tx, fx-float64(tx)
+		txs[x], us[x] = tx, int32(math.Round((fx-float64(tx))*256))
 	}
 	nbx := (w + tblock - 1) / tblock
+	tq := c.tq
 	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 		offs := make([]int, nbx)
+		wt := make([]int32, w)
+		str := [3][]int16{make([]int16, w), make([]int16, w), make([]int16, w)}
 		for y := y0; y < y1; y++ {
 			by := y / tblock
 			if y == y0 || y%tblock == 0 {
@@ -565,34 +576,61 @@ func (d *Decoder) addFilmGrainRows(ch *bsm3Channel, fg *filmGrain, color bool, s
 			}
 			fy := (float64(y)+0.5)/bsm3Tile - 0.5
 			ty := int(math.Floor(fy))
-			v := fy - float64(ty)
+			v := int32(math.Round((fy - float64(ty)) * 256))
 			f0 := fac[(ty+1)*fw : (ty+2)*fw]
 			f1 := fac[(ty+2)*fw : (ty+3)*fw]
 			yr, cbr, crr := rows(y)
 			plane := [3][]byte{yr, cbr, crr}
 			sizes := ch.size[y*w : y*w+w]
-			yo := (y % tblock) * tsize
+			// The row's weights (1/256).
+			any := false
+			for x := 0; x < w; {
+				// A run of columns between the same two tile centres: the
+				// factor is linear in u there.
+				tx := txs[x]
+				a := (256-v)*f0[tx+1] + v*f1[tx+1]
+				b := (256-v)*f0[tx+2] + v*f1[tx+2]
+				end := min(w, (tx+1)*bsm3Tile+bsm3Tile/2)
+				for ; x < end; x++ {
+					dw := depthWt[sizes[x]]
+					u := us[x]
+					f := ((256-u)*a + u*b + 1<<15) >> 16
+					wt[x] = (dw*f + 64) >> 7
+					any = any || wt[x] != 0
+				}
+			}
+			if !any {
+				continue
+			}
+			// Strengths in 1/256.
 			for x := 0; x < w; x++ {
-				wt := depthWt[sizes[x]]
-				if wt == 0 {
-					continue
+				str[0][x] = int16(min(32767, (lut[yr[x*step]]*wt[x]+8)>>4))
+			}
+			for p := 1; p < planes; p++ {
+				for x := 0; x < w; x++ {
+					str[p][x] = int16(min(32767, (cs[p]*wt[x]+8)>>4))
 				}
-				tx, u := txs[x], us[x]
-				wt *= (1-v)*((1-u)*f0[tx+1]+u*f0[tx+2]) + v*((1-u)*f1[tx+1]+u*f1[tx+2])
-				if wt == 0 {
-					continue
-				}
-				ti := offs[x/tblock] + yo + x%tblock
-				o := x * step
-				luma := yr[o]
-				s := [3]float64{lut[luma], cs[1], cs[2]}
+			}
+			yo := (y % tblock) * tsize
+			for bx := 0; bx < nbx; bx++ {
+				x0, x1 := bx*tblock, min(w, (bx+1)*tblock)
+				ti := offs[bx] + yo
 				for p := 0; p < planes; p++ {
-					q := float64(plane[p][o]) + s[p]*tmpl[p][ti]*wt
-					plane[p][o] = byte(max(0, min(255, int(q+0.5))))
+					grainAdd(plane[p], step, x0, x1, str[p][x0:x1], tq[p][ti:ti+x1-x0])
 				}
 			}
 		}
 	})
+}
+
+// grainAddGo adds to p[x·step] for x0 <= x < x1 the grain s·t (s in 1/256,
+// t in 1/64), rounded, clamped to 0-255.
+func grainAddGo(p []byte, step, x0, x1 int, s, t []int16) {
+	for i := range s[:x1-x0] {
+		o := (x0 + i) * step
+		v := int32(p[o]) + (int32(s[i])*int32(t[i])+1<<13)>>14
+		p[o] = byte(max(0, min(255, v)))
+	}
 }
 
 // stretchTemplate stretches the 64x64 template t by size into a tsize x

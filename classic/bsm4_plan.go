@@ -249,7 +249,9 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 		var sse float64
 		node.level, sse = st.level(&c.ch.lv, area)
 		lumaSSE := sse
-		lumaLeaf := sse + lam*bsm4LeafBits
+		// Errors on edge curves weigh more (CurveWeight).
+		wt := c.curveWeight(x, y, cw, ch)
+		lumaLeaf := sse*wt + lam*bsm4LeafBits
 		btcOK := c.btcOn && btcEligible(cw, ch)
 		if btcOK {
 			lumaLeaf += lam * bsm4BTCFlagBits
@@ -260,7 +262,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 			node.clevel[k], sse = cst[k].level(&j.ch.lv, area)
 			// Chroma errors weigh as in separate coding: by the ratio of the
 			// limits.
-			chromaLeaf += sse * c.splitT / j.splitT
+			chromaLeaf += sse * c.splitT / j.splitT * wt
 			if bsm4ChromaInhDev > 0 {
 				// Only chroma that is uniform over the node may be shared.
 				n := float64(area)
@@ -279,14 +281,15 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 			if area != w*h {
 				f = bsm4SplitFactor(area)
 			}
-			test = st.exceeds(area, c.splitT*f, c.splitD*f)
+			ft, fd := f/wt, f/math.Sqrt(wt)
+			test = st.exceeds(area, c.splitT*ft, c.splitD*fd)
 			for k, j := range c.joint {
-				test = test || bsm4JointChromaTest && cst[k].exceeds(area, j.splitT*f, j.splitD*f)
+				test = test || bsm4JointChromaTest && cst[k].exceeds(area, j.splitT*ft, j.splitD*fd)
 			}
 		}
 		if btcOK {
-			if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam, c.rects != nil); ok {
-				lumaLeaf, node.btc = lumaLeaf+cost, true
+			if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam/wt, c.rects != nil); ok {
+				lumaLeaf, node.btc = lumaLeaf+cost*wt, true
 			}
 		}
 		node.costL = lumaLeaf
@@ -760,6 +763,15 @@ func (c *bsm3Coder) planeStats(p, x, y, w, h int) splitStats {
 		}
 	}
 	return st
+}
+
+// preparePlanStats builds the statistics tables of the tile at (tx, ty)
+// for planning; a tile of classic cells only needs none.
+func (c *bsm3Coder) preparePlanStats(tx, ty int) {
+	if !bsm4UseRectTable || c.noisyCells == ^uint64(0) && tx+bsm3Tile <= c.ch.w && ty+bsm3Tile <= c.ch.h {
+		return
+	}
+	c.buildRectStats(tx, ty)
 }
 
 // rectStats returns plane p's statistics of the block (x, y, cw, ch) with

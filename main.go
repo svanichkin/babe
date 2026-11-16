@@ -18,7 +18,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, "Usage:\n  babe <input-image> [quality] [bw] [-smooth [-thin] [-hybrid] [-minside=N] [-bsm3|-bsm2] [-optimize none|nolines|lines|8_4 4_2 ...]] [-glyphs-only] [-vertices] [-grain[=X]] [decoded.png]\n  babe <input.babe> [-smooth] [-glyphs-only] [-vertices] [-grain=X] [-postfilter]\n")
+		fmt.Fprint(os.Stderr, "Usage:\n  babe <input-image> [quality] [bw] [-smooth [-thin] [-hybrid] [-minside=N] [-bsm3|-bsm2] [-optimize none|nolines|lines|8_4 4_2 ...]] [-glyphs-only] [-vertices] [-grain[=X]] [-cblur=N] [-seam=N] [decoded.png]\n  babe <input.babe> [-smooth] [-glyphs-only] [-vertices] [-grain=X] [-cblur=N] [-seam=N] [-postfilter]\n")
 		os.Exit(1)
 	}
 	inputPath := os.Args[1]
@@ -42,7 +42,9 @@ func main() {
 			case "-vertices":
 				vertices = true
 			default:
-				parseGrain(a)
+				if !parseDecodeTuning(a) {
+					parseGrain(a)
+				}
 			}
 		}
 		showVertices = vertices
@@ -73,13 +75,20 @@ func main() {
 	fast := true
 	vertices := false
 	minSide := 0
+	curvesLevel := 0
+	curveCells := 0
+	stats := false
+	curveOuter := false
+	var hybBlocks [2]int
+	nohmask := false
+	curveW := 0.0
+	curveWL := 0
 	hybrid := false
 	cchroma := false
 	cctx := false
 	hmask := false
 	hcchroma := false
 	hcompact := false
-	cx, cxmask, cxpred := false, false, false
 	csolid := 0.0
 	grain := false
 	decodeOutPath := ""
@@ -130,6 +139,18 @@ func main() {
 				hcchroma = true
 				continue
 			}
+			if a == "-nohmask" {
+				nohmask = true
+				continue
+			}
+			if a == "-stats" {
+				stats = true
+				continue
+			}
+			if a == "-curveout" {
+				curveOuter = true
+				continue
+			}
 			if a == "-hmask" {
 				hmask = true
 				continue
@@ -138,14 +159,41 @@ func main() {
 				cctx = true
 				continue
 			}
-			if a == "-cx" || a == "-cxmask" || a == "-cxpred" {
-				cx = true
-				cxmask = cxmask || a == "-cxmask"
-				cxpred = cxpred || a == "-cxpred"
-				continue
-			}
 			if v, ok := strings.CutPrefix(a, "-csolid="); ok {
 				csolid, _ = strconv.ParseFloat(v, 64)
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-hblock="); ok {
+				// M[:S]: the glyph layer's macroblock and small block sides.
+				ms, ss, _ := strings.Cut(v, ":")
+				m, _ := strconv.Atoi(ms)
+				s := m
+				if ss != "" {
+					s, _ = strconv.Atoi(ss)
+				}
+				if !ValidHybridBlocks(m, s) {
+					fmt.Fprintln(os.Stderr, "-hblock: M of 2, 4 or 8, S dividing it")
+					os.Exit(1)
+				}
+				hybBlocks = [2]int{m, s}
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-curvew="); ok {
+				// W[:L]: the weight and the curves' level (default 4).
+				ws, ls, _ := strings.Cut(v, ":")
+				curveW, _ = strconv.ParseFloat(ws, 64)
+				curveWL, _ = strconv.Atoi(ls)
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-curvecells="); ok {
+				curveCells, _ = strconv.Atoi(v)
+				continue
+			}
+			if parseDecodeTuning(a) {
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-curves="); ok {
+				curvesLevel, _ = strconv.Atoi(v)
 				continue
 			}
 			if v, ok := strings.CutPrefix(a, "-minside="); ok {
@@ -175,6 +223,18 @@ func main() {
 		encoder.Fast = fast
 		// -minside=N: no luma block side below N (2, 4, 8, 16 or 32).
 		encoder.MinSide = minSide
+		// -curves=N (experimental, 1 to 4): edges coded as curves.
+		encoder.Curves = curvesLevel
+		// -curvecells=N (experimental): the cells the edge curves of level N
+		// pass through are coded as glyphs (the hybrid's classic layer).
+		encoder.CurveCells = curveCells
+		// -curvew=W (experimental): tree errors on edge curves weigh W times.
+		encoder.CurveWeight, encoder.CurveWeightLevel = curveW, curveWL
+		// -curveout: only the outer edge curves (for -curves, -curvecells,
+		// -curvew).
+		encoder.CurveOuter = curveOuter
+		// -hblock=M[:S]: the glyph layer's macroblock and small block sides.
+		encoder.HybridBlocks = hybBlocks
 		// -hybrid: noisy 8x8 blocks coded as glyphs without the search.
 		encoder.Hybrid = hybrid
 		// -cchroma (experimental, classic mode): one solid value per chroma
@@ -187,17 +247,14 @@ func main() {
 		encoder.ClassicCtx = cctx
 		// -hybrid also turns on -hmask (masks of the classic cells' blocks of
 		// 4 and 8 at half resolution), -hcchroma and -hcompact.
-		encoder.HybridHalfMask = hmask || hybrid
+		// -nohmask: full masks even so.
+		encoder.HybridHalfMask = (hmask || hybrid || curveCells > 0) && !nohmask
 		// -hcchroma (experimental, -hybrid): one chroma value per classic
 		// macroblock.
-		encoder.HybridFlatChroma = hcchroma || hybrid
+		encoder.HybridFlatChroma = hcchroma || hybrid || curveCells > 0
 		// -hcompact (experimental, -hybrid): the cell map and stream lengths
 		// coded compactly.
-		encoder.HybridCompact = hcompact || hybrid
-		// -cx (experimental, classic mode): context-coded blocks (BCX1);
-		// -cxmask: mask bits in contexts of their neighbours; -cxpred:
-		// values against the drawn pixels around the block.
-		encoder.ClassicX, encoder.ClassicXMask, encoder.ClassicXPred = cx, cxmask, cxpred
+		encoder.HybridCompact = hcompact || hybrid || curveCells > 0
 		// -grain (or -grain=X, its strength): code a film grain model.
 		encoder.FilmGrain = grain
 	}
@@ -205,9 +262,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if stats {
+		// -stats: what the file holds; sequential, so the counts add up.
+		encoder.Parallel = false
+		SetStats(true)
+	}
 	if err := encodeToBabe(encoder, inputPath, outPath, quality, bwmode); err != nil {
 		fmt.Fprintln(os.Stderr, "encode error:", err)
 		os.Exit(1)
+	}
+	if stats {
+		SetStats(false)
+		fmt.Print(StatsReport())
 	}
 	if decodeOutPath != "" {
 		showVertices = vertices
@@ -223,7 +289,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-hmask" || arg == "-hcchroma" || arg == "-hcompact" || arg == "-cx" || arg == "-cxmask" || arg == "-cxpred" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside="))) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
@@ -353,6 +419,25 @@ func encodeToBabe(encoder *Encoder, inPath, outPath string, quality int, bwmode 
 	return nil
 }
 
+// -cblur=N and -seam=N tune the decoding of -smooth images: the radius of
+// the chroma blur (0 by the level step, the default; -1 none) and the
+// largest step smoothed as a seam around textured leaves and classic cells
+// (0 the default, 64; -1 none).
+var cliChromaBlur, cliSeam int
+
+// parseDecodeTuning reads -cblur=N and -seam=N.
+func parseDecodeTuning(a string) bool {
+	if v, ok := strings.CutPrefix(a, "-cblur="); ok {
+		cliChromaBlur, _ = strconv.Atoi(v)
+		return true
+	}
+	if v, ok := strings.CutPrefix(a, "-seam="); ok {
+		cliSeam, _ = strconv.Atoi(v)
+		return true
+	}
+	return false
+}
+
 // showVertices marks the error-split luma junctions in green when decoding.
 var showVertices bool
 
@@ -390,12 +475,14 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 	decoder := NewDecoder()
 	decoder.GlyphsOnly = glyphsOnly
 	decoder.Smooth = smooth
+	decoder.ChromaBlur, decoder.Seam = cliChromaBlur, cliSeam
 	decoder.ShowVertices = showVertices
 	dec, err := decoder.Decode(compData, postfilter)
 	if err != nil {
 		return err
 	}
 	finish := time.Since(start)
+	var outImg image.Image = dec
 
 	formatSize := func(size int64) string {
 		if size < 1024*1024 {
@@ -411,7 +498,7 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 		}
 		defer out.Close()
 
-		if err := pngEncoder.Encode(out, dec); err != nil {
+		if err := pngEncoder.Encode(out, outImg); err != nil {
 			return err
 		}
 

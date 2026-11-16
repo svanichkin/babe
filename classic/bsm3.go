@@ -112,6 +112,7 @@ type bsm3Token struct {
 type bsm3Channel struct {
 	blocks     []bsm4Block   // error-split luma: the decoded filled blocks
 	bandBlocks [][]bsm4Block // reusable per-band decode storage
+	curves     []byte        // BSM4: the edge curves' section (nil: none)
 	w, h       int
 	zero       byte     // the level nearest 128, a detail layer's zero
 	lv, gl     levelMap // levels and gradient corner levels
@@ -175,6 +176,11 @@ type bsm3Models struct {
 	btcShift [1]bitModel // textured leaf: log2 cell side
 	btcD     uintModel   // textured leaf: half difference in steps - 1
 	btcMask  [9]bitModel // two-tone leaf: mask bit by left and top bits
+	// Textured leaf mask bits (bsm4BTCCtx2) by the cell side and the left,
+	// top, top-left and top-right cells (0, 1; 2: none), outside the mask
+	// from the coded pixels there against the leaf's level. Last: the
+	// priors index the models before them.
+	btcMask2 [2][81]bitModel
 	// Hybrid classic cells: the cell flags by left and top cells, luma
 	// blocks' modes, levels, contrasts and mask bits by size class, chroma.
 }
@@ -210,6 +216,11 @@ func newBSM3Models() *bsm3Models {
 	resetBitModels(m.btcD[:])
 	resetBitModels(m.btcShift[:])
 	resetBitModels(m.btcMask[:])
+	for k := range m.btcMask2 {
+		for c := range m.btcMask2[k] {
+			m.btcMask2[k][c] = bitModel{prob: max(1024, min(64512, btcMask2Init[2+k][c])), n: btcMask2Trust}
+		}
+	}
 	resetBitModels(m.csign[:])
 	for i := range m.cmag {
 		resetBitModels(m.cmag[i][:])
@@ -417,6 +428,8 @@ type bsm3Coder struct {
 	fgOn           bool     // film grain: a factor follows each tile
 	btcOn          bool     // leaves may be textured (BTC)
 	btcFine        bool     // encoder: textures may have one-pixel cells
+	curveW         float64  // encoder: the error weight of cells on edge curves (CurveWeight)
+	curveMasks     []uint64 // encoder: those cells, per tile (nil: none)
 	minSide        int      // no block splits into a side below this (0, 1: none)
 	noisyCells     uint64   // hybrid: the tile's classic 8x8 cells
 	noisyMasks     []uint64 // hybrid: every tile's classic cells (nil: none)
@@ -526,6 +539,7 @@ func (c *bsm3Coder) avail(x, y int) bool {
 
 // codeTile codes (or decodes) the tile at (x, y).
 func (c *bsm3Coder) codeTile(x, y int) error {
+	statsCat = statOther
 	if c.kind == bsm4Split {
 		c.tileX, c.tileY = x, y
 		c.noisyCells = 0
@@ -541,9 +555,7 @@ func (c *bsm3Coder) codeTile(x, y int) error {
 			}
 			c.splitPlan.cur++
 			c.tileX, c.tileY = x, y
-			if bsm4UseRectTable {
-				c.buildRectStats(x, y)
-			}
+			c.preparePlanStats(x, y)
 			c.planSplit(x, y, bsm3Tile, bsm3Tile, 0, 0)
 			if bsm4ChromaInherit && len(c.joint) > 0 && !bsm4JointPlan {
 				c.planChroma(x, y, bsm3Tile, bsm3Tile, 0)
@@ -1059,15 +1071,25 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 		base += n
 	}
 	// BSM4: the classic layer of the hybrid (its length, 0: none).
-	var hybData []byte
+	var hybData, crvData []byte
 	if string(data[:4]) == bsm4Magic {
-		n, k := binary.Uvarint(data[base:])
+		v, k := binary.Uvarint(data[base:])
+		n := v >> 1
 		if k <= 0 || n > uint64(len(data)-base-k) {
 			return 0, 0, false, fmt.Errorf("bsm3: truncated")
 		}
 		base += k
 		hybData = data[base : base+int(n)]
 		base += int(n)
+		if v&1 != 0 {
+			n, k := binary.Uvarint(data[base:])
+			if k <= 0 || n > uint64(len(data)-base-k) {
+				return 0, 0, false, fmt.Errorf("bsm4: truncated curves")
+			}
+			base += k
+			crvData = data[base : base+int(n)]
+			base += int(n)
+		}
 	}
 	var streams [][]byte
 	if bands == 1 {
@@ -1115,6 +1137,9 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 				chans[k].lv = *pals[k]
 			}
 		}
+	}
+	if chans[0] != nil {
+		chans[0].curves = crvData
 	}
 	var masks []uint64
 	if len(hybData) > 0 {
@@ -1239,6 +1264,17 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 	for c := 2; c >= 0; c-- {
 		if (c == 0 || color) && bsmKind(string(data[:4]), data[12], c) == bsm4Split {
 			d.renderSplitCorners(d.bsm3[c], data[12]&32 != 0)
+			if c > 0 && d.ChromaBlur >= 0 {
+				// Coarse chroma levels leave coloured rectangles: blurred
+				// by three quarters of the level step (up to 6).
+				r := min(6, d.bsm3[c].lv.step*3/4)
+				if d.ChromaBlur > 0 {
+					r = d.ChromaBlur
+				}
+				if r > 0 {
+					boxBlurPlane(d.bsm3[c].rec, d.bsm3[c].w, d.bsm3[c].h, r, d.Parallel)
+				}
+			}
 		}
 	}
 	if bsm4Grain > 0 && bsmKind(string(data[:4]), data[12], 0) == bsm4Split {
@@ -1272,6 +1308,11 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 				ycc2rgba(ys, d.bsm3[1].rec[y*w:(y+1)*w], d.bsm3[2].rec[y*w:(y+1)*w], row)
 			}
 		})
+		if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
+			if err := drawCurves(c, pix, stride, w, h); err != nil {
+				return nil, err
+			}
+		}
 		if d.ShowVertices && len(d.bsm3[0].blocks) != 0 {
 			d.drawVertices(pix, stride, w, h)
 		}
@@ -1288,7 +1329,13 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 	}
 	out := d.guidedChromaOut(pix, stride, w, h)
 	grain := split && d.bsm3[0].fg.on && bsm4FilmGrain > 0
-	if out != nil && !grain {
+	if out != nil && (!grain || color) {
+		if grain {
+			// The grain into the luma plane and the filtered chroma.
+			d.addFilmGrainRows(d.bsm3[0], &d.bsm3[0].fg, true, 1, func(y int) (yr, cbr, crr []byte) {
+				return d.bsm3[0].rec[y*w : (y+1)*w], out[2*y*w : 2*y*w+w], out[2*y*w+w : 2*y*w+2*w]
+			})
+		}
 		// RGB straight from the luma plane and the filtered chroma.
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 			for y := y0; y < y1; y++ {
@@ -1313,6 +1360,11 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 			ycbcrToRGB(pix, stride, w, y0, y1, color, color)
 		})
+	}
+	if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
+		if err := drawCurves(c, pix, stride, w, h); err != nil {
+			return nil, err
+		}
 	}
 	if d.ShowVertices && len(d.bsm3[0].blocks) != 0 {
 		d.drawVertices(pix, stride, w, h)

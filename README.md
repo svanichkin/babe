@@ -108,19 +108,54 @@ same results as the Go code; other architectures and `-tags purego` use Go. Film
 `-grain` codes a model of the source's grain, `-grain=X` also sets its
 strength. `-minside=N` (2 to 32, experimental) keeps luma blocks from
 splitting below N pixels: faster, but the quality stops growing above
-about q60. `-hybrid` (experimental) codes noisy 8×8 cells with the classic mode
+about q60.
+
+Textured leaves code their masks bit by bit in contexts of the neighbouring
+cells, at the leaf's border from the pixels already decoded outside it,
+with starting probabilities learnt over a training set: 0.1-4.7% smaller
+files at the same pixels, most at q0-14. The decoder smooths small steps
+(up to 64 levels) across the borders of textured leaves and classic cells,
+and blurs coarse chroma by three quarters of its level step (up to 6
+pixels; none from about q30), which hides the coloured rectangles of large
+chroma leaves; `-cblur=N` sets that radius (`-1` none) and `-seam=N` the
+seam threshold (`-1` none), both when decoding.
+
+`-hybrid` (experimental) codes noisy 8×8 cells with the classic mode
 itself, in a layer of its own ahead of the tree (more cells count as noisy
 at higher qualities); the search plans and codes only the rest. The cells'
 masks are kept at half resolution, their chroma is one value per
 macroblock and the cell map is context coded (each also as its own key:
-`-hmask`, `-hcchroma`, `-hcompact`). On the 40 MP benchmark photo q61 it
+`-hmask`, `-hcchroma`, `-hcompact`). The masks are context coded with
+learnt starting probabilities and the neighbouring cells' masks; 8×8 masks
+within 3 bits of one of 256 frequent masks take that mask; first values are
+predicted from the decoded pixels around (2-16% smaller files).
+`-hblock=M[:S]` sets the layer's block sides (8, 4 or 2, S dividing M),
+`-nohmask` keeps full-resolution masks. On the 40 MP benchmark photo q61 it
 gives the classic mode's size and quality at about its speed; on ordinary
-photos the files are 16-68% larger than `-smooth` at the same PSNR, but
-the edges of hair and beards stay crisper at low sizes. Classic-mode
-experiments (each off by default): `-csolid=c` keeps a two-tone luma block
-only when it pays (c = 1 is best), `-cchroma` one chroma value per
-macroblock, `-cctx` and `-cx`, `-cxmask`, `-cxpred` context-coded streams
-(11-16% smaller at the same pixels, about twice as slow).
+photos the files are larger than `-smooth` at the same PSNR, but the edges
+of hair and beards stay crisper at low sizes. Classic-mode experiments
+(each off by default): `-csolid=c` keeps a two-tone luma block only when it
+pays (c = 1 is best), `-cchroma` one chroma value per macroblock, `-cctx`
+context-coded streams.
+
+Edge curves (experimental, `-smooth`): `-curves=N` (1 main to 4 detailed)
+finds the luma edges, codes them as curves with the colours on both sides
+(levels 1-3 as fixed steps and turns, level 4 as points; colours against
+the decoded tree) and draws them over the decoded image, which keeps the
+outlines of ears, noses and hair at the lowest sizes. Level 4 keeps curves
+with a luma step of at least 20 across them; `-curveout` keeps only the
+outer curves, those seen from the image's border. `-curvecells=N` codes the
+cells the curves pass through as classic glyphs instead, and `-curvew=W[:L]`
+weighs the tree's errors there W times; neither stores the curves.
+
+`-stats` prints what the file holds: its sections exactly and, inside the
+context-coded streams, each kind of symbol's share.
+
+The [hybrid audit](docs/HYBRID_AUDIT.md) measures a further pixel-preserving storage
+optimization: on `benchmark.jpg` q50, 3.7% fewer bytes, 25% less encoding
+time and 16% less decoding time, with identical pixels (three paired
+trials). It also documents the updated hybrid-layer flags and reproducible
+codec-only measurements.
 The encoder does not try a split direction that a
 table of the full search's choices (by block shape, how much each cut
 reduces the error, and quality) finds needed in under 20% of such blocks of

@@ -668,7 +668,7 @@ the same PSNR against the classic mode):
 | `-cchroma` (one chroma value per macroblock) | -2 to -3%; on 2.jpg q60-90 chroma -4 to -5 dB | same |
 | `-csolid=c` (two-tone luma only when its error saving exceeds c·step² per bit) | c=1: -1.4 to -6.4% (SSIM -0.5 to -2%); c=3: PSNR better, SSIM worse | same |
 | `-cctx` (streams coded bit by bit in contexts of the previous bits) | -2 to -9% | 2-3 times slower |
-| `-cx -cxmask -cxpred` (BCX1: the same pixels, symbols context coded in reconstruction order: mask bits by their neighbours, values against the drawn pixels around) | -11 to -16% (mask contexts -7 to -11%, prediction the rest) | about twice as slow |
+| `-cx -cxmask -cxpred` (removed 2026-11-16; BCX1: the same pixels, symbols context coded in reconstruction order: mask bits by their neighbours, values against the drawn pixels around) | -11 to -16% (mask contexts -7 to -11%, prediction the rest) | about twice as slow |
 
 In the hybrid's cells (noisy by choice) `-csolid=1` drops only 3-13% of the
 masks: -0.2 to -1.6%. Then (bytes at the same PSNR against the hybrid
@@ -687,3 +687,119 @@ the cells; the tree spends about 0.1 elsewhere); benchmark.jpg q30 4.25 ->
 edges of hair and beard crisper than -smooth at the same size, though its
 PSNR is 0.6 dB lower. The three are now what -hybrid does on the command
 line; speed as before.
+
+### Hybrid storage and hot loops (2026-11-15)
+
+Kept: implied flat-chroma streams, within-block contrast for the second
+level, exact 2×2 arithmetic, bit-mask cell intersection, incremental delta
+decode and preallocated layer/container output. On benchmark.jpg q50:
+19,922,891 → 19,178,388 B, identical pixels; median encode 452.22 → 337.70 ms,
+decode 350.44 → 292.77 ms, allocation traffic 381.82 → 219.68 MB per cycle.
+The encoder receives JPEG-decoded YCbCr directly, as the CLI does.
+Three alternating process pairs × three warmed cycles each.
+
+[Audit, format notes and raw data](HYBRID_AUDIT.md). No size regressions
+or pixel changes on 1.jpg/3.jpg/4.jpg at q0/10/50/80/99. Spatial median
+prediction for flat chroma was probed but not integrated (only ~109 KB
+saved on the 20 MB target; speed benefit unproven).
+
+### Assembly audit (2026-11-15)
+
+Kept only integer NEON seven-tap sums with rolling source vectors and
+adjacent-pair reuse. Exact sums, unchanged files and decoded pixels.
+Rejected the analogous float load rewrite (slower on long rows) and early
+guided-fit division (full-cycle benefit unproven). The local integer
+kernel improves; a full-codec speedup is not established under the observed
+timing variation. [Measurements and next targets](ASM_AUDIT.md).
+
+### Half-resolution planning (removed, 2026-11-15)
+
+A first `-coarse[=8|16|32]` planned large blocks from 2×2 sums of the
+original, returning to full resolution near fine detail. It gave no speed
+or size win on benchmark.jpg q50 hybrid (thresholds 16/32 bit-identical,
+8 changed pixels at the same length) and was removed.
+[Its design and measurements](COARSE_EXPERIMENT.md).
+
+### Reduced image by quality (`-coarse`, removed 2026-11-15)
+
+The encoder reduces the planes by area to each side times 0.5 + 0.5·t,
+t = min(q, 30)/30, codes them at q + 10·(1 − t) and stores the original size
+after the palettes (one number, 0 without); the decoder enlarges the RGB
+image by Catmull-Rom cubics. 4 photos, PSNR at the same size against
+-smooth:
+
+| | q0-q15 | q20-q25 | q30 on |
+|---|---|---|---|
+| lift 0 | -0.4 to +0.5 dB | -0.3 to +0.2 | identical |
+| lift 10 (kept) | +0.1 to +0.55 (4.jpg q0 -0.13) | -0.3 to +0.03 | identical |
+| lift 20 | +0.04 to +0.53 | -0.3 to -0.1 | identical |
+
+Reducing up to q99 (each side 0.5 + 0.5·q/99) cost 2-6.6 dB at q80-q90:
+detail lost to the reduction is not recovered at any quality. By eye at
+q0 (4.jpg, 0.25 KB) the face, eye and beard are recognizable where the
+full-size image at the same size is blurred blocks. Removed at the user's
+request: no visible gain at the sizes that matter.
+
+### Lost ear and nose at ~750 B (2026-11-15/16)
+
+An older version (Nov 13) kept the ear and nose of 4.jpg at ~750 B. Edge
+glyphs and weighting (`-edge`), wedges (`-wedge`), textured planes
+(`-texplane`), edge cells (`-hedge`), drawing textured leaves over the
+gradient (decoder only, -1 dB; encoder side `-texsurf`, +8-10% bytes), a cap
+on textured leaf area (128 px: ear back, up to +9.8% bytes on local photos)
+and a penalty on large high-contrast textures (`-texpen`) were all tried and
+removed. Bisecting found the dark blob on the ear is a large textured leaf
+drawn flat. 45-degree rotation before coding (`-rot45`) and denoising before
+coding (`-denoise`: noise costs 1-5% at q0-20, 5-20% at q40-60) were measured
+and removed.
+
+### Edge curves (`-curves=N`, experimental, 2026-11-16)
+
+Canny edges on luma, linked into chains, coded as curves with their side
+colours (a section after the hybrid layer, flagged by the low bit of its
+length) and drawn over the decoded image by screened diffusion of the
+side colours' differences (band of 12 + 4/sqrt(alpha) px, alpha 0.02).
+Curves keep outlines (ear, nose, hair) that the tree loses at the lowest
+sizes, at a lower PSNR than the tree of the same size (2-4.7 dB). Kept:
+colours only every 12 px of curve and against the decoded tree, coordinates
+on a 2 px grid (levels 1-3), level 4 at full precision with a luma-step
+filter of 20, turtle curves (fixed 5 px steps, turns in the context of the
+last, chain smoothed over ±3 px) for levels 1-3: L3 1.36 → 0.74 KB.
+Rejected: octant contexts, spline-aware point choice, joining chains, a
+trained palette of turn chunks (±1%: the adaptive turn model already learns
+them). Sizes on 4.jpg q0: L1 0.45 KB, L2 0.62, L3 0.74, L4 2.07 (all
+outer only with `-curveout`: 1.36). Open: float drawing (make integer),
+thresholds in pixels (too many curves on large photos), side colours are
+half the curve bytes.
+
+Curve cells (`-curvecells=N`): the cells crossed by the curves coded as
+hybrid glyphs, the curves not stored; blockier than the curves. Curve
+weight (`-curvew=W[:L]`): the tree's errors there weigh W times; cleaner
+faces at q5, worse elsewhere, -0.7 to -3 dB.
+
+### Glyph layer coding (2026-11-16)
+
+Masks of the classic layer context coded (position and left/top/top-left/
+top-right bits, learnt starting probabilities, the neighbouring cells'
+masks), 8x8 half masks within 3 bits of one of 256 frequent masks snapped
+to it (−8 to −13% at q0, −0.14 to −0.19 dB), first values predicted from
+the decoded pixels around (JPEG-LS median; blocks of 4 and more context
+coded in a sixth stream, smaller ones as bytes): −2.5 to −16% on
+`-curvecells`, −0.6 to −9.7% on `-hybrid`, identical pixels; decoding +11%
+at q60 (many 1x1 and 2x2 values). Boundary curves instead of masks: 10.1 vs
+10.35 bits for the 47% of masks that have one boundary, so not done.
+Classic mode, measured only: the same mask model would save 3-7% of the
+file at q10-50.
+
+### Textured leaf masks, seams and chroma (2026-11-16)
+
+Textured leaf masks in contexts of four neighbours and the cell side, at the
+leaf's border from the decoded pixels outside against the leaf's level,
+with starting probabilities learnt per level-step class: −0.1 to −4.7% of
+the file, identical pixels, no speed change. Luma level contexts by edge
+activity (+0.1 to +0.8%) and split flags by which neighbour splits deeper
+(±0.4%) did not help. Decoder: small steps (up to 64) across textured leaf
+and classic cell borders smoothed (`-seam=N`), coarse chroma blurred by
+3/4 of its level step up to 6 px (`-cblur=N`; the coloured rectangles of
+large chroma leaves), PSNR equal or +0.05 dB, decoding +1.7 ms per 2 MP at
+q≤20. `-stats` reports a file's parts.

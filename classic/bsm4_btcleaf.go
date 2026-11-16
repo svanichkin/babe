@@ -59,6 +59,27 @@ func (m *texMask) orBits(t int, v uint64, n int) {
 	}
 }
 
+// bsm4BTCCtx2 codes textured leaf masks in the richer contexts (btcMask2).
+const bsm4BTCCtx2 = true
+
+// btcStepClass is the class of a level step for btcMask2Init: 1-4, 5-8,
+// 9-16, more.
+func btcStepClass(step int) int {
+	switch {
+	case step <= 4:
+		return 0
+	case step <= 8:
+		return 1
+	case step <= 16:
+		return 2
+	}
+	return 3
+}
+
+// btcMask2Trust is how many observations the trained starting
+// probabilities of btcMask2 count as.
+const btcMask2Trust = 8
+
 // btcEligible reports whether a w x h leaf may be textured.
 func btcEligible(w, h int) bool {
 	a := w * h
@@ -330,6 +351,7 @@ func (c *bsm3Coder) btcBlurFit(x, y, w, h int, v byte, k int, mask texMask, st f
 // is textured (want, encoder), its cell size, contrast and mask, and draws
 // it; it reports whether the leaf is textured.
 func (c *bsm3Coder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
+	statsCat = statTexture
 	var f btcFit
 	if c.sc.e != nil && want {
 		f, _, want = c.btcBest(x, y, w, h, v, math.Inf(1), c.splitT*c.splitRate, false)
@@ -338,6 +360,7 @@ func (c *bsm3Coder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
 	if c.sc.bit(&c.m.btcLeaf[btcCtx(w*h)], flag) == 0 {
 		return false, nil
 	}
+	statsCat = statTexHead
 	// The cell side: 1 or 2 pixels.
 	k := int(c.sc.bit(&c.m.btcShift[0], uint32(f.k)))
 	gx, gy, ok := btcGrid(w, h, k)
@@ -348,18 +371,43 @@ func (c *bsm3Coder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
 	if dq > 255 {
 		return false, errCtxStream
 	}
+	statsCat = statTexMask
 	var mask texMask
+	s := 1 << k
+	// out is a cell outside the mask at cell coordinates (i, j): from the
+	// coded pixel there, 1 when above the leaf's level, 2 when not coded.
+	out := func(i, j int) int {
+		px, py := x+i*s, y+j*s
+		if !c.avail(px, py) {
+			return 2
+		}
+		return b2i(c.ch.rec[py*c.ch.w+px] > v)
+	}
 	for j := 0; j < gy; j++ {
 		for i := 0; i < gx; i++ {
 			t := j*gx + i
-			left, top := 2, 2
-			if i > 0 {
-				left = int(mask.get(t - 1))
+			if !bsm4BTCCtx2 {
+				left, top := 2, 2
+				if i > 0 {
+					left = int(mask.get(t - 1))
+				}
+				if j > 0 {
+					top = int(mask.get(t - gx))
+				}
+				if c.sc.bit(&c.m.btcMask[left*3+top], uint32(f.mask.get(t))) != 0 {
+					mask.set(t)
+				}
+				continue
 			}
-			if j > 0 {
-				top = int(mask.get(t - gx))
+			at := func(di, dj int) int {
+				ii, jj := i+di, j+dj
+				if ii >= 0 && jj >= 0 && ii < gx {
+					return int(mask.get(jj*gx + ii))
+				}
+				return out(ii, jj)
 			}
-			if c.sc.bit(&c.m.btcMask[left*3+top], uint32(f.mask.get(t))) != 0 {
+			ctx := ((at(-1, 0)*3+at(0, -1))*3+at(-1, -1))*3 + at(1, -1)
+			if c.sc.bit(&c.m.btcMask2[k][ctx], uint32(f.mask.get(t))) != 0 {
 				mask.set(t)
 			}
 		}

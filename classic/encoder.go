@@ -76,6 +76,25 @@ type Encoder struct {
 	BTCLeaves bool
 	// BTCFine also allows one-pixel cells: more detail, sharper and noisier.
 	BTCFine bool
+	// Curves (experimental, -curves=N, 1 to 4) codes the edges as curves
+	// with their side colours, drawn over the decoded image (bsm4_curves.go).
+	Curves int
+	// CurveCells (experimental, -curvecells=N) codes the cells the edge
+	// curves of level N pass through by the hybrid's classic layer (glyphs);
+	// the curves are not stored.
+	CurveCells int
+	// CurveWeight (experimental, -curvew=W[:L]) weighs the tree's errors W times
+	// in the cells the edge curves (of level 4) pass through, so the tree
+	// splits finer along edges; the curves are not stored.
+	CurveWeight float64
+	// CurveWeightLevel is the level (1 to 4) of those curves (0: 4).
+	CurveWeightLevel int
+	// CurveOuter (-curveout) keeps the outer edge curves alone, those seen
+	// from the image's border, for Curves, CurveCells and CurveWeight.
+	CurveOuter bool
+	// HybridBlocks (-hblock=M[:S]) sets the classic layer's macroblock and
+	// small block sides (zero: by quality; see ValidHybridBlocks).
+	HybridBlocks [2]int
 	// ClassicChroma (experimental) codes the classic mode's chroma as one
 	// solid value per macroblock: no two-tone chroma blocks.
 	ClassicChroma bool
@@ -88,11 +107,6 @@ type Encoder struct {
 	// adaptive context models: bits by the bits before them, values by the
 	// magnitude of the one before (each stream keeps its smallest packing).
 	ClassicCtx bool
-	// ClassicX (experimental) writes the classic mode's blocks with context
-	// coding (BCX1, see classic_x.go); ClassicXMask codes the mask bits in
-	// contexts of their neighbours, ClassicXPred the values against the
-	// drawn pixels around the block. Either implies ClassicX.
-	ClassicX, ClassicXMask, ClassicXPred bool
 	// HybridHalfMask stores the masks of the hybrid's classic blocks of 4
 	// and 8 pixels at half resolution (a bit per 2x2 square). The command
 	// line's -hybrid turns it on, with HybridFlatChroma and HybridCompact.
@@ -101,7 +115,9 @@ type Encoder struct {
 	// classic cells as one solid value per macroblock.
 	HybridFlatChroma bool
 	// HybridCompact codes the hybrid's cell map a bit per
-	// cell in contexts and its stream lengths shorter.
+	// cell in contexts and its stream lengths shorter. It also stores the
+	// second level as within-block contrast and omits implied flat-chroma
+	// streams. These flags require an updated hybrid decoder.
 	HybridCompact bool
 	// Fast plans BSM4 without ternary (1:2:1) splits: about 1.5x faster
 	// encoding for about 3-8% more bytes.
@@ -526,9 +542,6 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		extractYCbCrPlanesInto(img, e.yPlane, e.cbPlane, e.crPlane)
 	} else {
 		extractYCbCrPlanesIntoSerial(img, e.yPlane, e.cbPlane, e.crPlane)
-	}
-	if (e.ClassicX || e.ClassicXMask || e.ClassicXPred) && encQuality != 100 && !e.SparseCorners && !e.LargeGradients {
-		return e.encodeClassicX(w, h, !encodeBW)
 	}
 	// Lossy -smooth images use the BSM3 quadtree; q100 stays lossless.
 	if (e.SparseCorners || e.LargeGradients) && !e.LegacySmooth && !e.LegacyBSM2 && encQuality != 100 {

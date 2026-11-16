@@ -1,0 +1,1531 @@
+{
+  "method": "CLI-equivalent decoded YCbCr input; no PNG or source loading in timings. Primary: 3 shuffled trials, 3 warmed codec cycles per process; secondary: 3 warmed cycles per setting. Size and PSNR at equal q, not matched file size.",
+  "primary": [
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219835632,
+          "cpu_ms": 2913.813,
+          "cycle_ms": 562.263417,
+          "decode_ms": 244.433125,
+          "encode_ms": 317.830292
+        },
+        {
+          "alloc_bytes": 219844464,
+          "cpu_ms": 2844.210000000001,
+          "cycle_ms": 482.319291,
+          "decode_ms": 251.763791,
+          "encode_ms": 230.5555
+        },
+        {
+          "alloc_bytes": 219825120,
+          "cpu_ms": 2814.513000000001,
+          "cycle_ms": 493.6245,
+          "decode_ms": 244.8485,
+          "encode_ms": 248.776
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 1
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "3351dd99a195495c342ab5a3b3f8c7202fc7dc726d06bdb0b6d7525e4e9db4d2",
+      "procs": 8,
+      "psnr": 34.10859992776343,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219836544,
+          "cpu_ms": 2906.7690000000002,
+          "cycle_ms": 539.777834,
+          "decode_ms": 255.996042,
+          "encode_ms": 283.781792
+        },
+        {
+          "alloc_bytes": 219843936,
+          "cpu_ms": 2792.702000000001,
+          "cycle_ms": 744.914,
+          "decode_ms": 265.133209,
+          "encode_ms": 479.780791
+        },
+        {
+          "alloc_bytes": 219840048,
+          "cpu_ms": 2937.272000000001,
+          "cycle_ms": 496.859458,
+          "decode_ms": 247.01575,
+          "encode_ms": 249.843708
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "84e86a3f07244d1adba985e6c2247897eaee22446bc9e5c4415a597812b8f2ad",
+      "width": 5152,
+      "trial": 1
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219687376,
+          "cpu_ms": 2933.1730000000007,
+          "cycle_ms": 491.482626,
+          "decode_ms": 254.761209,
+          "encode_ms": 236.721417
+        },
+        {
+          "alloc_bytes": 219692192,
+          "cpu_ms": 2932.3370000000004,
+          "cycle_ms": 724.487875,
+          "decode_ms": 473.606083,
+          "encode_ms": 250.881792
+        },
+        {
+          "alloc_bytes": 219700672,
+          "cpu_ms": 2960.9359999999997,
+          "cycle_ms": 649.104626,
+          "decode_ms": 254.481834,
+          "encode_ms": 394.622792
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 1
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219828944,
+          "cpu_ms": 2865.763,
+          "cycle_ms": 453.684208,
+          "decode_ms": 234.062958,
+          "encode_ms": 219.62125
+        },
+        {
+          "alloc_bytes": 219827392,
+          "cpu_ms": 2957.5499999999993,
+          "cycle_ms": 488.386791,
+          "decode_ms": 240.560833,
+          "encode_ms": 247.825958
+        },
+        {
+          "alloc_bytes": 219841488,
+          "cpu_ms": 2866.4339999999993,
+          "cycle_ms": 484.690458,
+          "decode_ms": 249.706,
+          "encode_ms": 234.984458
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 1
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219842920,
+          "cpu_ms": 2847.1449999999995,
+          "cycle_ms": 599.931,
+          "decode_ms": 374.770583,
+          "encode_ms": 225.160417
+        },
+        {
+          "alloc_bytes": 219821856,
+          "cpu_ms": 2866.6949999999997,
+          "cycle_ms": 468.829,
+          "decode_ms": 241.477417,
+          "encode_ms": 227.351583
+        },
+        {
+          "alloc_bytes": 219824064,
+          "cpu_ms": 2929.1399999999994,
+          "cycle_ms": 468.37525,
+          "decode_ms": 246.692792,
+          "encode_ms": 221.682458
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 2
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "3351dd99a195495c342ab5a3b3f8c7202fc7dc726d06bdb0b6d7525e4e9db4d2",
+      "procs": 8,
+      "psnr": 34.10859992776343,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219820336,
+          "cpu_ms": 2876.009,
+          "cycle_ms": 466.230292,
+          "decode_ms": 237.27225,
+          "encode_ms": 228.958042
+        },
+        {
+          "alloc_bytes": 219839408,
+          "cpu_ms": 2728.151,
+          "cycle_ms": 587.074667,
+          "decode_ms": 334.776875,
+          "encode_ms": 252.297792
+        },
+        {
+          "alloc_bytes": 219836880,
+          "cpu_ms": 3060.25,
+          "cycle_ms": 734.359959,
+          "decode_ms": 383.115792,
+          "encode_ms": 351.244167
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "84e86a3f07244d1adba985e6c2247897eaee22446bc9e5c4415a597812b8f2ad",
+      "width": 5152,
+      "trial": 2
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219698288,
+          "cpu_ms": 3170.3320000000003,
+          "cycle_ms": 689.874541,
+          "decode_ms": 336.841583,
+          "encode_ms": 353.032958
+        },
+        {
+          "alloc_bytes": 219672848,
+          "cpu_ms": 2775.7790000000005,
+          "cycle_ms": 493.363916,
+          "decode_ms": 259.253291,
+          "encode_ms": 234.110625
+        },
+        {
+          "alloc_bytes": 219680880,
+          "cpu_ms": 2800.643,
+          "cycle_ms": 528.744125,
+          "decode_ms": 289.384,
+          "encode_ms": 239.360125
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 2
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219844456,
+          "cpu_ms": 2951.3410000000003,
+          "cycle_ms": 509.540625,
+          "decode_ms": 242.635458,
+          "encode_ms": 266.905167
+        },
+        {
+          "alloc_bytes": 219830832,
+          "cpu_ms": 2848.2110000000002,
+          "cycle_ms": 478.406542,
+          "decode_ms": 240.524,
+          "encode_ms": 237.882542
+        },
+        {
+          "alloc_bytes": 219818368,
+          "cpu_ms": 2818.7960000000003,
+          "cycle_ms": 528.151833,
+          "decode_ms": 275.692083,
+          "encode_ms": 252.45975
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 2
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219824048,
+          "cpu_ms": 2917.638,
+          "cycle_ms": 450.640833,
+          "decode_ms": 232.43725,
+          "encode_ms": 218.203583
+        },
+        {
+          "alloc_bytes": 219838224,
+          "cpu_ms": 2880.193000000001,
+          "cycle_ms": 636.240709,
+          "decode_ms": 386.740917,
+          "encode_ms": 249.499792
+        },
+        {
+          "alloc_bytes": 219832800,
+          "cpu_ms": 2792.6669999999995,
+          "cycle_ms": 720.876541,
+          "decode_ms": 398.399125,
+          "encode_ms": 322.477416
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 3
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219844128,
+          "cpu_ms": 2797.3549999999996,
+          "cycle_ms": 581.001167,
+          "decode_ms": 327.544833,
+          "encode_ms": 253.456334
+        },
+        {
+          "alloc_bytes": 219818736,
+          "cpu_ms": 2859.7249999999995,
+          "cycle_ms": 504.967,
+          "decode_ms": 246.157917,
+          "encode_ms": 258.809083
+        },
+        {
+          "alloc_bytes": 219836528,
+          "cpu_ms": 2990.567000000001,
+          "cycle_ms": 513.207041,
+          "decode_ms": 235.206125,
+          "encode_ms": 278.000916
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 3
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "3351dd99a195495c342ab5a3b3f8c7202fc7dc726d06bdb0b6d7525e4e9db4d2",
+      "procs": 8,
+      "psnr": 34.10859992776343,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219838464,
+          "cpu_ms": 2912.0789999999997,
+          "cycle_ms": 478.176125,
+          "decode_ms": 241.303125,
+          "encode_ms": 236.873
+        },
+        {
+          "alloc_bytes": 219826432,
+          "cpu_ms": 2841.8009999999995,
+          "cycle_ms": 459.68,
+          "decode_ms": 244.543,
+          "encode_ms": 215.137
+        },
+        {
+          "alloc_bytes": 219826416,
+          "cpu_ms": 2929.5650000000005,
+          "cycle_ms": 484.938542,
+          "decode_ms": 238.531917,
+          "encode_ms": 246.406625
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "84e86a3f07244d1adba985e6c2247897eaee22446bc9e5c4415a597812b8f2ad",
+      "width": 5152,
+      "trial": 3
+    },
+    {
+      "arch": "arm64",
+      "bytes": 19178388,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 7728,
+      "hybrid": true,
+      "input": "benchmark.jpg",
+      "input_pixels": "b3f225bbc5e06e3faba0d54655eeea0fa5ec28300acf517730062f29bd3365fa",
+      "os": "darwin",
+      "pixels": "a4911195ff84c582f4c8a78b458a4b8da547dabe00d80edb466af648ca76ead4",
+      "procs": 8,
+      "psnr": 34.10859963253813,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 219690368,
+          "cpu_ms": 2923.9349999999995,
+          "cycle_ms": 457.304792,
+          "decode_ms": 236.506,
+          "encode_ms": 220.798792
+        },
+        {
+          "alloc_bytes": 219685712,
+          "cpu_ms": 2878.986000000001,
+          "cycle_ms": 503.107708,
+          "decode_ms": 285.796542,
+          "encode_ms": 217.311166
+        },
+        {
+          "alloc_bytes": 219674176,
+          "cpu_ms": 2923.030999999999,
+          "cycle_ms": 459.472542,
+          "decode_ms": 233.822375,
+          "encode_ms": 225.650167
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "b9ae013f1490eeb30c2c00269ceb1aa1308a535c69c3c7dac526bfeb44be608c",
+      "width": 5152,
+      "trial": 3
+    }
+  ],
+  "secondary": [
+    {
+      "arch": "arm64",
+      "bytes": 3267,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 572,
+      "hybrid": false,
+      "input": "1.jpg",
+      "input_pixels": "65f6599d38b9a1c6cb785a81ab053863c1dc999371b6f2c478f10f3e181832a3",
+      "os": "darwin",
+      "pixels": "a4b907b3705abdd64f050aed80944cac199aa1b54b16c35fee604ba06888817c",
+      "procs": 8,
+      "psnr": 24.621183097002067,
+      "q": 10,
+      "rounds": [
+        {
+          "alloc_bytes": 1075248,
+          "cpu_ms": 32.875,
+          "cycle_ms": 6.994333,
+          "decode_ms": 2.694958,
+          "encode_ms": 4.299375
+        },
+        {
+          "alloc_bytes": 1086808,
+          "cpu_ms": 32.292,
+          "cycle_ms": 7.436584,
+          "decode_ms": 2.677042,
+          "encode_ms": 4.759542
+        },
+        {
+          "alloc_bytes": 1068416,
+          "cpu_ms": 33.387,
+          "cycle_ms": 6.769083,
+          "decode_ms": 2.581542,
+          "encode_ms": 4.187541
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "13c0cda49cccb3ad82eed0034b4edde116681485967165cdaa0b92dd45621fa1",
+      "width": 800
+    },
+    {
+      "arch": "arm64",
+      "bytes": 3260,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 572,
+      "hybrid": false,
+      "input": "1.jpg",
+      "input_pixels": "65f6599d38b9a1c6cb785a81ab053863c1dc999371b6f2c478f10f3e181832a3",
+      "os": "darwin",
+      "pixels": "855c317aa089937bfe2aba69e9a2f27a8b06e55de918faaef71a59c702681ff6",
+      "procs": 8,
+      "psnr": 24.61730278535359,
+      "q": 10,
+      "rounds": [
+        {
+          "alloc_bytes": 1221376,
+          "cpu_ms": 35.273,
+          "cycle_ms": 7.6975,
+          "decode_ms": 2.546,
+          "encode_ms": 5.1515
+        },
+        {
+          "alloc_bytes": 1221008,
+          "cpu_ms": 33.527,
+          "cycle_ms": 7.873625,
+          "decode_ms": 2.573667,
+          "encode_ms": 5.299958
+        },
+        {
+          "alloc_bytes": 1217424,
+          "cpu_ms": 35.32300000000001,
+          "cycle_ms": 7.695875,
+          "decode_ms": 2.49225,
+          "encode_ms": 5.203625
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "7a4d152b0a7bc4c79a27616a744fd28402991cec8317f25ffcb12e0d8c4bae59",
+      "width": 800
+    },
+    {
+      "arch": "arm64",
+      "bytes": 3265,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 572,
+      "hybrid": false,
+      "input": "1.jpg",
+      "input_pixels": "65f6599d38b9a1c6cb785a81ab053863c1dc999371b6f2c478f10f3e181832a3",
+      "os": "darwin",
+      "pixels": "c976aad133f7926151124cfd632faebc73f61f719ad09ce2ec951e5c01bfa340",
+      "procs": 8,
+      "psnr": 24.619787603679455,
+      "q": 10,
+      "rounds": [
+        {
+          "alloc_bytes": 1228096,
+          "cpu_ms": 35.04600000000001,
+          "cycle_ms": 7.600792,
+          "decode_ms": 2.71775,
+          "encode_ms": 4.883042
+        },
+        {
+          "alloc_bytes": 1225840,
+          "cpu_ms": 34.91399999999999,
+          "cycle_ms": 7.439333,
+          "decode_ms": 2.60075,
+          "encode_ms": 4.838583
+        },
+        {
+          "alloc_bytes": 1219824,
+          "cpu_ms": 34.04900000000001,
+          "cycle_ms": 7.906,
+          "decode_ms": 2.619583,
+          "encode_ms": 5.286417
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "fb79381a988c5ed3e6fdbc31d00f39c5b49a33e1ffe5f3d36e0971dab0e826cf",
+      "width": 800
+    },
+    {
+      "arch": "arm64",
+      "bytes": 3266,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 572,
+      "hybrid": false,
+      "input": "1.jpg",
+      "input_pixels": "65f6599d38b9a1c6cb785a81ab053863c1dc999371b6f2c478f10f3e181832a3",
+      "os": "darwin",
+      "pixels": "01f174fb0be11675cba52cd96c80896a8c0a2f5620f6d3a64631881137b4f83a",
+      "procs": 8,
+      "psnr": 24.625169703464998,
+      "q": 10,
+      "rounds": [
+        {
+          "alloc_bytes": 1221568,
+          "cpu_ms": 33.784000000000006,
+          "cycle_ms": 7.578333,
+          "decode_ms": 2.647458,
+          "encode_ms": 4.930875
+        },
+        {
+          "alloc_bytes": 1221744,
+          "cpu_ms": 33.158,
+          "cycle_ms": 8.505291,
+          "decode_ms": 2.701833,
+          "encode_ms": 5.803458
+        },
+        {
+          "alloc_bytes": 1218528,
+          "cpu_ms": 33.854,
+          "cycle_ms": 7.7695,
+          "decode_ms": 2.652,
+          "encode_ms": 5.1175
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "fe48eeda1d16f309d0e47acbadcef77744abd99085cf341eccaf135aa7f9464a",
+      "width": 800
+    },
+    {
+      "arch": "arm64",
+      "bytes": 31706,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 572,
+      "hybrid": false,
+      "input": "1.jpg",
+      "input_pixels": "65f6599d38b9a1c6cb785a81ab053863c1dc999371b6f2c478f10f3e181832a3",
+      "os": "darwin",
+      "pixels": "0bf990128a7b6966b9f0605dc6b4eeaee2f684a7fbc6da8a7ef82e0aec9a85b2",
+      "procs": 8,
+      "psnr": 31.915670327015114,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 5402632,
+          "cpu_ms": 106.662,
+          "cycle_ms": 22.160958,
+          "decode_ms": 7.832208,
+          "encode_ms": 14.32875
+        },
+        {
+          "alloc_bytes": 7846072,
+          "cpu_ms": 107.29400000000001,
+          "cycle_ms": 21.826749,
+          "decode_ms": 7.592833,
+          "encode_ms": 14.233916
+        },
+        {
+          "alloc_bytes": 5394392,
+          "cpu_ms": 110.80000000000001,
+          "cycle_ms": 21.871124,
+          "decode_ms": 7.657833,
+          "encode_ms": 14.213291
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "4786d3d08795b64f5f4890cc87d40038eb9b1df8b881d222c12a8e5727fce5c5",
+      "width": 800
+    },
+    {
+      "arch": "arm64",
+      "bytes": 31691,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 572,
+      "hybrid": false,
+      "input": "1.jpg",
+      "input_pixels": "65f6599d38b9a1c6cb785a81ab053863c1dc999371b6f2c478f10f3e181832a3",
+      "os": "darwin",
+      "pixels": "a0161fe6637e5409109d16afde33fbc57ae4a59f81d46ff2ded37902c0b8e87b",
+      "procs": 8,
+      "psnr": 31.911849557315154,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 5544552,
+          "cpu_ms": 102.549,
+          "cycle_ms": 30.137583,
+          "decode_ms": 9.959958,
+          "encode_ms": 20.177625
+        },
+        {
+          "alloc_bytes": 8002776,
+          "cpu_ms": 105.137,
+          "cycle_ms": 28.972668,
+          "decode_ms": 8.760959,
+          "encode_ms": 20.211709
+        },
+        {
+          "alloc_bytes": 5540600,
+          "cpu_ms": 116.09999999999997,
+          "cycle_ms": 29.933958,
+          "decode_ms": 10.2635,
+          "encode_ms": 19.670458
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "6295e75105ea6b667fd2a0c6b5d03acb70f79da1aee688f2d44f6f8f73a45956",
+      "width": 800
+    },
+    {
+      "arch": "arm64",
+      "bytes": 31703,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 572,
+      "hybrid": false,
+      "input": "1.jpg",
+      "input_pixels": "65f6599d38b9a1c6cb785a81ab053863c1dc999371b6f2c478f10f3e181832a3",
+      "os": "darwin",
+      "pixels": "ffb299746cfb05014e11a1917a83178b5760ec762be44e68d351cc0f4656915e",
+      "procs": 8,
+      "psnr": 31.917962209063617,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 8003368,
+          "cpu_ms": 117.44900000000001,
+          "cycle_ms": 25.525543,
+          "decode_ms": 8.591459,
+          "encode_ms": 16.934084
+        },
+        {
+          "alloc_bytes": 5543880,
+          "cpu_ms": 115.713,
+          "cycle_ms": 23.186916,
+          "decode_ms": 7.669833,
+          "encode_ms": 15.517083
+        },
+        {
+          "alloc_bytes": 5542344,
+          "cpu_ms": 112.87199999999996,
+          "cycle_ms": 22.652666,
+          "decode_ms": 8.006583,
+          "encode_ms": 14.646083
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "3a05d7c95f595c6e5a8d8d22211c16296a1f8f637038aaae4ff487e0bea44f91",
+      "width": 800
+    },
+    {
+      "arch": "arm64",
+      "bytes": 31706,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 572,
+      "hybrid": false,
+      "input": "1.jpg",
+      "input_pixels": "65f6599d38b9a1c6cb785a81ab053863c1dc999371b6f2c478f10f3e181832a3",
+      "os": "darwin",
+      "pixels": "0bf990128a7b6966b9f0605dc6b4eeaee2f684a7fbc6da8a7ef82e0aec9a85b2",
+      "procs": 8,
+      "psnr": 31.915670327015114,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 8006136,
+          "cpu_ms": 111.569,
+          "cycle_ms": 21.314666,
+          "decode_ms": 7.858958,
+          "encode_ms": 13.455708
+        },
+        {
+          "alloc_bytes": 5541704,
+          "cpu_ms": 110.30799999999996,
+          "cycle_ms": 22.370875,
+          "decode_ms": 7.530042,
+          "encode_ms": 14.840833
+        },
+        {
+          "alloc_bytes": 5552760,
+          "cpu_ms": 110.67899999999997,
+          "cycle_ms": 21.953083,
+          "decode_ms": 7.653416,
+          "encode_ms": 14.299667
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "4786d3d08795b64f5f4890cc87d40038eb9b1df8b881d222c12a8e5727fce5c5",
+      "width": 800
+    },
+    {
+      "arch": "arm64",
+      "bytes": 563,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": false,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "d6213226972604344a123b84ec30f598954344a83b109daac20f5e4bdaaa26a9",
+      "procs": 8,
+      "psnr": 26.232471797710858,
+      "q": 10,
+      "rounds": [
+        {
+          "alloc_bytes": 685664,
+          "cpu_ms": 5.209,
+          "cycle_ms": 2.043624,
+          "decode_ms": 0.960791,
+          "encode_ms": 1.082833
+        },
+        {
+          "alloc_bytes": 685360,
+          "cpu_ms": 5.172000000000001,
+          "cycle_ms": 2.029542,
+          "decode_ms": 0.953167,
+          "encode_ms": 1.076375
+        },
+        {
+          "alloc_bytes": 679008,
+          "cpu_ms": 5.199999999999999,
+          "cycle_ms": 2.010125,
+          "decode_ms": 0.939833,
+          "encode_ms": 1.070292
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "742d27cb22dfbdf092e015112908cd9c85f7b55e99bf2bce1e8fc69f77e4edfd",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 561,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": false,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "908d92c5f03f40616feeeec6bdb44b7fcd19f4f2a9abb5a43aa987af2b7d0091",
+      "procs": 8,
+      "psnr": 26.22865688794014,
+      "q": 10,
+      "rounds": [
+        {
+          "alloc_bytes": 835888,
+          "cpu_ms": 6.307,
+          "cycle_ms": 2.442167,
+          "decode_ms": 0.939375,
+          "encode_ms": 1.502792
+        },
+        {
+          "alloc_bytes": 834032,
+          "cpu_ms": 5.356000000000002,
+          "cycle_ms": 2.042084,
+          "decode_ms": 0.91675,
+          "encode_ms": 1.125334
+        },
+        {
+          "alloc_bytes": 831040,
+          "cpu_ms": 4.870999999999999,
+          "cycle_ms": 2.179209,
+          "decode_ms": 0.924125,
+          "encode_ms": 1.255084
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "1f26e339fef7374f1f240db79530a48c0248d2cf1b03ee1e4690ae4449052328",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 563,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": false,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "d6213226972604344a123b84ec30f598954344a83b109daac20f5e4bdaaa26a9",
+      "procs": 8,
+      "psnr": 26.232471797710858,
+      "q": 10,
+      "rounds": [
+        {
+          "alloc_bytes": 837920,
+          "cpu_ms": 5.825999999999999,
+          "cycle_ms": 2.098625,
+          "decode_ms": 0.951667,
+          "encode_ms": 1.146958
+        },
+        {
+          "alloc_bytes": 830304,
+          "cpu_ms": 5.5219999999999985,
+          "cycle_ms": 2.080375,
+          "decode_ms": 0.956916,
+          "encode_ms": 1.123459
+        },
+        {
+          "alloc_bytes": 831488,
+          "cpu_ms": 5.271000000000001,
+          "cycle_ms": 2.041625,
+          "decode_ms": 0.913,
+          "encode_ms": 1.128625
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "742d27cb22dfbdf092e015112908cd9c85f7b55e99bf2bce1e8fc69f77e4edfd",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 563,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": false,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "d6213226972604344a123b84ec30f598954344a83b109daac20f5e4bdaaa26a9",
+      "procs": 8,
+      "psnr": 26.232471797710858,
+      "q": 10,
+      "rounds": [
+        {
+          "alloc_bytes": 827648,
+          "cpu_ms": 6.156999999999998,
+          "cycle_ms": 2.384458,
+          "decode_ms": 0.967916,
+          "encode_ms": 1.416542
+        },
+        {
+          "alloc_bytes": 833216,
+          "cpu_ms": 5.312000000000001,
+          "cycle_ms": 2.144541,
+          "decode_ms": 0.921708,
+          "encode_ms": 1.222833
+        },
+        {
+          "alloc_bytes": 830048,
+          "cpu_ms": 5.550999999999998,
+          "cycle_ms": 2.044833,
+          "decode_ms": 0.941083,
+          "encode_ms": 1.10375
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "742d27cb22dfbdf092e015112908cd9c85f7b55e99bf2bce1e8fc69f77e4edfd",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 4834,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": false,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "bdc30ba33ff8f2271c38bc899c88e3ef179695e5b8cf31c5895f47123fb1a4d1",
+      "procs": 8,
+      "psnr": 33.09692663846935,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 3124928,
+          "cpu_ms": 18.426,
+          "cycle_ms": 5.538666,
+          "decode_ms": 1.965,
+          "encode_ms": 3.573666
+        },
+        {
+          "alloc_bytes": 3050176,
+          "cpu_ms": 17.869,
+          "cycle_ms": 5.477875,
+          "decode_ms": 2.021667,
+          "encode_ms": 3.456208
+        },
+        {
+          "alloc_bytes": 1141192,
+          "cpu_ms": 18.659,
+          "cycle_ms": 5.523917,
+          "decode_ms": 1.999875,
+          "encode_ms": 3.524042
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "0160a386feab96b356df8fa48a51f0d34929d9d86705e48a72bf6fb1de57810b",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 4834,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": false,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "2168c6012d71a3a4b5709d490ab895f2db6df88e0f081e011d8cc1fff5c23db2",
+      "procs": 8,
+      "psnr": 33.09583511660532,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 3267568,
+          "cpu_ms": 19.267999999999997,
+          "cycle_ms": 5.801833,
+          "decode_ms": 2.014041,
+          "encode_ms": 3.787792
+        },
+        {
+          "alloc_bytes": 1290256,
+          "cpu_ms": 19.040999999999997,
+          "cycle_ms": 5.309083,
+          "decode_ms": 2.09325,
+          "encode_ms": 3.215833
+        },
+        {
+          "alloc_bytes": 1281336,
+          "cpu_ms": 20.66600000000001,
+          "cycle_ms": 5.598876,
+          "decode_ms": 1.982209,
+          "encode_ms": 3.616667
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "e14ecaff8cc1efb8e6f9b7eaecc826fd55d659b1b69b756d651ad9d2ec145ecc",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 4834,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": false,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "205fa198f1eba6e89f56d2bd122d0be628b9428b3c288899ec222c32fdb7cacf",
+      "procs": 8,
+      "psnr": 33.094246446867,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 3203584,
+          "cpu_ms": 18.708000000000002,
+          "cycle_ms": 5.253125,
+          "decode_ms": 2.020833,
+          "encode_ms": 3.232292
+        },
+        {
+          "alloc_bytes": 2273744,
+          "cpu_ms": 18.953000000000003,
+          "cycle_ms": 5.176583,
+          "decode_ms": 1.909041,
+          "encode_ms": 3.267542
+        },
+        {
+          "alloc_bytes": 5185688,
+          "cpu_ms": 19.388999999999996,
+          "cycle_ms": 5.367917,
+          "decode_ms": 2.271667,
+          "encode_ms": 3.09625
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "546139d54cdcc78310d6a181a56bbee97188cde8f5b5bda43fbf18fff1cefb1f",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 4834,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": false,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "bdc30ba33ff8f2271c38bc899c88e3ef179695e5b8cf31c5895f47123fb1a4d1",
+      "procs": 8,
+      "psnr": 33.09692663846935,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 4202288,
+          "cpu_ms": 18.485999999999997,
+          "cycle_ms": 5.907917,
+          "decode_ms": 2.055209,
+          "encode_ms": 3.852708
+        },
+        {
+          "alloc_bytes": 2212840,
+          "cpu_ms": 18.881,
+          "cycle_ms": 5.895416,
+          "decode_ms": 2.342625,
+          "encode_ms": 3.552791
+        },
+        {
+          "alloc_bytes": 3265840,
+          "cpu_ms": 18.330999999999996,
+          "cycle_ms": 5.00825,
+          "decode_ms": 1.990292,
+          "encode_ms": 3.017958
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "0160a386feab96b356df8fa48a51f0d34929d9d86705e48a72bf6fb1de57810b",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 11198,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": true,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "ce7448491b2115470a6d460d0138492f6a291d1e747d9083b0bf4ff3555c618c",
+      "procs": 8,
+      "psnr": 34.14840464583093,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 4045368,
+          "cpu_ms": 15.386,
+          "cycle_ms": 4.831708,
+          "decode_ms": 2.23125,
+          "encode_ms": 2.600458
+        },
+        {
+          "alloc_bytes": 4047728,
+          "cpu_ms": 13.43,
+          "cycle_ms": 4.743916,
+          "decode_ms": 2.004083,
+          "encode_ms": 2.739833
+        },
+        {
+          "alloc_bytes": 1142800,
+          "cpu_ms": 13.923000000000002,
+          "cycle_ms": 4.834667,
+          "decode_ms": 1.9185,
+          "encode_ms": 2.916167
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "7171d6707101bac5f5a4308fdf390cd6987ad6d57acfc959bc713157b9cf6d5b",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 11198,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": true,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "dac72db67837d4ae89f31ba4b94aeb4ff2b1de8a6453a7239f053c7c3cbda69d",
+      "procs": 8,
+      "psnr": 34.15258272369324,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 5187624,
+          "cpu_ms": 15.939,
+          "cycle_ms": 5.109457,
+          "decode_ms": 2.418666,
+          "encode_ms": 2.690791
+        },
+        {
+          "alloc_bytes": 5119888,
+          "cpu_ms": 14.546,
+          "cycle_ms": 5.292458,
+          "decode_ms": 2.034542,
+          "encode_ms": 3.257916
+        },
+        {
+          "alloc_bytes": 2279088,
+          "cpu_ms": 14.063000000000002,
+          "cycle_ms": 4.917458,
+          "decode_ms": 1.946125,
+          "encode_ms": 2.971333
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "3c48844f57ba0b0e813671781f3c0a164ba27cf34a0d8546aad58eac7f1a4ae7",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 11198,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": true,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "48cade4a7103d9aa0361c08c90ea9fc19705bd48e30249c2508136c7ca9995db",
+      "procs": 8,
+      "psnr": 34.14783902030606,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 3204688,
+          "cpu_ms": 13.461000000000002,
+          "cycle_ms": 5.681375,
+          "decode_ms": 2.207625,
+          "encode_ms": 3.47375
+        },
+        {
+          "alloc_bytes": 4256472,
+          "cpu_ms": 15.628,
+          "cycle_ms": 5.145208,
+          "decode_ms": 2.098125,
+          "encode_ms": 3.047083
+        },
+        {
+          "alloc_bytes": 1275952,
+          "cpu_ms": 13.972000000000001,
+          "cycle_ms": 4.605667,
+          "decode_ms": 1.888958,
+          "encode_ms": 2.716709
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "1facf5380eeaa958ad8f9284c3e7a4eba90d572fc4b1094682d15376187eed8c",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 11198,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 320,
+      "hybrid": true,
+      "input": "4.jpg",
+      "input_pixels": "f5cd99c61c8b481f1fc986c0e3e82df40153fe1ceb27ef6f32e505096b580f4a",
+      "os": "darwin",
+      "pixels": "ce7448491b2115470a6d460d0138492f6a291d1e747d9083b0bf4ff3555c618c",
+      "procs": 8,
+      "psnr": 34.14840464583093,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 4193216,
+          "cpu_ms": 14.847000000000001,
+          "cycle_ms": 5.032,
+          "decode_ms": 2.082625,
+          "encode_ms": 2.949375
+        },
+        {
+          "alloc_bytes": 5189976,
+          "cpu_ms": 14.957999999999998,
+          "cycle_ms": 5.183708,
+          "decode_ms": 2.025,
+          "encode_ms": 3.158708
+        },
+        {
+          "alloc_bytes": 2209392,
+          "cpu_ms": 15.128999999999998,
+          "cycle_ms": 5.334875,
+          "decode_ms": 2.116083,
+          "encode_ms": 3.218792
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "7171d6707101bac5f5a4308fdf390cd6987ad6d57acfc959bc713157b9cf6d5b",
+      "width": 320
+    },
+    {
+      "arch": "arm64",
+      "bytes": 175080,
+      "coarse": 0,
+      "go": "go1.27.3",
+      "height": 1080,
+      "hybrid": false,
+      "input": "3.jpg",
+      "input_pixels": "1adfbb2f19a3f4cba17d751d67771afe750ce47569fcdbabb60295a8bb2525bb",
+      "os": "darwin",
+      "pixels": "bc1145e86fbcd2b84b9c797e60de6cf7fe33e03003e60caebc4dbd178cf66909",
+      "procs": 8,
+      "psnr": 31.618258829994748,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 28566608,
+          "cpu_ms": 581.846,
+          "cycle_ms": 88.164749,
+          "decode_ms": 24.490041,
+          "encode_ms": 63.674708
+        },
+        {
+          "alloc_bytes": 28552408,
+          "cpu_ms": 584.8010000000002,
+          "cycle_ms": 102.161751,
+          "decode_ms": 28.161042,
+          "encode_ms": 74.000709
+        },
+        {
+          "alloc_bytes": 28548720,
+          "cpu_ms": 620.6009999999999,
+          "cycle_ms": 131.064834,
+          "decode_ms": 31.330917,
+          "encode_ms": 99.733917
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "aa0fe388f41262b749b77b0c7c52dbbdab91a6fcbb3575d2d9b58da07d86b5d0",
+      "width": 1920
+    },
+    {
+      "arch": "arm64",
+      "bytes": 175082,
+      "coarse": 8,
+      "go": "go1.27.3",
+      "height": 1080,
+      "hybrid": false,
+      "input": "3.jpg",
+      "input_pixels": "1adfbb2f19a3f4cba17d751d67771afe750ce47569fcdbabb60295a8bb2525bb",
+      "os": "darwin",
+      "pixels": "ae15261aa1736e3c7d760dc8b3b4d889c659f5b5d0505a9f00e0f48c01a1ee68",
+      "procs": 8,
+      "psnr": 31.617900284280385,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 28700624,
+          "cpu_ms": 610.2610000000001,
+          "cycle_ms": 94.770542,
+          "decode_ms": 24.543,
+          "encode_ms": 70.227542
+        },
+        {
+          "alloc_bytes": 28715472,
+          "cpu_ms": 603.4000000000001,
+          "cycle_ms": 95.7535,
+          "decode_ms": 24.5855,
+          "encode_ms": 71.168
+        },
+        {
+          "alloc_bytes": 28704664,
+          "cpu_ms": 608.5499999999997,
+          "cycle_ms": 92.651667,
+          "decode_ms": 25.897417,
+          "encode_ms": 66.75425
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "5533dbc070e8476291e3c230f52c00a93071fef07a5a2bb93707e0fa029370df",
+      "width": 1920
+    },
+    {
+      "arch": "arm64",
+      "bytes": 175080,
+      "coarse": 16,
+      "go": "go1.27.3",
+      "height": 1080,
+      "hybrid": false,
+      "input": "3.jpg",
+      "input_pixels": "1adfbb2f19a3f4cba17d751d67771afe750ce47569fcdbabb60295a8bb2525bb",
+      "os": "darwin",
+      "pixels": "2e3e796367000a36427c043635be88e7921d56f35f1b2c00184eb5c08d80d248",
+      "procs": 8,
+      "psnr": 31.618073226531425,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 28719904,
+          "cpu_ms": 567.9010000000002,
+          "cycle_ms": 126.374124,
+          "decode_ms": 26.760541,
+          "encode_ms": 99.613583
+        },
+        {
+          "alloc_bytes": 28701192,
+          "cpu_ms": 633.98,
+          "cycle_ms": 109.25875,
+          "decode_ms": 28.2775,
+          "encode_ms": 80.98125
+        },
+        {
+          "alloc_bytes": 28699312,
+          "cpu_ms": 629.548,
+          "cycle_ms": 108.591417,
+          "decode_ms": 25.921792,
+          "encode_ms": 82.669625
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "047ea04f00b72dfcdac12bcfa614be61551626f4782f770448d2358ff1864c95",
+      "width": 1920
+    },
+    {
+      "arch": "arm64",
+      "bytes": 175080,
+      "coarse": 32,
+      "go": "go1.27.3",
+      "height": 1080,
+      "hybrid": false,
+      "input": "3.jpg",
+      "input_pixels": "1adfbb2f19a3f4cba17d751d67771afe750ce47569fcdbabb60295a8bb2525bb",
+      "os": "darwin",
+      "pixels": "bc1145e86fbcd2b84b9c797e60de6cf7fe33e03003e60caebc4dbd178cf66909",
+      "procs": 8,
+      "psnr": 31.618258829994748,
+      "q": 50,
+      "rounds": [
+        {
+          "alloc_bytes": 28705136,
+          "cpu_ms": 601.8800000000001,
+          "cycle_ms": 92.645041,
+          "decode_ms": 23.797583,
+          "encode_ms": 68.847458
+        },
+        {
+          "alloc_bytes": 28696504,
+          "cpu_ms": 610.3309999999999,
+          "cycle_ms": 95.325417,
+          "decode_ms": 24.309542,
+          "encode_ms": 71.015875
+        },
+        {
+          "alloc_bytes": 28695808,
+          "cpu_ms": 608.73,
+          "cycle_ms": 90.784,
+          "decode_ms": 24.408458,
+          "encode_ms": 66.375542
+        }
+      ],
+      "source_format": "jpeg",
+      "source_type": "*image.YCbCr",
+      "stream": "aa0fe388f41262b749b77b0c7c52dbbdab91a6fcbb3575d2d9b58da07d86b5d0",
+      "width": 1920
+    }
+  ]
+}

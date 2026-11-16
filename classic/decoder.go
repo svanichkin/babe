@@ -52,6 +52,17 @@ type Decoder struct {
 	// stored corners. Blocks of 4x4 and smaller are preserved.
 	Smooth bool
 
+	// ChromaBlur sets the radius of the box blurring the decoded chroma of
+	// error-split (BSM4) images, whose coarse levels leave coloured
+	// rectangles: 0 by the chroma level step (three quarters of it, up to
+	// 6), a negative value none.
+	ChromaBlur int
+
+	// Seam is the largest step across the border of a textured leaf or
+	// classic cell (BSM4) smoothed as a seam; larger steps are edges. 0
+	// means the default (64), a negative value none.
+	Seam int
+
 	// ShowVertices replaces BSM4 images with error-split luma by their
 	// vertex map: the junctions the smooth rendering interpolates between, in
 	// their grey value on black.
@@ -849,9 +860,6 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	var storedCorners *cornerGrid
 	var payload []byte
 	var smoothPlanes *smoothDecoded
-	if len(compData) >= 4 && string(compData[:4]) == classicXMagic {
-		return d.decodeClassicX(compData)
-	}
 	if len(compData) >= 4 && (string(compData[:4]) == bsm3Magic || string(compData[:4]) == bsm4Magic) {
 		return d.decodeBSM3(compData)
 	}
