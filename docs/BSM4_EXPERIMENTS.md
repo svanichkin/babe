@@ -768,7 +768,12 @@ last, chain smoothed over ±3 px) for levels 1-3: L3 1.36 → 0.74 KB.
 Rejected: octant contexts, spline-aware point choice, joining chains, a
 trained palette of turn chunks (±1%: the adaptive turn model already learns
 them). Sizes on 4.jpg q0: L1 0.45 KB, L2 0.62, L3 0.74, L4 2.07 (all
-outer only with `-curveout`: 1.36). Open: float drawing (make integer),
+outer only with `-curveout`: 1.36). Drawing is in integers (points in
+1/16 px, Catmull-Rom by Horner in 1/65536, turtle steps from a fixed
+cos/sin table, diffusion in 1/256 level): arm64, amd64 and purego decode
+the same pixels; sizes and PSNR within ±1% of the float version (1.jpg L3
+3528 → 3557 B, 23.03 → 23.01 dB). The diffusion updates each parity in
+parallel: 1.jpg L3 decode 108 → 45 ms, 4.jpg 34 → 12 ms. Open:
 thresholds in pixels (too many curves on large photos), side colours are
 half the curve bytes.
 

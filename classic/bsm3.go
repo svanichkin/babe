@@ -1309,7 +1309,7 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 			}
 		})
 		if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
-			if err := drawCurves(c, pix, stride, w, h); err != nil {
+			if err := drawCurves(c, pix, stride, w, h, d.Parallel); err != nil {
 				return nil, err
 			}
 		}
@@ -1362,7 +1362,7 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		})
 	}
 	if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
-		if err := drawCurves(c, pix, stride, w, h); err != nil {
+		if err := drawCurves(c, pix, stride, w, h, d.Parallel); err != nil {
 			return nil, err
 		}
 	}

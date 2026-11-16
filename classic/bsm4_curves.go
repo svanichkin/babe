@@ -9,18 +9,63 @@ package classic
 // the curve and spread by screened diffusion within a band, so an edge the
 // tree blurred comes back sharp. The curves follow the hybrid's classic
 // layer in their own context-coded section; the low bit of that layer's
-// length says whether they are there. Float arithmetic: not yet bit-exact
-// across architectures.
+// length says whether they are there. Everything the decoder computes is in
+// integers (points in 1/16 pixel), so it draws the same on every
+// architecture; only the encoder's search uses floats.
 
 import (
+	"image/color"
 	"math"
 	"sort"
 )
 
+// crvPt is a point of the encoder's search (pixels, float).
 type crvPt struct{ x, y float64 }
 
+// crvQ is a point of a coded curve, in 1/16 pixel.
+type crvQ struct{ x, y int32 }
+
+// crvQOf rounds p to 1/16 pixel.
+func crvQOf(p crvPt) crvQ {
+	return crvQ{int32(math.Round(p.x * 16)), int32(math.Round(p.y * 16))}
+}
+
+func (q crvQ) f() crvPt { return crvPt{float64(q.x) / 16, float64(q.y) / 16} }
+
+// isqrt is the floor of the square root of n >= 0.
+func isqrt(n int64) int64 {
+	if n <= 0 {
+		return 0
+	}
+	r := int64(math.Sqrt(float64(n))) // near; made exact below
+	for r*r > n {
+		r--
+	}
+	for (r+1)*(r+1) <= n {
+		r++
+	}
+	return r
+}
+
+// rdiv is a / b rounded to nearest (halves away from zero), b > 0.
+func rdiv(a, b int64) int64 {
+	if a >= 0 {
+		return (a + b/2) / b
+	}
+	return -((-a + b/2) / b)
+}
+
+// crvLen is the length of b - a in 1/16 pixel.
+func crvLen(a, b crvQ) int64 {
+	dx, dy := int64(b.x-a.x), int64(b.y-a.y)
+	return isqrt(dx*dx + dy*dy)
+}
+
+// crvPix is the pixel nearest a coordinate in 1/16 pixel.
+func crvPix(v int64) int { return int((v + 8) >> 4) }
+
 type crvCurve struct {
-	p    []crvPt
+	p    []crvQ
 	dirs []int    // turtle: the direction of each step
 	l, r [][3]int // quantized YCbCr per point, left and right
 }
@@ -66,11 +111,21 @@ func (p *crvParams) quant(c [3]float64) [3]int {
 	return [3]int{int(math.Round(c[0] / q[0])), int(math.Round(c[1] / q[1])), int(math.Round(c[2] / q[2]))}
 }
 
-func (p *crvParams) dequant(c [3]int) [3]float64 {
+// quantI is quant of integer values (the decoder's references).
+func (p *crvParams) quantI(c [3]int) [3]int {
 	q := [3]int{p.qy, p.qc, p.qc}
-	var o [3]float64
+	var o [3]int
 	for k := range o {
-		o[k] = math.Min(255, float64(c[k]*q[k]))
+		o[k] = (c[k] + q[k]/2) / q[k]
+	}
+	return o
+}
+
+func (p *crvParams) dequant(c [3]int) [3]int {
+	q := [3]int{p.qy, p.qc, p.qc}
+	var o [3]int
+	for k := range o {
+		o[k] = max(0, min(255, c[k]*q[k]))
 	}
 	return o
 }
@@ -105,20 +160,17 @@ func findCurves(p *crvParams, yp, cb, cr []byte, W, H int) []crvCurve {
 			}
 			continue
 		}
-		pts := crvSimplify(p, c)
-		if g := float64(p.grid); g > 1 {
-			// Points on the coarser grid, repeats dropped.
-			q := pts[:0:0]
-			for _, t := range pts {
-				t = crvPt{math.Round(t.x/g) * g, math.Round(t.y/g) * g}
-				if len(q) == 0 || q[len(q)-1] != t {
-					q = append(q, t)
-				}
+		// Points on the grid (whole pixels at least), repeats dropped.
+		g := float64(p.grid)
+		var pts []crvQ
+		for _, t := range crvSimplify(p, c) {
+			q := crvQOf(crvPt{math.Round(t.x/g) * g, math.Round(t.y/g) * g})
+			if len(pts) == 0 || pts[len(pts)-1] != q {
+				pts = append(pts, q)
 			}
-			if len(q) < 2 {
-				continue
-			}
-			pts = q
+		}
+		if len(pts) < 2 {
+			continue
 		}
 		cv := crvCurve{p: pts}
 		crvSides(p, &cv, Y, cb, cr, W, H)
@@ -138,14 +190,15 @@ func findCurves(p *crvParams, yp, cb, cr []byte, W, H int) []crvCurve {
 }
 
 // crvKeys marks the points of p that carry colours: the ends and the first
-// point at least step along the curve from the last marked.
-func crvKeys(p []crvPt, step float64) []bool {
+// point at least step pixels along the curve from the last marked.
+func crvKeys(p []crvQ, step float64) []bool {
 	k := make([]bool, len(p))
 	k[0], k[len(p)-1] = true, true
-	run := 0.0
+	s16 := int64(step * 16)
+	run := int64(0)
 	for j := 1; j < len(p)-1; j++ {
-		run += math.Hypot(p[j].x-p[j-1].x, p[j].y-p[j-1].y)
-		if run >= step {
+		run += crvLen(p[j-1], p[j])
+		if run >= s16 {
 			k[j], run = true, 0
 		}
 	}
@@ -159,17 +212,20 @@ func crvFill(c *crvCurve, key []bool) {
 		if !key[j] {
 			continue
 		}
-		total := 0.0
+		total := int64(0)
 		for i := last + 1; i <= j; i++ {
-			total += math.Hypot(c.p[i].x-c.p[i-1].x, c.p[i].y-c.p[i-1].y)
+			total += crvLen(c.p[i-1], c.p[i])
 		}
-		run := 0.0
+		run := int64(0)
 		for i := last + 1; i < j; i++ {
-			run += math.Hypot(c.p[i].x-c.p[i-1].x, c.p[i].y-c.p[i-1].y)
-			t := run / max(total, 1e-9)
+			run += crvLen(c.p[i-1], c.p[i])
 			for k := 0; k < 3; k++ {
-				c.l[i][k] = int(math.Round(float64(c.l[last][k]) + t*float64(c.l[j][k]-c.l[last][k])))
-				c.r[i][k] = int(math.Round(float64(c.r[last][k]) + t*float64(c.r[j][k]-c.r[last][k])))
+				if total == 0 {
+					c.l[i][k], c.r[i][k] = c.l[last][k], c.r[last][k]
+					continue
+				}
+				c.l[i][k] = c.l[last][k] + int(rdiv(int64(c.l[j][k]-c.l[last][k])*run, total))
+				c.r[i][k] = c.r[last][k] + int(rdiv(int64(c.r[j][k]-c.r[last][k])*run, total))
 			}
 		}
 		last = j
@@ -180,7 +236,7 @@ func crvFill(c *crvCurve, key []bool) {
 // length (how wiggly) and its mean luma step across.
 func crvStats(p *crvParams, c *crvCurve) (length, density, contrast float64) {
 	for j := 1; j < len(c.p); j++ {
-		length += math.Hypot(c.p[j].x-c.p[j-1].x, c.p[j].y-c.p[j-1].y)
+		length += float64(crvLen(c.p[j-1], c.p[j])) / 16
 	}
 	for j := range c.p {
 		contrast += math.Abs(float64(c.l[j][0]-c.r[j][0]) * float64(p.qy))
@@ -206,7 +262,7 @@ func crvOuter(cs []crvCurve, W, H int) []crvCurve {
 		var px []int32
 		c := &cs[i]
 		for j := 0; j+1 < len(c.p); j++ {
-			a, b := c.p[j], c.p[j+1]
+			a, b := c.p[j].f(), c.p[j+1].f()
 			n := max(1, int(math.Ceil(math.Hypot(b.x-a.x, b.y-a.y)*2)))
 			for s := 0; s <= n; s++ {
 				t := float64(s) / float64(n)
@@ -301,12 +357,13 @@ func crvSides(p *crvParams, cv *crvCurve, Y []float64, cb, cr []byte, W, H int) 
 	pts := cv.p
 	cv.l, cv.r = cv.l[:0], cv.r[:0]
 	for i := range pts {
-		n := crvNormalAt(pts, i)
 		// Luma beside the edge, chroma (blurred in most sources) farther.
-		l := crvSample(Y, cb, cr, W, H, pts[i].x+n.x*p.side, pts[i].y+n.y*p.side)
-		r := crvSample(Y, cb, cr, W, H, pts[i].x-n.x*p.side, pts[i].y-n.y*p.side)
-		lc := crvSample(Y, cb, cr, W, H, pts[i].x+n.x*p.sideC, pts[i].y+n.y*p.sideC)
-		rc := crvSample(Y, cb, cr, W, H, pts[i].x-n.x*p.sideC, pts[i].y-n.y*p.sideC)
+		at := func(d float64) [3]float64 {
+			ox, oy := crvOffset(pts, i, int64(d*16))
+			return crvSample(Y, cb, cr, W, H, float64(int64(pts[i].x)+ox)/16, float64(int64(pts[i].y)+oy)/16)
+		}
+		l, r := at(p.side), at(-p.side)
+		lc, rc := at(p.sideC), at(-p.sideC)
 		l[1], l[2], r[1], r[2] = lc[1], lc[2], rc[1], rc[2]
 		cv.l = append(cv.l, p.quant(l))
 		cv.r = append(cv.r, p.quant(r))
@@ -319,18 +376,26 @@ func crvSides(p *crvParams, cv *crvCurve, Y []float64, cb, cr []byte, W, H int) 
 
 const crvDirs = 16
 
-var crvUnit = func() (t [crvDirs]crvPt) {
-	for d := range t {
-		a := 2 * math.Pi * float64(d) / crvDirs
-		t[d] = crvPt{math.Cos(a), math.Sin(a)}
-	}
-	return
-}()
+// crvUnitQ is the unit step of each direction in 1/4096: the cosine and
+// sine of d·22.5 degrees, rounded (constants, the same everywhere).
+var crvUnitQ = [crvDirs][2]int64{
+	{4096, 0}, {3784, 1567}, {2896, 2896}, {1567, 3784},
+	{0, 4096}, {-1567, 3784}, {-2896, 2896}, {-3784, 1567},
+	{-4096, 0}, {-3784, -1567}, {-2896, -2896}, {-1567, -3784},
+	{0, -4096}, {1567, -3784}, {2896, -2896}, {3784, -1567},
+}
+
+// crvStep is the point a step of s pixels from q in direction d.
+func crvStep(q crvQ, s float64, d int) crvQ {
+	s16 := int64(s * 16)
+	u := crvUnitQ[d]
+	return crvQ{q.x + int32(rdiv(s16*u[0], 4096)), q.y + int32(rdiv(s16*u[1], 4096))}
+}
 
 // crvTurtlePath follows chain c from its first pixel (rounded to the grid)
 // in steps of s pixels, each in the direction that lands nearest the
 // chain's point at the same length.
-func crvTurtlePath(c []crvPt, p *crvParams, g float64) ([]crvPt, []int) {
+func crvTurtlePath(c []crvPt, p *crvParams, g float64) ([]crvQ, []int) {
 	s := p.step
 	if r := int(p.smooth); r > 0 {
 		// The chain smoothed: the staircase of pixels is not the edge.
@@ -364,31 +429,20 @@ func crvTurtlePath(c []crvPt, p *crvParams, g float64) ([]crvPt, []int) {
 		t := (l - cum[i-1]) / max(cum[i]-cum[i-1], 1e-9)
 		return crvPt{c[i-1].x + t*(c[i].x-c[i-1].x), c[i-1].y + t*(c[i].y-c[i-1].y)}
 	}
-	dist2 := func(a, b crvPt) float64 { return (a.x-b.x)*(a.x-b.x) + (a.y-b.y)*(a.y-b.y) }
-	// greedy steps cnt times from q, each in the direction nearest its target.
-	greedy := func(q crvPt, k, cnt int) ([]int, []crvPt, float64) {
-		var ds []int
-		var ps []crvPt
-		e := 0.0
-		for i := 0; i < cnt; i++ {
-			tg := at(float64(k+i) * s)
-			best, bd := 0, math.Inf(1)
-			for d, u := range crvUnit {
-				if v := dist2(crvPt{q.x + s*u.x, q.y + s*u.y}, tg); v < bd {
-					best, bd = d, v
-				}
+	pts := []crvQ{crvQOf(crvPt{math.Round(c[0].x/g) * g, math.Round(c[0].y/g) * g})}
+	var dirs []int
+	for k := 1; k <= n; k++ {
+		// The step as the decoder takes it, the nearest to its target.
+		tg := at(float64(k) * s)
+		q := pts[k-1]
+		best, bd := 0, math.Inf(1)
+		for d := range crvUnitQ {
+			t := crvStep(q, s, d).f()
+			if v := (t.x-tg.x)*(t.x-tg.x) + (t.y-tg.y)*(t.y-tg.y); v < bd {
+				best, bd = d, v
 			}
-			q = crvPt{q.x + s*crvUnit[best].x, q.y + s*crvUnit[best].y}
-			ds, ps, e = append(ds, best), append(ps, q), e+bd
 		}
-		return ds, ps, e
-	}
-	pts := []crvPt{{math.Round(c[0].x/g) * g, math.Round(c[0].y/g) * g}}
-	dirs, ps, _ := greedy(pts[0], 1, 1)
-	pts = append(pts, ps...)
-	for k := 2; k <= n; k++ {
-		ds, ps, _ := greedy(pts[k-1], k, 1)
-		dirs, pts = append(dirs, ds...), append(pts, ps...)
+		dirs, pts = append(dirs, best), append(pts, crvStep(q, s, best))
 	}
 	return pts, dirs
 }
@@ -427,20 +481,18 @@ func newCrvModels() *crvModels {
 	return m
 }
 
-// crvRef samples the decoded image pix around (x, y): YCbCr, 3 x 3 mean.
-func crvRef(pix []byte, stride, W, H int, x, y float64) [3]float64 {
-	var v [3]float64
-	cx, cy := int(math.Round(x)), int(math.Round(y))
+// crvRef samples the decoded image pix around pixel (x, y): YCbCr, 3 x 3
+// mean, in integers.
+func crvRef(pix []byte, stride, W, H, x, y int) [3]int {
+	var v [3]int
 	for dy := -1; dy <= 1; dy++ {
 		for dx := -1; dx <= 1; dx++ {
-			o := min(H-1, max(0, cy+dy))*stride + min(W-1, max(0, cx+dx))*4
-			r, g, b := float64(pix[o]), float64(pix[o+1]), float64(pix[o+2])
-			v[0] += 0.299*r + 0.587*g + 0.114*b
-			v[1] += -0.168736*r - 0.331264*g + 0.5*b + 128
-			v[2] += 0.5*r - 0.418688*g - 0.081312*b + 128
+			o := min(H-1, max(0, y+dy))*stride + min(W-1, max(0, x+dx))*4
+			yy, cb, cr := color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
+			v[0], v[1], v[2] = v[0]+int(yy), v[1]+int(cb), v[2]+int(cr)
 		}
 	}
-	return [3]float64{v[0] / 9, v[1] / 9, v[2] / 9}
+	return [3]int{(v[0] + 4) / 9, (v[1] + 4) / 9, (v[2] + 4) / 9}
 }
 
 // codeCurves codes the curves of level (encoder: cs given; decoder: read);
@@ -461,7 +513,7 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 		xbits++
 	}
 	mid := [3]int{128 / p.qy, 128 / p.qc, 128 / p.qc}
-	prevStart := crvPt{0, 0}
+	prevStart := crvQ{0, 0}
 	for i := range cs {
 		c := &cs[i]
 		statsCat = statCurveGeo
@@ -470,20 +522,21 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 			if np > W*H {
 				return level, nil
 			}
-			c.p, c.l, c.r = make([]crvPt, np), make([][3]int, np), make([][3]int, np)
+			c.p, c.l, c.r = make([]crvQ, np), make([][3]int, np), make([][3]int, np)
 		}
 		// The start: rows down from the last start, then across (from it on
 		// the same row).
-		g := p.grid
-		dy := int(sc.uint(&m.sy, uint32(int(c.p[0].y-prevStart.y)/g)))
-		y := int(prevStart.y) + dy*g
-		var x int
+		// On the grid of g pixels, 16·g in 1/16.
+		g := int32(p.grid * 16)
+		dy := int32(sc.uint(&m.sy, uint32((c.p[0].y-prevStart.y)/g)))
+		y := prevStart.y + dy*g
+		var x int32
 		if dy == 0 {
-			x = int(prevStart.x) + g*int(sc.uint(&m.sx, uint32(int(c.p[0].x-prevStart.x)/g)))
+			x = prevStart.x + g*int32(sc.uint(&m.sx, uint32((c.p[0].x-prevStart.x)/g)))
 		} else {
-			x = g * int(sc.direct(uint32(int(c.p[0].x)/g), xbits))
+			x = g * int32(sc.direct(uint32(c.p[0].x/g), xbits))
 		}
-		c.p[0] = crvPt{float64(x), float64(y)}
+		c.p[0] = crvQ{x, y}
 		prevStart = c.p[0]
 		if p.step > 0 {
 			// The first direction, then each turn in the context of the last.
@@ -501,14 +554,13 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 				c.dirs[j], last = d, t
 			}
 			for j := 1; j < np; j++ {
-				u := crvUnit[c.dirs[j-1]]
-				c.p[j] = crvPt{c.p[j-1].x + p.step*u.x, c.p[j-1].y + p.step*u.y}
+				c.p[j] = crvStep(c.p[j-1], p.step, c.dirs[j-1])
 			}
 		} else {
 			for j := 1; j < np; j++ {
-				dx := sc.signed(&m.gz[0], &m.gs[0], &m.gm[0], int(c.p[j].x-c.p[j-1].x)/g)
-				dy := sc.signed(&m.gz[1], &m.gs[1], &m.gm[1], int(c.p[j].y-c.p[j-1].y)/g)
-				c.p[j] = crvPt{c.p[j-1].x + float64(dx*g), c.p[j-1].y + float64(dy*g)}
+				dx := int32(sc.signed(&m.gz[0], &m.gs[0], &m.gm[0], int((c.p[j].x-c.p[j-1].x)/g)))
+				dy := int32(sc.signed(&m.gz[1], &m.gs[1], &m.gm[1], int((c.p[j].y-c.p[j-1].y)/g)))
+				c.p[j] = crvQ{c.p[j-1].x + dx*g, c.p[j-1].y + dy*g}
 			}
 		}
 		// Colours, at the key points: the differences from the decoded image
@@ -522,14 +574,15 @@ func codeCurves(sc *symCoder, level int, cs []crvCurve, pix []byte, stride, W, H
 			}
 			var refL, refR [3]int
 			if pix != nil {
-				n := crvNormalAt(c.p, j)
 				q := c.p[j]
-				l := crvRef(pix, stride, W, H, q.x+n.x*p.side, q.y+n.y*p.side)
-				r := crvRef(pix, stride, W, H, q.x-n.x*p.side, q.y-n.y*p.side)
-				lc := crvRef(pix, stride, W, H, q.x+n.x*p.sideC, q.y+n.y*p.sideC)
-				rc := crvRef(pix, stride, W, H, q.x-n.x*p.sideC, q.y-n.y*p.sideC)
+				at := func(d float64) [3]int {
+					ox, oy := crvOffset(c.p, j, int64(d*16))
+					return crvRef(pix, stride, W, H, crvPix(int64(q.x)+ox), crvPix(int64(q.y)+oy))
+				}
+				l, r := at(p.side), at(-p.side)
+				lc, rc := at(p.sideC), at(-p.sideC)
 				l[1], l[2], r[1], r[2] = lc[1], lc[2], rc[1], rc[2]
-				refL, refR = p.quant(l), p.quant(r)
+				refL, refR = p.quantI(l), p.quantI(r)
 			} else {
 				refL, refR = mid, mid
 			}
@@ -559,8 +612,8 @@ func curveCellMasks(level int, outer bool, yp []byte, W, H int) []uint64 {
 	tilesX, tilesY := (W+bsm3Tile-1)/bsm3Tile, (H+bsm3Tile-1)/bsm3Tile
 	masks := make([]uint64, tilesX*tilesY)
 	for i := range cs {
-		crvWalk(&p, &cs[i], func(q, _ crvPt, _, _ [3]float64) {
-			x, y := int(math.Round(q.x)), int(math.Round(q.y))
+		crvWalk(&p, &cs[i], func(q crvQ, _, _ int64, _, _ [3]int) {
+			x, y := crvPix(int64(q.x)), crvPix(int64(q.y))
 			if x < 0 || y < 0 || x >= W || y >= H {
 				return
 			}
@@ -615,36 +668,35 @@ func encodeCurves(level int, outer bool, yp, cb, cr, pix []byte, stride, W, H in
 
 // drawCurves decodes the curves section data and corrects the w x h RGBA
 // image pix beside them.
-func drawCurves(data []byte, pix []byte, stride, W, H int) error {
+func drawCurves(data []byte, pix []byte, stride, W, H int, parallel bool) error {
 	d := newCtxDecoder(data)
 	level, cs := codeCurves(&symCoder{d: d}, 1, nil, pix, stride, W, H)
 	if err := d.err(); err != nil {
 		return err
 	}
 	p := crvLevel(level)
-	crvCorrect(&p, cs, pix, stride, W, H)
+	crvCorrect(&p, cs, pix, stride, W, H, parallel)
 	return nil
 }
 
-// crvCorrect corrects pix beside the curves cs.
-func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int) {
-	var c [3][]float32
-	for k := range c {
-		c[k] = make([]float32, W*H)
-	}
+// crvCorrect corrects pix beside the curves cs, in integers: the side
+// colours less the decoded ones (in 1/256 level) fixed a pixel off the
+// curve, spread within crvBand pixels by screened diffusion (Gauss-Seidel,
+// each pixel the sum of its n neighbours times crvSpread[n]/65536; the
+// pixels of one parity depend only on the other's, so they update in
+// parallel with the same result).
+func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, parallel bool) {
+	c := make([]int32, 3*W*H)   // the corrections, channels interleaved
 	state := make([]uint8, W*H) // 1 fixed, 2 in the band
 	var fixed []int32
-	ycc := func(i int) (float64, float64, float64) {
-		o := (i/W)*stride + (i%W)*4
-		r, g, b := float64(pix[o]), float64(pix[o+1]), float64(pix[o+2])
-		return 0.299*r + 0.587*g + 0.114*b, -0.168736*r - 0.331264*g + 0.5*b + 128, 0.5*r - 0.418688*g - 0.081312*b + 128
-	}
-	set := func(x, y float64, v [3]float64) {
-		xi, yi := int(math.Round(x)), int(math.Round(y))
-		if xi >= 0 && yi >= 0 && xi < W && yi < H {
-			i := yi*W + xi
-			yy, cb, cr := ycc(i)
-			c[0][i], c[1][i], c[2][i] = float32(v[0]-yy), float32(v[1]-cb), float32(v[2]-cr)
+	set := func(x, y int, v [3]int) {
+		if x >= 0 && y >= 0 && x < W && y < H {
+			i := y*W + x
+			o := y*stride + x*4
+			yy, cb, cr := color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
+			c[3*i] = (int32(v[0]) - int32(yy)) * 256
+			c[3*i+1] = (int32(v[1]) - int32(cb)) * 256
+			c[3*i+2] = (int32(v[2]) - int32(cr)) * 256
 			if state[i] != 1 {
 				state[i] = 1
 				fixed = append(fixed, int32(i))
@@ -652,20 +704,15 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int) {
 		}
 	}
 	for i := range cs {
-		crvWalk(prm, &cs[i], func(p, tan crvPt, l, r [3]float64) {
-			tl := math.Hypot(tan.x, tan.y)
-			if tl == 0 {
-				return
-			}
-			n := crvPt{-tan.y / tl, tan.x / tl}
-			set(p.x+n.x, p.y+n.y, l)
-			set(p.x-n.x, p.y-n.y, r)
+		crvWalk(prm, &cs[i], func(p crvQ, nx, ny int64, l, r [3]int) {
+			set(crvPix(int64(p.x)+nx), crvPix(int64(p.y)+ny), l)
+			set(crvPix(int64(p.x)-nx), crvPix(int64(p.y)-ny), r)
 		})
 	}
-	band := 12 + int(4/math.Sqrt(prm.alpha))
+	// The band by parity, the pixels with four neighbours apart.
+	var inner, edge [2][]int32
 	front := fixed
-	var cells [2][]int32 // the band by parity
-	for d := 0; d < band && len(front) > 0; d++ {
+	for d := 0; d < crvBand && len(front) > 0; d++ {
 		var next []int32
 		for _, i := range front {
 			x, y := int(i)%W, int(i)/W
@@ -678,51 +725,78 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int) {
 				if state[j] == 0 {
 					state[j] = 2
 					next = append(next, int32(j))
-					cells[(xx+yy)&1] = append(cells[(xx+yy)&1], int32(j))
+					if xx > 0 && yy > 0 && xx < W-1 && yy < H-1 {
+						inner[(xx+yy)&1] = append(inner[(xx+yy)&1], int32(j))
+					} else {
+						edge[(xx+yy)&1] = append(edge[(xx+yy)&1], int32(j))
+					}
 				}
 			}
 		}
 		front = next
 	}
-	kk := float32(1 + prm.alpha)
+	const chunk = 1 << 14
+	w3 := 3 * W
 	for it := 0; it < 60; it++ {
 		for par := 0; par < 2; par++ {
-			for _, i := range cells[par] {
+			cells := inner[par]
+			n := (len(cells) + chunk - 1) / chunk
+			runParallel(n, parallel && n > 1, func(t int) {
+				for _, i := range cells[t*chunk : min(len(cells), (t+1)*chunk)] {
+					o := 3 * int(i)
+					for k := o; k < o+3; k++ {
+						s := int64(c[k-3]) + int64(c[k+3]) + int64(c[k-w3]) + int64(c[k+w3])
+						c[k] = int32((s*crvSpread[4] + 1<<15) >> 16)
+					}
+				}
+			})
+			for _, i := range edge[par] {
 				x, y := int(i)%W, int(i)/W
-				for k := 0; k < 3; k++ {
-					ck := c[k]
-					var s, n float32
+				o := 3 * int(i)
+				for k := o; k < o+3; k++ {
+					var s int64
+					n := 0
 					if x > 0 {
-						s, n = s+ck[i-1], n+1
+						s, n = s+int64(c[k-3]), n+1
 					}
 					if x < W-1 {
-						s, n = s+ck[i+1], n+1
+						s, n = s+int64(c[k+3]), n+1
 					}
 					if y > 0 {
-						s, n = s+ck[int(i)-W], n+1
+						s, n = s+int64(c[k-w3]), n+1
 					}
 					if y < H-1 {
-						s, n = s+ck[int(i)+W], n+1
+						s, n = s+int64(c[k+w3]), n+1
 					}
-					ck[i] = s / (n * kk)
+					c[k] = int32((s*crvSpread[n] + 1<<15) >> 16)
 				}
 			}
 		}
 	}
-	for i, st := range state {
-		if st == 0 {
-			continue
+	parallelRows(parallel, W, H, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < W; x++ {
+				i := y*W + x
+				if state[i] == 0 {
+					continue
+				}
+				o := y*stride + x*4
+				yy, cb, cr := color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
+				v0 := max(0, min(255, int32(yy)+(c[3*i]+128)>>8))
+				v1 := max(0, min(255, int32(cb)+(c[3*i+1]+128)>>8))
+				v2 := max(0, min(255, int32(cr)+(c[3*i+2]+128)>>8))
+				pix[o], pix[o+1], pix[o+2] = color.YCbCrToRGB(uint8(v0), uint8(v1), uint8(v2))
+			}
 		}
-		yy, cb, cr := ycc(i)
-		y := yy + float64(c[0][i])
-		u := cb + float64(c[1][i]) - 128
-		v := cr + float64(c[2][i]) - 128
-		o := (i/W)*stride + (i%W)*4
-		for k, val := range [3]float64{y + 1.402*v, y - 0.344136*u - 0.714136*v, y + 1.772*u} {
-			pix[o+k] = uint8(math.Max(0, math.Min(255, math.Round(val))))
-		}
-	}
+	})
 }
+
+// crvBand is how far the correction spreads from the curves (12 + 4/√α
+// for the screening α = 0.02); crvSpread[n] is 65536 / (n·(1 + α)), the
+// weight of the sum of n neighbours.
+const crvBand = 40
+
+var crvSpread = [5]int64{0, 64250, 32125, 21417, 16063}
 
 func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 	b := crvBlur(Y, W, H, p.sigma)
@@ -933,14 +1007,17 @@ func crvSimplify(p *crvParams, c []crvPt) []crvPt {
 	return out
 }
 
-func crvNormalAt(p []crvPt, i int) crvPt {
+// crvOffset is the offset (in 1/16 pixel) d along the normal at point i of
+// p, d in 1/16 pixel, left of the direction of travel (0 when the
+// neighbours coincide).
+func crvOffset(p []crvQ, i int, d int64) (int64, int64) {
 	a, b := p[max(0, i-1)], p[min(len(p)-1, i+1)]
-	dx, dy := b.x-a.x, b.y-a.y
-	l := math.Hypot(dx, dy)
+	dx, dy := int64(b.x-a.x), int64(b.y-a.y)
+	l := isqrt(dx*dx + dy*dy)
 	if l == 0 {
-		return crvPt{0, 0}
+		return 0, 0
 	}
-	return crvPt{-dy / l, dx / l}
+	return rdiv(-dy*d, l), rdiv(dx*d, l)
 }
 
 func crvSample(Y []float64, cb, cr []uint8, W, H int, x, y float64) [3]float64 {
@@ -957,39 +1034,50 @@ func crvSample(Y []float64, cb, cr []uint8, W, H int, x, y float64) [3]float64 {
 	return [3]float64{v[0] / 9, v[1] / 9, v[2] / 9}
 }
 
-func crvCatmull(p []crvPt, i int, t float64) crvPt {
+// crvCatmull is the point t/65536 of the way along the Catmull-Rom segment
+// from p[i] to p[i+1], in 1/16 pixel (Horner, rounded at each step).
+func crvCatmull(p []crvQ, i int, t int64) crvQ {
 	p0, p1, p2, p3 := p[max(0, i-1)], p[i], p[min(len(p)-1, i+1)], p[min(len(p)-1, i+2)]
-	t2, t3 := t*t, t*t*t
-	f := func(a, b, c, d float64) float64 {
-		return 0.5 * (2*b + (-a+c)*t + (2*a-5*b+4*c-d)*t2 + (-a+3*b-3*c+d)*t3)
+	f := func(a, b, c, d int32) int32 {
+		A, B, C, D := int64(a), int64(b), int64(c), int64(d)
+		v := 3*B - A - 3*C + D
+		v = (v*t+1<<15)>>16 + 2*A - 5*B + 4*C - D
+		v = (v*t+1<<15)>>16 + C - A
+		v = (v*t+1<<15)>>16 + 2*B
+		return int32((v + 1) >> 1)
 	}
-	return crvPt{f(p0.x, p1.x, p2.x, p3.x), f(p0.y, p1.y, p2.y, p3.y)}
+	return crvQ{f(p0.x, p1.x, p2.x, p3.x), f(p0.y, p1.y, p2.y, p3.y)}
 }
 
-func crvWalk(prm *crvParams, c *crvCurve, fn func(p, tan crvPt, l, r [3]float64)) {
+// crvWalk calls fn at the points of curve c, about every 1/4 pixel, with
+// the offset (in 1/16 pixel) of one pixel along the normal there and the
+// side colours interpolated, all in integers.
+func crvWalk(prm *crvParams, c *crvCurve, fn func(p crvQ, nx, ny int64, l, r [3]int)) {
 	if len(c.p) == 1 {
 		return
 	}
 	for i := 0; i+1 < len(c.p); i++ {
-		l := math.Hypot(c.p[i+1].x-c.p[i].x, c.p[i+1].y-c.p[i].y)
-		n := max(1, int(l*4))
+		n := max(1, crvLen(c.p[i], c.p[i+1])/4)
 		la, lb := prm.dequant(c.l[i]), prm.dequant(c.l[i+1])
 		ra, rb := prm.dequant(c.r[i]), prm.dequant(c.r[i+1])
-		for s := 0; s <= n; s++ {
-			t := float64(s) / float64(n)
-			p := crvCatmull(c.p, i, t)
-			q := crvCatmull(c.p, i, math.Min(1, t+0.01))
-			if t >= 0.99 {
-				q = p
-				p = crvCatmull(c.p, i, t-0.01)
+		at := func(s int64) crvQ { return crvCatmull(c.p, i, (s<<16+n/2)/n) }
+		prev, cur := at(0), at(0)
+		for s := int64(0); s <= n; s++ {
+			next := cur
+			if s < n {
+				next = at(s + 1)
 			}
-			tan := crvPt{q.x - p.x, q.y - p.y}
-			var lc, rc [3]float64
-			for k := 0; k < 3; k++ {
-				lc[k] = la[k] + (lb[k]-la[k])*t
-				rc[k] = ra[k] + (rb[k]-ra[k])*t
+			// The tangent from the neighbouring samples.
+			tx, ty := int64(next.x-prev.x), int64(next.y-prev.y)
+			if tl := isqrt(tx*tx + ty*ty); tl > 0 {
+				var lc, rc [3]int
+				for k := 0; k < 3; k++ {
+					lc[k] = la[k] + int(rdiv(int64(lb[k]-la[k])*s, n))
+					rc[k] = ra[k] + int(rdiv(int64(rb[k]-ra[k])*s, n))
+				}
+				fn(cur, rdiv(-ty*16, tl), rdiv(tx*16, tl), lc, rc)
 			}
-			fn(p, tan, lc, rc)
+			prev, cur = cur, next
 		}
 	}
 }
