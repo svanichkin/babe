@@ -1196,3 +1196,10 @@ not fewer fits, is what is left.
   btcFitK 1.66 -> 1.03 s of CPU over 80 encodings of kodim01 at q55, the
   whole encoding -9% of CPU, 5-7% of time at q55 over 8 Kodak images; the
   files byte for byte the same.
+- btcBlurFit with two accumulations a pixel instead of four (ΣA from the
+  cells, Σr from the leaf's sum; int32 per row): the same files, no
+  faster (0.61 against 0.68 s of CPU over 80 encodings, noise): the loop
+  waits on the enlarged rows, not on the sums. Dropped.
+- Curves on a shrunk copy for the encoder at small sizes: Canny is half
+  of the curve search, the search 10% of the CPU at q20, so at most ~2.5%
+  even when half the image is skipped, with thin lines at risk. Not done.
