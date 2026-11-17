@@ -23,6 +23,11 @@ const (
 	statGlyphVal
 	statTexHead
 	statTexMask
+	statCCRun
+	statCCRef
+	statCCCand
+	statCCCache
+	statCCLit
 	statKinds
 )
 
@@ -39,6 +44,11 @@ var statNames = [statKinds]string{
 	"glyphs: first values (predicted)",
 	"tree: textures: cell size, contrast",
 	"tree: textures: masks",
+	"cell colours: runs",
+	"cell colours: backward references",
+	"cell colours: neighbour and recent colours",
+	"cell colours: cache",
+	"cell colours: pixels coded outright",
 }
 
 var (

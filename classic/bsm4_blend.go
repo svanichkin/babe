@@ -36,33 +36,30 @@ import "math"
 //
 // A means the caller set (Curves, FilmGrain, Hybrid) is left as set.
 const (
-	blendTop          = 93
-	blendCurveFull    = 23
-	blendCurveNone    = 28
-	blendGrainFull    = 50
-	blendGrainNone    = 66
-	blendCurveMin     = 10   // the least curve budget worth the search, bytes
-	blendScreenQS     = 20   // screen content: the classic cells from here
-	blendScreenCC     = 20   // screen content: our colour coder from here (graphic tiles first)
-	blendScreenFull   = 30   // ... and on every screen-like tile from here
-	blendScreenStrict = 0.70 // the tile rule at blendScreenCC
+	blendTop       = 93
+	blendCurveFull = 23
+	blendCurveNone = 28
+	blendGrainFull = 50
+	blendGrainNone = 66
+	blendCurveMin  = 10 // the least curve budget worth the search, bytes
+	blendScreenQS  = 20 // screen content: the classic cells from here
+	blendScreenCC  = 22 // screen content: our colour coder from here
 )
 
 // blendScreenTol is the candidates' tolerance of our cell colour coder on
-// screen content at quality q (from blendScreenCC on). By the set's mean
-// the tolerance pays down to 32 (0.149 bits a pixel, as the tree there),
-// but image by image text breaks from 8 on (GB82-SC at q99, KB/dB, by
-// tolerance 0/2/5/8/12: codec_wiki 92/44.2, 50/43.3, 44/42.7, 39/35.9,
-// 33/34.3; gui 33/48.6, 26/47.3, 21/40.5, 17/35.2, 14/31.4; windows95
-// 65 dB at every one lifts the mean). Tolerances 12 and 16 at q25-29 made
-// the set's mean seamless (0.152 bits a pixel at 36.6 dB where the tree
-// has 31.2) but lost to the tree image by image on text (gui 11 KB at 30.6
-// dB against 9 KB at 36.6, imessage 35/32.1 against 33/33.2); only pixel
-// art gained. So 8 at most, from blendScreenCC on; choosing per image
-// would need both coded.
+// screen content at quality q (from blendScreenCC on), capped per pixel by
+// the source's local range (ccState.nearAt). GB82-SC at q99 by tolerance:
+// 0 0.379/57.9 (lossless counted as 60 dB), 1 0.303/57.6, 2 0.285/57.4,
+// 4 0.265/55.8, 6 0.251/53.9, 8 0.240/51.8, 12 0.222/48.8, 16 0.210/46.5,
+// 24 0.192/43.4, 32 0.180/41.2, 48 0.162/37.6 (bits a pixel / dB). 64 merged
+// the colours of a palette (windows95: 22 dB instead of lossless at 56).
+// The coder starts at once: easing it in by tiles made the files shrink as
+// q rose (the tree's part dearer than the coder's); below about 0.12 bits a
+// pixel it cannot go, the tree tops out about 30 dB there, so the curve
+// rises steeply at blendScreenCC.
 var blendScreenTols = [...]struct{ q, tol int }{
 	{99, 0}, {97, 1}, {93, 2}, {88, 3}, {82, 4}, {75, 6}, {68, 8}, {62, 10},
-	{56, 12}, {48, 16}, {40, 24}, {32, 32}, {25, 48}, {0, 64},
+	{56, 12}, {48, 16}, {42, 20}, {36, 24}, {30, 32}, {26, 40}, {0, 48},
 }
 
 func blendScreenTol(q int) int {
@@ -71,17 +68,7 @@ func blendScreenTol(q int) int {
 			return t.tol
 		}
 	}
-	return 64
-}
-
-// blendScreenTiles is the tile rule of our cell colour coder at quality q
-// (screenTiles): from blendScreenCC to blendScreenFull it eases from only
-// the plainly graphic tiles (blendScreenStrict) to screenTileFlat and
-// screenTileFew, so the coder takes the screen over gradually instead of
-// at once.
-func blendScreenTiles(q int) (flat, few float64) {
-	t := blendRamp(q, blendScreenCC, blendScreenFull) // 1 at blendScreenCC, 0 at blendScreenFull
-	return screenTileFlat + t*(blendScreenStrict-screenTileFlat), screenTileFew + t*(blendScreenStrict-screenTileFew)
+	return 48
 }
 
 // Screen content (screenContent): text, interfaces, diagrams. From

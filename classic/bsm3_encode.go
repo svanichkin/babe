@@ -647,11 +647,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			screenCC = screenTol >= 0 && e.isScreen(plane, w, h)
 			if screenCC {
 				// The screen-like tiles; photo-like ones stay with the tree.
-				flat, few := screenTileFlat, screenTileFew
-				if e.ScreenTol <= 0 {
-					flat, few = blendScreenTiles(hq)
-				}
-				m = screenTiles(plane, w, h, flat, few)
+				m = screenTiles(plane, w, h, screenTileFlat, screenTileFew)
 			} else if qs, sp := hf[3], e.HybridShare; sp != 0 && hf[2] > 0 {
 				// The share of the cells, t^|P| on the way from QS to q99;
 				// P < 0: the calmest cells first.

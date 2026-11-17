@@ -1122,3 +1122,29 @@ Screens in RGB, exact; tolerance by the local range (2026-11-17):
   q20-30 (photo-like content inside screen tiles: 59 KB at 33.3 dB where
   the tree gave 21 KB at 30.2), the set's step at q24-26, and the encoder
   at q55 +35-45% over the YCbCr version (decoding about level).
+
+The screen ladder's step and the coder's speed:
+
+- Run mode only beside a run of at least 32 above (ccRunMin): between
+  letters a length cost more than a flag a pixel. GB82-SC -7% bytes at
+  q30, -4% at q55, the same quality; decoding a 4.3 MP screen 24 -> 26 ms.
+- The lowest tolerance is 48: 64 merged a palette's colours (windows95 22
+  dB instead of lossless), which made the set's mean jump at q24-26.
+- Easing the coder in by tiles made files shrink as q rose (the tree's
+  share dearer than the coder's); it now takes every screen-like tile at
+  q22. The coder cannot go below about 0.12 bits a pixel and the tree
+  tops out about 30 dB there, so the curve rises steeply once: q20 0.104
+  /29.6 (tree), q22 0.122/37.5, q30 0.143/40.8, q50 0.180/45.9, q75 0.234/
+  53.5, q99 0.375/57.9. Tolerances spread 48, 40, 32, 24, 20, 16 over
+  q22-48 (no plateaus).
+- A per-tile limit on hard pixels (not the left nor the top) did not pay:
+  the coder beat the tree even on the photo-like tiles inside screens.
+  imessage stays the exception (q20 24 KB at 31.6 dB, q22 53 KB at 36.7):
+  its coloured antialiased text costs ~0.06 bits a pixel in flags.
+- Speed: the local range is worked out lazily (equal colours need none),
+  the cells' RGB -> Y, Cb, Cr goes by the NEON colour kernel over spans.
+  Against the YCbCr version: encoding at q55 +17-28% (gui 33 against 28
+  ms, codec_wiki 41 against 32), at q99 about level; decoding +20-30%
+  (the fewer runs).
+- -stats now splits our coder's bits: runs, references, neighbour and
+  recent colours, cache, pixels coded outright.

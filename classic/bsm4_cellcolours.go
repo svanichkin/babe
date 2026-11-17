@@ -42,6 +42,13 @@ const (
 	ccProbe     = 64 // how far a backward reference's candidates are compared
 )
 
+// ccRunMin is the shortest run above that starts run mode: between letters
+// a run's length cost more than a flag a pixel (GB82-SC, by the shortest
+// run above 1/8/32/64/256: q30 0.1327/0.1276/0.1233/0.1220/0.1210 bits a
+// pixel, the same quality; decoding a 4.3 MP screen at q55 24/-/26/30/41
+// ms; without runs 2.9 s).
+const ccRunMin = 32
+
 type ccModels struct {
 	cand   [5][16]bitModel
 	hit    [2]bitModel
@@ -152,43 +159,30 @@ func (c *ccState) easy(o int) bool {
 }
 
 // act is the source's largest range over the 3x3 pixels about offset o
-// (every channel), from the band's map.
-func (c *ccState) act(o int) int { return int(c.actMap[o-c.yLo*c.w]) }
-
-// fillAct maps act over the band's rows: per channel the 3x3 range by a
-// running max and min along the rows, then down the columns.
-func (c *ccState) fillAct(h int) {
-	w := c.w
-	rows := c.yHi - c.yLo
-	if rows <= 0 {
-		return
+// (every channel, at most 254), worked out once a pixel when first asked
+// (the band's map holds it plus one; 0: not yet).
+func (c *ccState) act(o int) int {
+	i := o - c.yLo*c.w
+	if v := c.actMap[i]; v != 0 {
+		return int(v) - 1
 	}
-	c.actMap = ccGrow(c.actMap, rows*w)
-	clear(c.actMap)
-	y0, y1 := max(0, c.yLo-1), min(h, c.yHi+1)
-	hmax, hmin := make([]uint8, (y1-y0)*w), make([]uint8, (y1-y0)*w)
+	x, y := o%c.w, o/c.w
+	x0, x1 := max(0, x-1), min(c.w-1, x+1)
+	y0, y1 := max(0, y-1), min(len(c.tgt[0])/c.w-1, y+1)
+	r := 0
 	for k := 0; k < c.n; k++ {
+		lo, hi := byte(255), byte(0)
 		p := c.tgt[k]
-		for y := y0; y < y1; y++ {
-			row := p[y*w : y*w+w]
-			mx, mn := hmax[(y-y0)*w:(y-y0)*w+w], hmin[(y-y0)*w:(y-y0)*w+w]
-			for x := 0; x < w; x++ {
-				a, b := row[max(0, x-1)], row[min(w-1, x+1)]
-				v := row[x]
-				mx[x], mn[x] = max(a, b, v), min(a, b, v)
+		for yy := y0; yy <= y1; yy++ {
+			for _, v := range p[yy*c.w+x0 : yy*c.w+x1+1] {
+				lo, hi = min(lo, v), max(hi, v)
 			}
 		}
-		for y := c.yLo; y < c.yHi; y++ {
-			u, d := max(y0, y-1)-y0, min(y1-1, y+1)-y0
-			m := (y - y0) * w
-			out := c.actMap[(y-c.yLo)*w : (y-c.yLo)*w+w]
-			for x := 0; x < w; x++ {
-				hi := max(hmax[u*w+x], hmax[m+x], hmax[d*w+x])
-				lo := min(hmin[u*w+x], hmin[m+x], hmin[d*w+x])
-				out[x] = max(out[x], hi-lo)
-			}
-		}
+		r = max(r, int(hi-lo))
 	}
+	r = min(r, 254)
+	c.actMap[i] = uint8(r + 1)
+	return r
 }
 
 // nearAt is near with the tolerance at the source's offset o: at most the
@@ -198,7 +192,7 @@ func (c *ccState) fillAct(h int) {
 // dB instead of 0.256 at 49.7 for 4 without it, 24 0.192 at 43.4 instead
 // of 0.194 at 38.0 for 16; half the range is too strict, twice it the same).
 func (c *ccState) nearAt(a, b [3]byte, o int) bool {
-	if c.tol == [3]int{} {
+	if a == b || c.tol == [3]int{} {
 		return a == b
 	}
 	t := c.act(o)
@@ -256,9 +250,9 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 	copy(cs.out[:], out)
 	copy(cs.tgt[:], tgt)
 	if enc && tol != [3]int{} {
+		sc.act = ccGrow(sc.act, (cs.yHi-cs.yLo)*w)
+		clear(sc.act)
 		cs.actMap = sc.act
-		cs.fillAct(h)
-		sc.act = cs.actMap
 	}
 	// The cells' pixels in raster order.
 	pos := ccGrow(sc.pos, cells*bsm4HybridSide*bsm4HybridSide)[:0]
@@ -317,15 +311,9 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 		// many pixels on along the row are that colour (within tol).
 		if left == 0 && cs.in(x-1, y) && cs.in(x, y-1) && cs.in(x-1, y-1) {
 			l := cs.get(int(o) - 1)
+			// The run above: how far that colour goes in the row above.
+			ra, ab, ok := 0, int(o)-w, true
 			if l == cs.get(int(o)-w) && l == cs.get(int(o)-w-1) {
-				r := 0
-				if enc {
-					for i+r < len(pos) && x+r < w && int(pos[i+r]) == int(o)+r && cs.nearAt(cs.tc(int(pos[i+r])), l, int(pos[i+r])) {
-						r++
-					}
-				}
-				// The run above: how far that colour goes in the row above.
-				ra, ab, ok := 0, int(o)-w, true
 				for x+ra < w {
 					if ra == 0 || (x+ra)&7 == 0 {
 						// Cells change only every 8 pixels.
@@ -335,6 +323,17 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 						break
 					}
 					ra++
+				}
+			}
+			// Only beside a long run above: between letters a length
+			// costs more than a flag a pixel.
+			if ra >= ccRunMin {
+				statsCat = statCCRun
+				r := 0
+				if enc {
+					for i+r < len(pos) && x+r < w && int(pos[i+r]) == int(o)+r && cs.nearAt(cs.tc(int(pos[i+r])), l, int(pos[i+r])) {
+						r++
+					}
 				}
 				eq := uint32(0)
 				if r == ra {
@@ -412,6 +411,7 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 			if bestL > 0 {
 				v = 1
 			}
+			statsCat = statCCRef
 			v = s.bit(&m.lz[wasMatch*4+lc], v)
 			wasMatch = int(v)
 			if v == 1 {
@@ -479,6 +479,7 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 // returns it as reconstructed.
 func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, recent *[ccRecent][3]byte, nRecent int, cache *[1 << ccCacheBits]uint32, cacheOK *[1 << ccCacheBits]bool, lastHit *int, prev [3]byte) [3]byte {
 	enc := s.e != nil
+	statsCat = statCCCand
 	var nb [4][3]byte
 	var ok [4]bool
 	for k, d := range [4][2]int{{-1, 0}, {0, -1}, {1, -1}, {-1, -1}} {
@@ -568,6 +569,7 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 			hitV = 1
 		}
 	}
+	statsCat = statCCCache
 	if s.bit(&m.hit[*lastHit], hitV) == 1 {
 		*lastHit = 1
 		node := 1
@@ -579,6 +581,7 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 		return ccColour(cache[node-1<<ccCacheBits])
 	}
 	*lastHit = 0
+	statsCat = statCCLit
 	var o [3]byte
 	yz, r0 := 0, 0
 	order := [3]int{0, 1, 2}
@@ -783,21 +786,37 @@ func cellsRGBToYCC(rgb, ycc [][]byte, masks []uint64, w, h int) {
 func cellsRGBToYCCRow(rgb, ycc [][]byte, masks []uint64, w, h, tr int) {
 	tilesX := (w + bsm3Tile - 1) / bsm3Tile
 	const n = bsm3Tile / bsm4HybridSide
-	for t := tr * tilesX; t < min(len(masks), (tr+1)*tilesX); t++ {
-		m := masks[t]
-		tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
-		for ; m != 0; m &= m - 1 {
-			c := bits.TrailingZeros64(m)
-			x, y := tx+(c%n)*bsm4HybridSide, ty+(c/n)*bsm4HybridSide
-			for yy := y; yy < min(h, y+bsm4HybridSide); yy++ {
-				for xx := x; xx < min(w, x+bsm4HybridSide); xx++ {
-					o := yy*w + xx
-					r, g, b := int32(rgb[0][o]), int32(rgb[1][o]), int32(rgb[2][o])
-					ycc[0][o] = uint8((77*r + 150*g + 29*b) >> 8)
-					ycc[1][o] = uint8(((128*b - 43*r - 85*g) >> 8) + 128)
-					ycc[2][o] = uint8(((128*r - 107*g - 21*b) >> 8) + 128)
-				}
+	var buf []byte
+	for y := tr * bsm3Tile; y < min(h, (tr+1)*bsm3Tile); y++ {
+		j := (y % bsm3Tile) / bsm4HybridSide
+		// Spans of neighbouring cells along the row, at once by the
+		// colour kernel.
+		x := 0
+		for x < w {
+			t := tr*tilesX + x/bsm3Tile
+			on := masks[t]>>(j*n+(x%bsm3Tile)/bsm4HybridSide)&1 != 0
+			if !on {
+				x = (x/bsm4HybridSide + 1) * bsm4HybridSide
+				continue
 			}
+			x1 := x
+			for x1 < w {
+				t1 := tr*tilesX + x1/bsm3Tile
+				if masks[t1]>>(j*n+(x1%bsm3Tile)/bsm4HybridSide)&1 == 0 {
+					break
+				}
+				x1 = min(w, (x1/bsm4HybridSide+1)*bsm4HybridSide)
+			}
+			o0, o1 := y*w+x, y*w+x1
+			if cap(buf) < 4*(x1-x) {
+				buf = make([]byte, 4*(x1-x))
+			}
+			b := buf[:4*(x1-x)]
+			for i, o := 0, o0; o < o1; i, o = i+4, o+1 {
+				b[i], b[i+1], b[i+2], b[i+3] = rgb[0][o], rgb[1][o], rgb[2][o], 255
+			}
+			rgba2ycc(b, ycc[0][o0:o1], ycc[1][o0:o1], ycc[2][o0:o1])
+			x = x1
 		}
 	}
 }
