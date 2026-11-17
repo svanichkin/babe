@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 // BSM2 stores a complete -smooth image: the BRC1 glyph channels, the selected
@@ -368,21 +369,26 @@ func runParallel(n int, parallel bool, fn func(int)) {
 		}
 		return
 	}
+	// Keep the calling goroutine busy too. For one task per worker no
+	// queue is necessary; larger jobs claim tasks in batches of one.
 	var wg sync.WaitGroup
-	next := make(chan int, n)
-	for i := 0; i < n; i++ {
-		next <- i
-	}
-	close(next)
-	for k := 0; k < workers; k++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range next {
-				fn(i)
+	var next atomic.Int64
+	next.Store(int64(workers))
+	work := func(i int) {
+		fn(i)
+		for n > workers {
+			i = int(next.Add(1)) - 1
+			if i >= n {
+				break
 			}
-		}()
+			fn(i)
+		}
 	}
+	wg.Add(workers - 1)
+	for k := 1; k < workers; k++ {
+		go func() { defer wg.Done(); work(k) }()
+	}
+	work(0)
 	wg.Wait()
 }
 

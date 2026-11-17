@@ -709,7 +709,8 @@ type bsm4Block struct {
 // those of smaller neighbours meeting it, so neighbours join without seams.
 // The block is the Coons patch of its four sides; between equal blocks this
 // is a bilinear blend across the whole block. Single pixels stay filled.
-func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool) {
+// renderSplitCorners draws ch with the scratch planes number s.
+func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool, s int) {
 	w, h := ch.w, ch.h
 	strength, bumpArea := bsm4SplitBump, bsm4SplitBumpArea
 	if enhanced {
@@ -723,17 +724,30 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool) {
 	if bsm4BumpOff {
 		strength = 0
 	}
-	d.bsm4Flat = grow(d.bsm4Flat, w*h)
-	flat := d.bsm4Flat
+	d.bsm4Flat[s] = grow(d.bsm4Flat[s], w*h)
+	flat := d.bsm4Flat[s]
 	copy(flat, ch.rec[:w*h])
 	// vertex holds a junction's value in 1/64 units plus one; 0 means no
 	// junction.
-	d.bsm4Vertex = grow(d.bsm4Vertex, (w+1)*(h+1))
-	vertex := d.bsm4Vertex
+	d.bsm4Vertex[s] = grow(d.bsm4Vertex[s], (w+1)*(h+1))
+	vertex := d.bsm4Vertex[s]
 	const chunk = 1 << 16
 	runParallel((len(vertex)+chunk-1)/chunk, d.Parallel && len(vertex) > chunk, func(i int) {
 		clear(vertex[i*chunk : min(len(vertex), (i+1)*chunk)])
 	})
+	// A junction on a classic cell of the hybrid takes the tree's pixels
+	// only: a cell's corner pixel (a letter's stroke on a light field) drew
+	// the next flat leaf into a ramp, which the bump then pushed to white.
+	cells := d.bsm3[0].cells
+	if l := d.bsm3[0]; l.w != w || l.h != h {
+		cells = nil
+	}
+	tilesX := (w + bsm3Tile - 1) / bsm3Tile
+	const cn = bsm3Tile / bsm4HybridSide
+	inCell := func(x, y int) bool {
+		m := cells[(y/bsm3Tile)*tilesX+x/bsm3Tile]
+		return m>>(((y%bsm3Tile)/bsm4HybridSide)*cn+(x%bsm3Tile)/bsm4HybridSide)&1 != 0
+	}
 	junctions := func(blocks []bsm4Block) {
 		for _, b := range blocks {
 			x, y, bw, bh := int(b.x), int(b.y), int(b.w), int(b.h)
@@ -742,12 +756,19 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool) {
 				if vertex[i] != 0 {
 					continue
 				}
-				sum, n := 0, 0
+				sum, n, csum, cnt := 0, 0, 0, 0
 				for _, q := range [4][2]int{{p[0] - 1, p[1] - 1}, {p[0], p[1] - 1}, {p[0] - 1, p[1]}, {p[0], p[1]}} {
 					if q[0] < 0 || q[1] < 0 || q[0] >= w || q[1] >= h {
 						continue
 					}
+					if cells != nil && inCell(q[0], q[1]) {
+						csum, cnt = csum+int(flat[q[1]*w+q[0]]), cnt+1
+						continue
+					}
 					sum, n = sum+int(flat[q[1]*w+q[0]]), n+1
+				}
+				if n == 0 {
+					sum, n = csum, cnt
 				}
 				vertex[i] = int32((sum*64+n/2)/n) + 1
 			}
@@ -782,14 +803,14 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool) {
 		const batch = 64
 		runParallel((len(ch.blocks)+batch-1)/batch, d.Parallel && len(ch.blocks) > 1024, func(job int) {
 			for k := job * batch; k < min(len(ch.blocks), (job+1)*batch); k++ {
-				d.drawSplitBlock(ch, k, vertex, strength, bumpArea)
+				d.drawSplitBlock(ch, k, vertex, flat, strength, bumpArea)
 			}
 		})
 	}
 	draw(strength)
 	if t := d.Seam; t >= 0 {
 		if t == 0 {
-			t = bsm4SeamDefault
+			t = min(bsm4SeamDefault, bsm4SeamSteps*ch.lv.step)
 		}
 		smoothSeams(ch, t)
 	}
@@ -836,8 +857,14 @@ func boxBlurPlane(p []byte, w, h, r int, parallel bool) {
 
 // bsm4SeamDefault is the largest step across the border of a block drawn
 // as decoded (a textured leaf or a classic cell) the decoder smooths as a
-// seam by default (Decoder.Seam); larger steps are edges.
-const bsm4SeamDefault = 64
+// seam by default (Decoder.Seam), at most bsm4SeamSteps level steps of the
+// tree; larger steps are edges. With a fixed 64 the seams cost 2 dB at q90
+// (-smooth) and 8 dB with -hybrid, whose classic cells are nearly exact
+// there; four steps keep them at q0-13 and drop them where they hurt.
+const (
+	bsm4SeamDefault = 64
+	bsm4SeamSteps   = 4
+)
 
 // smoothSeams softens the small steps across the borders of the blocks of
 // ch drawn as decoded: the two pixels on either side move towards each
@@ -940,7 +967,7 @@ func splitSide(vertex []int32, flat []byte, w, h, own, sx, sy, dx, dy, n int, e 
 }
 
 // drawSplitBlock draws block k of ch through the vertex map.
-func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, strength float64, bumpArea int) {
+func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []uint8, strength float64, bumpArea int) {
 	w := ch.w
 	{
 		b := ch.blocks[k]
@@ -949,7 +976,6 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, strengt
 			return
 		}
 		own := int(b.v)
-		flat := d.bsm4Flat
 		var top, bottom, left, right [65]int
 		splitSide(vertex, flat, w, ch.h, own, x, y, 1, 0, bw, top[:], 0, -1)
 		splitSide(vertex, flat, w, ch.h, own, x, y+bh, 1, 0, bw, bottom[:], 0, 0)

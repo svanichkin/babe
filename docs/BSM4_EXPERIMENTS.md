@@ -856,3 +856,99 @@ and classic cell borders smoothed (`-seam=N`), coarse chroma blurred by
 3/4 of its level step up to 6 px (`-cblur=N`; the coloured rectangles of
 large chroma leaves), PSNR equal or +0.05 dB, decoding +1.7 ms per 2 MP at
 q≤20. `-stats` reports a file's parts.
+
+### Edge curve speed (2026-11-16)
+
+The curves' diffusion went from 60 Gauss-Seidel sweeps over a band of 40 px
+to 8 sweeps over 8 px (`-crvit=N`, `-crvband=N` to compare): within 45-62 dB
+of the old pictures, −0.01 to +0.15 dB against the sources (1-4.jpg,
+q12-q40), files unchanged, the diffusion 1.0 → 0.04 ms on 4.jpg. The three
+planes of images up to 1 MP are drawn in parallel, and the half sweeps run
+on a team of four goroutines kept for all of them. 4.jpg q20 (the 1.1 KB
+winner): encoding 12.9 → 5.5 ms, decoding 7.5 → 1.8 ms; with `-cblur=6
+-seam=64` and no curves, decoding 2.2 → 1.7 ms. A guided chroma fitted on
+the image halved and enlarged (He and Sun's fast guided filter, in Go) was
++0.02 to +0.11 dB but four times slower than the full-size NEON filter:
+dropped.
+
+The curves' side colours are now predicted from the planes as the tree
+left them (the leaves, before drawing) instead of the decoded image, so the
+encoder no longer decodes the image (only `-curvelost` still does, for the
+lost edges). Colours stay lossless, so pictures change only
+where the budget picks other curves: 4.jpg q12/q20 and 1.jpg q20 with the
+winners' keys are identical, other files −0.4 to +0.9% and ±0.08 dB. The
+edge search runs on four row bands (same result). Encoding 4.jpg q20
+5.5 → 4.2 ms, q12 5.6 → 4.0 ms, 1.jpg q30 22.8 → 16.2 ms. The search now
+decides the time: it competes with the tree planners for the cores (tree
+1.7 → 2.2-2.9 ms beside it). Reusing its buffers and running it before the
+tree did not help.
+
+### The blend: means by quality (2026-11-17)
+
+`-smooth` now blends its means along the quality scale (classic/bsm4_blend.go;
+`-noblend` gives the plain modes back, byte for byte):
+
+- The tree takes q0-93, stretched to its own q0-99: it reaches its ceiling
+  (Kodak ~41 dB, GB82 ~42.7 dB) at q93 instead of q99.
+- Edge curves (`-curves=4`, 32/60, budget 100 B) to q23, fading to none at
+  q28; grain full to q50, fading (smoothstep) to none at q66. The ends were
+  picked by eye on 4.jpg (on the tree's scale: curves with grain best to
+  q25, grain alone to q55, no difference from q60).
+- Above q93 the glyph layer takes the picture over: no cells below (no mask
+  search either), then the hybrid's noise threshold falls from 1.5 to 0 at
+  q99, with full chroma and full masks. Kodak q99: 44.1 dB at 8.4 bits a
+  pixel (the classic mode: 44.4 dB at 9.9; the tree alone stops at 41.0).
+
+On the way:
+
+| finding | detail |
+|---|---|
+| glyph cells below the tree's ceiling never pay | Kodak, any threshold shape: same PSNR, larger files |
+| the hybrid stopped at 40 dB | one chroma value per macroblock (`-hcchroma`); `-nohcchroma` gives 44 dB at q99 |
+| cells by the plan's costs (glyph cost < the tree node's) | none chosen: the plan weighs blocks as flat, not as drawn, and underrates the tree's error on sharp edges tenfold or more |
+| graphic cells (8x8 luma two-tone within 3% of the variance) | screenshots 15-63% of cells, photos 0%; GB82-SC +0.6 dB only at q85-93, worse at q30; photos +0.5-1.4% bytes; dropped |
+
+Screen content (GB82-SC) stays weak: the tree stops at ~34 dB from q55, the
+glyph layer reaches 38.8 dB at 0.8 bits a pixel, HEIC 43 dB.
+
+### The blend's top: shares of cells, two decoder faults, screen content (2026-11-17)
+
+Why the blend's curve bent at q93-99 (Kodak, 24 images):
+
+- Above q93 a file is a mix of two fixed points, the tree at its finest
+  (4.59 bits a pixel, 41.0 dB) and all classic cells (8.38, 44.07): bytes
+  and squared error each go with the share of cells, a straight line in
+  (bytes, MSE) that bends upwards in dB. The middle points sat on that line
+  (within 0.1 dB): choosing cells by noise was no better than at random.
+- The noise threshold set the share badly: q93-95 nearly no cells (glyph
+  layer 1-3% of the bytes), q96-99 10% → 100%.
+- The quality now sets the share straight (`HybridShare` 1, `-hybshare=P`
+  for t^P; P < 0: the calmest cells first). Kodak q93-99: 40.99, 41.42,
+  41.88, 42.38, 42.92, 43.49, 44.08 dB, each step +0.4-0.6 dB. The order
+  hardly matters on photos (calmest first within 0.06 dB: the tree's error
+  is much the same in every cell); on screens noisiest first wins by
+  0.4-1.4 dB.
+
+Two decoder faults on the way, both only where the tree meets classic cells:
+
+| fault | effect | fix |
+|---|---|---|
+| guided chroma chose itself by the mean leaf side counting the cells as 8x8 leaves: a fine tree with many cells crossed side 3 and got filtered | Kodak q98 -0.9 to -1.3 dB | the side of the tree's own leaves over their own area |
+| a junction on a cell took the cell's corner pixel into its mean: a dark letter's corner drew the next flat leaf into a ramp, the bump pushed its middle to white | GB82-SC q99 38.8 dB (white patches on light fields) | junctions on cells from the tree's pixels only; GB82-SC q99 46.95 dB |
+
+Screen content: the classic mode on GB82-SC gives 39.8 dB at 0.70 bits a
+pixel and 45.9 at 0.95, the tree stops at ~33 dB from q55. An image is
+screen content (`screenContent`) when at least 30% of its 8x8 luma cells are
+of one value and 15% of the others of at most four values (GB82-SC 36-90% /
+24-97%; Kodak, GB82 photos at most 9% flat, or under 5% few-valued); then
+the blend's cells grow from q20 instead of q93. Photos are byte for byte as
+before, the encoder's time within noise.
+
+| GB82-SC | q30 | q40 | q55 | q70 | q85 | q93 | q99 |
+|---|---|---|---|---|---|---|---|
+| before | 0.175 / 31.12 | 0.236 / 32.16 | 0.343 / 33.08 | 0.414 / 33.72 | 0.464 / 33.99 | 0.505 / 34.11 | 0.804 / 38.82* |
+| now | 0.213 / 32.05 | 0.324 / 33.55 | 0.504 / 35.74 | 0.606 / 38.29 | 0.719 / 40.95 | 0.781 / 43.01 | 0.804 / 46.95 |
+
+(bits a pixel / dB; * before the junction fix.) At equal size +0.3 dB at
+0.2, +1.6 at 0.5, +2.4 at 0.6 bits a pixel. HEIC: 41.2 dB at 0.40, 43.4 at
+0.99; WebP 41.7 at 0.61.

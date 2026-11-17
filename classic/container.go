@@ -131,6 +131,7 @@ type payloadPacker struct {
 	buffers  [15][]byte
 	contrast [3][]byte
 	ctx      bool // also try the context-coded methods (Encoder.ClassicCtx)
+	mask     bool // also try the context-coded masks (Encoder.ClassicMask)
 }
 
 // Limit entropy workers to avoid oversubscribing the image conversion workers.
@@ -213,6 +214,12 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 		if len(p.buffers[i]) < len(job.src) {
 			job.dst, job.method = p.buffers[i], method
 		}
+		if p.mask && i%5 == 2 && h.macro >= 4 {
+			base := i - 2
+			if c := encodeCtxMask(h, streams[base].src, streams[base+1].src, job.src, blocks[i/5]); c != nil && len(c) < len(job.dst)-len(job.dst)/cmaskGain {
+				job.dst, job.method = c, methodCtxMask
+			}
+		}
 		if p.ctx {
 			var c []byte
 			m := byte(methodCtxBits)
@@ -273,7 +280,7 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 	var blocks [3]int
 	count := h.channels * 5
 	size := payloadHeaderSize + h.channels*4 + count*4
-	hasZstd, hasContrast := false, false
+	hasZstd, hasContrast, hasMask := false, false, false
 	// Parse and bound every stream before allocating the output or launching jobs.
 	for c := 0; c < h.channels; c++ {
 		blocks[c], err = r.u32()
@@ -315,6 +322,11 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 				}
 			case methodZstd:
 				hasZstd = true
+			case methodCtxMask:
+				hasMask = true
+				if s != 2 {
+					return nil, fmt.Errorf("context-coded masks require a mask stream")
+				}
 			case 0, 4, 8, methodByteRange, methodCtxBits, methodCtxDelta:
 			default:
 				return nil, fmt.Errorf("unsupported compression method %d", method[0])
@@ -359,6 +371,8 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 	processStreams(count, size, parallel, func(i int) {
 		job := &streams[i]
 		switch job.method {
+		case methodCtxMask:
+			// After the channel's size and type streams.
 		case methodRaw:
 			copy(job.dst, job.src)
 		case methodByteRange, methodContrastRange:
@@ -380,6 +394,19 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 	for i := 0; i < count; i++ {
 		if streams[i].err != nil {
 			return nil, streams[i].err
+		}
+	}
+	if hasMask {
+		processStreams(h.channels, size, parallel, func(c int) {
+			i := c*5 + 2
+			if streams[i].method == methodCtxMask {
+				streams[i].err = decodeCtxMask(streams[i].dst, streams[i].src, h, streams[i-2].dst, streams[i-1].dst, blocks[c])
+			}
+		})
+		for c := 0; c < h.channels; c++ {
+			if err := streams[c*5+2].err; err != nil {
+				return nil, err
+			}
 		}
 	}
 	if hasContrast {

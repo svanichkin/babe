@@ -121,6 +121,10 @@ type Encoder struct {
 	// adaptive context models: bits by the bits before them, values by the
 	// magnitude of the one before (each stream keeps its smallest packing).
 	ClassicCtx bool
+	// ClassicMask (-cmask) also tries the masks of 4x4 and larger blocks
+	// context coded (method 22: the place in the mask and the neighbouring
+	// pixels' mask bits), keeping the smaller packing.
+	ClassicMask bool
 	// HybridHalfMask stores the masks of the hybrid's classic blocks of 4
 	// and 8 pixels at half resolution (a bit per 2x2 square). The command
 	// line's -hybrid turns it on, with HybridFlatChroma and HybridCompact.
@@ -133,6 +137,20 @@ type Encoder struct {
 	// second level as within-block contrast and omits implied flat-chroma
 	// streams. These flags require an updated hybrid decoder.
 	HybridCompact bool
+	// HybridCtxSecond (-h2ctx, experimental) codes the second values of the
+	// hybrid's two-tone blocks context coded with the first values.
+	HybridCtxSecond bool
+	// HybridHF (experimental, -hybhf=A,B[,P[,QS]]) is the hybrid's noise threshold
+	// from A at q0 to B at q99 as B + (A-B)(1-t^P), t = q/99: P > 1 keeps it
+	// near A longer (1: straight; 0: the default).
+	HybridHF [4]float64
+	// HybridShare (experimental, -hybshare=P), with HybridHF's QS: the
+	// hybrid takes the share t^P of its candidate cells, the noisiest first,
+	// t the way from QS to q99, instead of a noise threshold.
+	HybridShare float64
+	// Blend (-smooth unless -noblend) fades the means in and out along the
+	// quality scale (bsm4_blend.go).
+	Blend bool
 	// Fast plans BSM4 without ternary (1:2:1) splits: about 1.5x faster
 	// encoding for about 3-8% more bytes.
 	Fast bool
@@ -140,6 +158,10 @@ type Encoder struct {
 	// the decoder synthesizes on large BSM4 leaves (off: none; the noise
 	// does not match the source's, so it costs PSNR and SSIM).
 	FilmGrain bool
+	// Denoise (experimental, -denoise[=k], with FilmGrain) takes the source's
+	// noise out before coding (a bilateral filter of range k times the
+	// measured noise) and lays the grain over every leaf.
+	Denoise float64
 	// Hybrid codes noisy 8x8 BSM4 cells by the classic mode itself, in a
 	// layer of their own ahead of the tree (more cells at higher
 	// qualities); the search plans and codes only the rest.
@@ -188,12 +210,17 @@ type Encoder struct {
 	packer payloadPacker
 	smooth smoothScratch
 
-	bsm3Rec    []*bsm3Channel  // last BSM3 reconstruction, for tests
-	bsm3Chans  [4]*bsm3Channel // reusable BSM3 channels
-	bsm4Smooth [3][]byte       // smoothed planes of split layers
-	bsm3Luma   *bsm3Channel    // the luma channel being coded (grain)
-	bsm4Detail []byte
-	bsm4Hyb    []byte // the hybrid's classic layer of the current encode
+	bsm3Rec      []*bsm3Channel  // last BSM3 reconstruction, for tests
+	bsm3Chans    [4]*bsm3Channel // reusable BSM3 channels
+	bsm4Smooth   [3][]byte       // smoothed planes of split layers
+	bsm3Luma     *bsm3Channel    // the luma channel being coded (grain)
+	grainScale   float64         // the blend's grain strength (0: full)
+	hybridQ      int             // the blend's quality for the hybrid threshold (0: the tree's)
+	blendScreen  bool            // the blend's hybrid starts at blendScreenQS on screen content
+	curveDecoder *Decoder        // reusable base reconstruction for curve colour prediction
+	bsm4Detail   []byte
+	bsm4Hyb      []byte    // the hybrid's classic layer of the current encode
+	fgOrig       [3][]byte // Denoise: the planes before the filter, for the grain
 }
 
 func NewEncoder() *Encoder {
@@ -789,6 +816,7 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		}
 	}
 	e.packer.ctx = e.ClassicCtx
+	e.packer.mask = e.ClassicMask
 	comp, err := e.packer.compress(e.raw.Bytes(), e.comp[:0], e.Parallel)
 	if err != nil {
 		return nil, err

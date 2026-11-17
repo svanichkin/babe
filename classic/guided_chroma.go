@@ -2,6 +2,7 @@ package classic
 
 import (
 	"math"
+	"math/bits"
 	"sync"
 )
 
@@ -27,14 +28,24 @@ const guidedChromaBand = 64 // output rows per independent band
 // q80-q90): their chroma leaves are as small as the luma's, which the
 // filter's 7x7 windows blur across. The decoder tells by the mean leaf side
 // (√(area/leaves)), filtering from bsm4GuideSideLo to below bsm4GuideSideHi.
+// The hybrid's classic cells are not leaves: their chroma is kept as decoded,
+// and counted as 8x8 leaves they lifted the side of a fine tree over the low
+// end (q98 of the blend: -0.9 to -1.3 dB on Kodak), so the side is of the
+// tree's own leaves over the area they cover.
 var bsm4GuideSideLo, bsm4GuideSideHi = 3.0, 14.0
 
 // guideSplit reports whether the error-split luma ch gets guided chroma.
 func guideSplit(ch *bsm3Channel) bool {
-	if len(ch.blocks) == 0 {
+	cells := 0
+	for _, m := range ch.cells {
+		cells += bits.OnesCount64(m)
+	}
+	leaves := len(ch.blocks) - cells
+	if leaves <= 0 {
 		return true
 	}
-	side := math.Sqrt(float64(ch.w*ch.h) / float64(len(ch.blocks)))
+	area := ch.w*ch.h - cells*bsm4HybridSide*bsm4HybridSide
+	side := math.Sqrt(float64(max(area, leaves)) / float64(leaves))
 	return side >= bsm4GuideSideLo && side < bsm4GuideSideHi
 }
 
@@ -287,5 +298,26 @@ func boxSumF32Go(src, dst []float32, w, r, x0 int) {
 			s += v
 		}
 		dst[x] = s
+	}
+}
+
+// keepCellChroma puts the decoded chroma (cb, cr) of the classic cells back
+// into out, the guided filter's (Cb at 2yw, Cr at 2yw+w of row y): their
+// chroma is coded per pixel, so the filter, which suits the tree's blocks
+// of one chroma value, only blurs it (hybrid q90: -0.8 to -2.5 dB).
+func keepCellChroma(out, cb, cr []byte, cells []uint64, w, h int) {
+	tilesX := (w + bsm3Tile - 1) / bsm3Tile
+	const n = bsm3Tile / bsm4HybridSide
+	for t, m := range cells {
+		tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
+		for ; m != 0; m &= m - 1 {
+			c := bits.TrailingZeros64(m)
+			x, y := tx+(c%n)*bsm4HybridSide, ty+(c/n)*bsm4HybridSide
+			x1, y1 := min(w, x+bsm4HybridSide), min(h, y+bsm4HybridSide)
+			for yy := y; yy < y1; yy++ {
+				copy(out[2*yy*w+x:2*yy*w+x1], cb[yy*w+x:yy*w+x1])
+				copy(out[2*yy*w+w+x:2*yy*w+w+x1], cr[yy*w+x:yy*w+x1])
+			}
+		}
 	}
 }

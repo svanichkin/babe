@@ -16,7 +16,9 @@ package classic
 import (
 	"image/color"
 	"math"
+	"runtime"
 	"sort"
+	"sync/atomic"
 )
 
 // crvPt is a point of the encoder's search (pixels, float).
@@ -148,6 +150,11 @@ type crvParams struct {
 	minPx, maxTurn float64
 	// luma draws the curves in luma alone (no chroma coded).
 	luma bool
+	// iters and band (decoder, 0: the defaults) are the diffusion's sweeps
+	// and its band around the curves in pixels.
+	iters, band int
+	// parallel (encoder) runs the edge search on row bands in parallel.
+	parallel bool
 	// lost (Encoder.CurveLost) keeps the edges whose luma step across the
 	// decoded image dec lost at least lost levels (0: all edges).
 	lost float64
@@ -571,23 +578,29 @@ func newCrvModels() *crvModels {
 	return m
 }
 
-// crvRef samples the decoded image pix around pixel (x, y): YCbCr, 3 x 3
-// mean, in integers.
-func crvRef(pix []byte, stride, W, H, x, y int) [3]int {
+// crvRef samples the planes pl around pixel (x, y): YCbCr, 3 x 3 mean, in
+// integers.
+func crvRef(pl *crvPlanes, W, H, x, y int) [3]int {
 	var v [3]int
 	for dy := -1; dy <= 1; dy++ {
 		for dx := -1; dx <= 1; dx++ {
-			o := min(H-1, max(0, y+dy))*stride + min(W-1, max(0, x+dx))*4
-			yy, cb, cr := color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
-			v[0], v[1], v[2] = v[0]+int(yy), v[1]+int(cb), v[2]+int(cr)
+			i := min(H-1, max(0, y+dy))*W + min(W-1, max(0, x+dx))
+			v[0] += int(pl.y[i])
+			if pl.cb == nil {
+				v[1], v[2] = v[1]+128, v[2]+128
+			} else {
+				v[1], v[2] = v[1]+int(pl.cb[i]), v[2]+int(pl.cr[i])
+			}
 		}
 	}
 	return [3]int{(v[0] + 4) / 9, (v[1] + 4) / 9, (v[2] + 4) / 9}
 }
 
 // codeCurves codes the curves of level (encoder: cs given; decoder: read);
-// their colours as differences from the decoded image pix (nil: none).
-func codeCurves(sc *symCoder, level int, luma bool, cs []crvCurve, pix []byte, stride, W, H int) (int, bool, []crvCurve) {
+// their colours as differences from predictions by the planes pl as the
+// tree left them (nil: none). Encoder and decoder have those planes without
+// drawing the image.
+func codeCurves(sc *symCoder, level int, luma bool, cs []crvCurve, pl *crvPlanes, W, H int) (int, bool, []crvCurve) {
 	level = int(sc.direct(uint32(level-1), 2)) + 1
 	// Luma alone: the side colours without chroma, drawn in luma.
 	luma = sc.direct(b2u(luma), 1) != 0
@@ -673,11 +686,11 @@ func codeCurves(sc *symCoder, level int, luma bool, cs []crvCurve, pix []byte, s
 			keyC[j] = !luma && (nk%crvChromaEvery == 0 || j == np-1)
 			nk++
 			refL, refR := mid, mid
-			if pix != nil {
+			if pl != nil {
 				q := c.p[j]
 				at := func(d float64) [3]int {
 					ox, oy := crvOffset(c.p, j, int64(d*16))
-					return crvRef(pix, stride, W, H, crvPix(int64(q.x)+ox), crvPix(int64(q.y)+oy))
+					return crvRef(pl, W, H, crvPix(int64(q.x)+ox), crvPix(int64(q.y)+oy))
 				}
 				l, r := at(p.side), at(-p.side)
 				if first {
@@ -767,18 +780,41 @@ func (c *bsm3Coder) curveWeight(x, y, w, h int) float64 {
 	return 1 + (c.curveW-1)*float64(on)/float64(all)
 }
 
-// encodeCurves is the section of the curves of level of the planes.
-func encodeCurves(level int, outer, luma bool, budget int, lost, minPx, maxTurn float64, yp, cb, cr, pix []byte, stride, W, H int) []byte {
+// crvPrepared is the source-only part of the curve search. It can run
+// alongside the tree planner; colour prediction and ranking still wait
+// for the exact base reconstruction.
+type crvPrepared struct {
+	p          crvParams
+	yp, cb, cr []byte
+	f, w, h    int
+	curves     []crvCurve
+}
+
+func prepareCurves(level int, outer bool, minPx, maxTurn float64, yp, cb, cr []byte, W, H int) *crvPrepared {
 	p := crvLevel(level)
 	p.outer = outer
 	f := crvScale(W, H)
 	p.minPx, p.maxTurn = minPx/float64(f), maxTurn
-	sw, sh := (W+f-1)/f, (H+f-1)/f
 	if f > 1 {
 		yp = crvShrink(yp, W, W, H, f, 1)
 		if cb != nil {
 			cb, cr = crvShrink(cb, W, W, H, f, 1), crvShrink(cr, W, W, H, f, 1)
 		}
+	}
+	return &crvPrepared{p: p, yp: yp, cb: cb, cr: cr, f: f, w: (W + f - 1) / f, h: (H + f - 1) / f}
+}
+
+// encodeCurves is the section of the curves of level of the planes.
+func encodeCurves(level int, outer, luma bool, budget int, lost, minPx, maxTurn float64, yp, cb, cr, pix []byte, stride, W, H int, pl *crvPlanes, prepared *crvPrepared) []byte {
+	ready := prepared != nil
+	if prepared == nil {
+		prepared = prepareCurves(level, outer, minPx, maxTurn, yp, cb, cr, W, H)
+	}
+	p := prepared.p
+	f, sw, sh := prepared.f, prepared.w, prepared.h
+	yp, cb, cr = prepared.yp, prepared.cb, prepared.cr
+	pl = pl.shrink(W, H, f)
+	if lost > 0 && f > 1 {
 		pix, stride = crvShrink(pix, stride, W, H, f, 4), sw*4
 	}
 	if lost > 0 {
@@ -789,22 +825,21 @@ func encodeCurves(level int, outer, luma bool, budget int, lost, minPx, maxTurn 
 			p.dec[i], _, _ = color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
 		}
 	}
-	cs := findCurves(&p, yp, cb, cr, sw, sh)
+	cs := prepared.curves
+	if !ready {
+		cs = findCurves(&p, yp, cb, cr, sw, sh)
+	}
 	code := func(cs []crvCurve) []byte {
 		e := newCtxEncoder(nil)
 		sc := &symCoder{e: e}
 		sc.direct(uint32(f-1), 4)
-		codeCurves(sc, level, luma, cs, pix, stride, sw, sh)
+		codeCurves(sc, level, luma, cs, pl, sw, sh)
 		return e.finishShort()
 	}
 	if budget > 0 && len(cs) > 0 {
 		// The most valuable curves that fit the budget: by the luma step
-		// the decoded image lost along them.
-		dec := make([]byte, sw*sh)
-		for i := range dec {
-			o := (i/sw)*stride + (i%sw)*4
-			dec[i], _, _ = color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
-		}
+		// the tree lost along them.
+		dec := pl.y[:sw*sh]
 		Y := make([]float64, sw*sh)
 		for i, v := range yp[:sw*sh] {
 			Y[i] = float64(v)
@@ -910,7 +945,9 @@ func crvShrink(pix []byte, stride, w, h, f, n int) []byte {
 
 // drawCurves decodes the curves section data and corrects the w x h RGBA
 // image pix beside them.
-func drawCurves(data []byte, pix []byte, stride, W, H int, parallel bool) error {
+//
+// The side colours are predicted from ref, the planes as unpacked.
+func drawCurves(data []byte, pix []byte, stride, W, H int, ref *crvPlanes, iters, band int, parallel bool) error {
 	d := newCtxDecoder(data)
 	sc := &symCoder{d: d}
 	f := int(sc.direct(0, 4)) + 1
@@ -919,14 +956,31 @@ func drawCurves(data []byte, pix []byte, stride, W, H int, parallel bool) error 
 	if f > 1 {
 		small, sstride = crvShrink(pix, stride, W, H, f, 4), sw*4
 	}
-	level, luma, cs := codeCurves(sc, 1, false, nil, small, sstride, sw, sh)
+	level, luma, cs := codeCurves(sc, 1, false, nil, ref.shrink(W, H, f), sw, sh)
 	if err := d.err(); err != nil {
 		return err
 	}
 	p := crvLevel(level)
 	p.luma = luma
+	p.iters, p.band = iters, band
 	crvCorrect(&p, cs, small, sstride, sw, sh, pix, stride, W, H, f, parallel)
 	return nil
+}
+
+// crvPlanes are the planes the curves' colours are predicted from (Cb and
+// Cr nil: grey).
+type crvPlanes struct{ y, cb, cr []byte }
+
+// shrink is pl of a W x H image shrunk f times (pl itself when f is 1).
+func (pl *crvPlanes) shrink(W, H, f int) *crvPlanes {
+	if f == 1 {
+		return pl
+	}
+	out := &crvPlanes{y: crvShrink(pl.y, W, W, H, f, 1)}
+	if pl.cb != nil {
+		out.cb, out.cr = crvShrink(pl.cb, W, W, H, f, 1), crvShrink(pl.cr, W, W, H, f, 1)
+	}
+	return out
 }
 
 // crvCorrect corrects pix beside the curves cs, in integers: the side
@@ -940,7 +994,7 @@ func drawCurves(data []byte, pix []byte, stride, W, H int, parallel bool) error 
 // itself when f is 1); the correction is added to the full image dst, DW x
 // DH, enlarged bilinearly.
 func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst []byte, dstride, DW, DH, f int, parallel bool) {
-	c := make([]int32, 3*W*H)   // the corrections, channels interleaved
+	c := make([]int32, 4*W*H)   // Y/Cb/Cr corrections plus a zero padding lane for SIMD
 	state := make([]uint8, W*H) // 1 fixed, 2 in the band
 	var fixed []int32
 	set := func(x, y int, v [3]int) {
@@ -948,10 +1002,10 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst
 			i := y*W + x
 			o := y*stride + x*4
 			yy, cb, cr := color.RGBToYCbCr(pix[o], pix[o+1], pix[o+2])
-			c[3*i] = (int32(v[0]) - int32(yy)) * 256
+			c[4*i] = (int32(v[0]) - int32(yy)) * 256
 			if !prm.luma {
-				c[3*i+1] = (int32(v[1]) - int32(cb)) * 256
-				c[3*i+2] = (int32(v[2]) - int32(cr)) * 256
+				c[4*i+1] = (int32(v[1]) - int32(cb)) * 256
+				c[4*i+2] = (int32(v[2]) - int32(cr)) * 256
 			}
 			if state[i] != 1 {
 				state[i] = 1
@@ -966,9 +1020,16 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst
 		})
 	}
 	// The band by parity, the pixels with four neighbours apart.
-	var inner, edge [2][]int32
+	var edge [2][]int32
 	front := fixed
-	for d := 0; d < crvBand && len(front) > 0; d++ {
+	band, iters := crvBand, crvIters
+	if prm.band > 0 {
+		band = prm.band
+	}
+	if prm.iters > 0 {
+		iters = prm.iters
+	}
+	for d := 0; d < band && len(front) > 0; d++ {
 		var next []int32
 		for _, i := range front {
 			x, y := int(i)%W, int(i)/W
@@ -981,9 +1042,7 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst
 				if state[j] == 0 {
 					state[j] = 2
 					next = append(next, int32(j))
-					if xx > 0 && yy > 0 && xx < W-1 && yy < H-1 {
-						inner[(xx+yy)&1] = append(inner[(xx+yy)&1], int32(j))
-					} else {
+					if xx == 0 || yy == 0 || xx == W-1 || yy == H-1 {
 						edge[(xx+yy)&1] = append(edge[(xx+yy)&1], int32(j))
 					}
 				}
@@ -991,38 +1050,64 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst
 		}
 		front = next
 	}
-	const chunk = 1 << 14
-	w3 := 3 * W
-	for it := 0; it < 60; it++ {
-		for par := 0; par < 2; par++ {
-			cells := inner[par]
-			n := (len(cells) + chunk - 1) / chunk
-			runParallel(n, parallel && n > 1, func(t int) {
-				for _, i := range cells[t*chunk : min(len(cells), (t+1)*chunk)] {
-					o := 3 * int(i)
-					for k := o; k < o+3; k++ {
-						s := int64(c[k-3]) + int64(c[k+3]) + int64(c[k-w3]) + int64(c[k+w3])
-						c[k] = int32((s*crvSpread[4] + 1<<15) >> 16)
-					}
+	// The inner cells of each parity as runs along rows (every other
+	// pixel), in chunks of about crvChunk cells; the order within a parity
+	// does not change the result.
+	var runs [2][]crvRun
+	var chunks [2][]int // the first run of each chunk, then len(runs)
+	for par := range 2 {
+		cells := 0
+		for y := 1; y < H-1; y++ {
+			for x := 1 + (y+1+par)&1; x < W-1; x += 2 {
+				if state[y*W+x] != 2 {
+					continue
 				}
-			})
+				if l := len(runs[par]) - 1; l >= 0 && runs[par][l].y == int32(y) && int(runs[par][l].x)+2*int(runs[par][l].n) == x {
+					runs[par][l].n++
+				} else {
+					if cells >= len(chunks[par])*crvChunk {
+						chunks[par] = append(chunks[par], len(runs[par]))
+					}
+					runs[par] = append(runs[par], crvRun{int32(y), int32(x), 1})
+				}
+				cells++
+			}
+		}
+		chunks[par] = append(chunks[par], len(runs[par]))
+	}
+	// Chroma stays 0 in luma-only curves.
+	nc := 3
+	if prm.luma {
+		nc = 1
+	}
+	team := newCrvTeam(parallel, min(len(chunks[0]), len(chunks[1]))-1, func(par, t, k int) {
+		rs, ch := runs[par], chunks[par]
+		for i := t; i < len(ch)-1; i += k {
+			crvDiffuse(c, rs[ch[i]:ch[i+1]], W, nc)
+		}
+	})
+	defer team.stop()
+	w4 := 4 * W
+	for it := 0; it < iters; it++ {
+		for par := 0; par < 2; par++ {
+			team.run()
 			for _, i := range edge[par] {
 				x, y := int(i)%W, int(i)/W
-				o := 3 * int(i)
-				for k := o; k < o+3; k++ {
+				o := 4 * int(i)
+				for k := o; k < o+nc; k++ {
 					var s int64
 					n := 0
 					if x > 0 {
-						s, n = s+int64(c[k-3]), n+1
+						s, n = s+int64(c[k-4]), n+1
 					}
 					if x < W-1 {
-						s, n = s+int64(c[k+3]), n+1
+						s, n = s+int64(c[k+4]), n+1
 					}
 					if y > 0 {
-						s, n = s+int64(c[k-w3]), n+1
+						s, n = s+int64(c[k-w4]), n+1
 					}
 					if y < H-1 {
-						s, n = s+int64(c[k+w3]), n+1
+						s, n = s+int64(c[k+w4]), n+1
 					}
 					c[k] = int32((s*crvSpread[n] + 1<<15) >> 16)
 				}
@@ -1034,7 +1119,7 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst
 			for y := y0; y < y1; y++ {
 				for x := 0; x < W; x++ {
 					if i := y*W + x; state[i] != 0 {
-						crvAdd(dst[y*dstride+x*4:], c[3*i]<<2, c[3*i+1]<<2, c[3*i+2]<<2)
+						crvAdd(dst[y*dstride+x*4:], c[4*i]<<2, c[4*i+1]<<2, c[4*i+2]<<2)
 					}
 				}
 			}
@@ -1065,8 +1150,8 @@ func crvCorrect(prm *crvParams, cs []crvCurve, pix []byte, stride, W, H int, dst
 				// Bilinear, in 1/(256·4f²) level, then to 1/1024.
 				var v [3]int32
 				for k := 0; k < 3; k++ {
-					top := int64(c[3*i00+k])*int64(f2-wx) + int64(c[3*i10+k])*int64(wx)
-					bot := int64(c[3*i01+k])*int64(f2-wx) + int64(c[3*i11+k])*int64(wx)
+					top := int64(c[4*i00+k])*int64(f2-wx) + int64(c[4*i10+k])*int64(wx)
+					bot := int64(c[4*i01+k])*int64(f2-wx) + int64(c[4*i11+k])*int64(wx)
 					v[k] = int32(rdiv((top*int64(f2-wy)+bot*int64(wy))*4, int64(f2)*int64(f2)))
 				}
 				crvAdd(dst[y*dstride+x*4:], v[0], v[1], v[2])
@@ -1084,65 +1169,149 @@ func crvAdd(p []byte, dy, dcb, dcr int32) {
 	p[0], p[1], p[2] = color.YCbCrToRGB(uint8(v0), uint8(v1), uint8(v2))
 }
 
-// crvBand is how far the correction spreads from the curves (12 + 4/√α
-// for the screening α = 0.02); crvSpread[n] is 65536 / (n·(1 + α)), the
-// weight of the sum of n neighbours.
-const crvBand = 40
+// crvBand is how far the correction spreads from the curves and crvIters
+// the Gauss-Seidel sweeps spreading it; crvSpread[n] is 65536 / (n·(1 +
+// α)), the weight of the sum of n neighbours (the screening α = 0.02).
+// Eight sweeps over eight pixels were 60 over 40 (12 + 4/√α) before: within
+// 45-62 dB of those, -0.01 to +0.15 dB against the sources (1-4.jpg, q12-q40),
+// in 1/25 of the time.
+const (
+	crvBand  = 8
+	crvIters = 8
+)
+
+// crvRun is n inner band cells of one parity in row y from column x on,
+// every other pixel. The diffusion takes chunks of about crvChunk cells, in
+// parallel when there are at least two. Coarser tasks amortize the 120
+// sweep barriers and the faster SIMD kernel.
+type crvRun struct{ y, x, n int32 }
+
+const crvChunk = 1 << 11
+
+// crvTeam runs the 120 half sweeps of the diffusion on k goroutines that
+// stay for all of them: starting goroutines for each half sweep costs more
+// than a half sweep of a small image. The helpers wait for the next half
+// sweep spinning (yielding now and then).
+type crvTeam struct {
+	k     int
+	fn    func(par, t, k int) // member t of k does its share of parity par
+	phase atomic.Int32        // the half sweeps started; -1 stops the helpers
+	done  atomic.Int32        // the helpers done with the last one
+}
+
+// crvTeamMax is the most members of a team (4 measured faster than 6 and 8).
+const crvTeamMax = 4
+
+func newCrvTeam(parallel bool, chunks int, fn func(par, t, k int)) *crvTeam {
+	t := &crvTeam{k: 1, fn: fn}
+	if parallel {
+		t.k = max(1, min(crvTeamMax, runtime.GOMAXPROCS(0), chunks))
+	}
+	for m := 1; m < t.k; m++ {
+		go func() {
+			seen := int32(0)
+			for i := 0; ; i++ {
+				p := t.phase.Load()
+				if p == seen {
+					if i&(1<<14-1) == 1<<14-1 {
+						runtime.Gosched()
+					}
+					continue
+				}
+				if p < 0 {
+					return
+				}
+				seen = p
+				t.fn(int(p-1)&1, m, t.k)
+				t.done.Add(1)
+			}
+		}()
+	}
+	return t
+}
+
+// run does the next half sweep: parities 0, 1, 0, 1...
+func (t *crvTeam) run() {
+	t.done.Store(0)
+	p := t.phase.Add(1)
+	t.fn(int(p-1)&1, 0, t.k)
+	for i := 0; int(t.done.Load()) < t.k-1; i++ {
+		if i&(1<<14-1) == 1<<14-1 {
+			runtime.Gosched()
+		}
+	}
+}
+
+func (t *crvTeam) stop() { t.phase.Store(-1) }
 
 var crvSpread = [5]int64{0, 64250, 32125, 21417, 16063}
 
 func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
-	b := crvBlur(Y, W, H, p.sigma)
+	n, rows := crvBands(p.parallel, W, H)
+	b := crvBlur(Y, W, H, p.sigma, n, rows)
 	mag := make([]float64, W*H)
 	dir := make([]uint8, W*H)
-	at := func(x, y int) float64 { return b[min(H-1, max(0, y))*W+min(W-1, max(0, x))] }
-	for y := 0; y < H; y++ {
-		for x := 0; x < W; x++ {
-			gx := at(x+1, y-1) + 2*at(x+1, y) + at(x+1, y+1) - at(x-1, y-1) - 2*at(x-1, y) - at(x-1, y+1)
-			gy := at(x-1, y+1) + 2*at(x, y+1) + at(x+1, y+1) - at(x-1, y-1) - 2*at(x, y-1) - at(x+1, y-1)
-			mag[y*W+x] = math.Hypot(gx, gy)
-			a := math.Atan2(gy, gx) * 180 / math.Pi
-			if a < 0 {
-				a += 180
-			}
-			switch {
-			case a < 22.5 || a >= 157.5:
-				dir[y*W+x] = 0
-			case a < 67.5:
-				dir[y*W+x] = 1
-			case a < 112.5:
-				dir[y*W+x] = 2
-			default:
-				dir[y*W+x] = 3
+	// The gradient's direction, in four sectors of 45° about 0°, 45°, 90°
+	// and 135° (modulo 180°), by the tangents of 22.5° and 67.5°.
+	const t1, t2 = math.Sqrt2 - 1, math.Sqrt2 + 1
+	runParallel(n, n > 1, func(k int) {
+		for y := rows(k, 0, H); y < rows(k+1, 0, H); y++ {
+			um, r, dm := max(0, y-1)*W, y*W, min(H-1, y+1)*W
+			for x := 0; x < W; x++ {
+				l, rr := max(0, x-1), min(W-1, x+1)
+				gx := b[um+rr] + 2*b[r+rr] + b[dm+rr] - b[um+l] - 2*b[r+l] - b[dm+l]
+				gy := b[dm+l] + 2*b[dm+x] + b[dm+rr] - b[um+l] - 2*b[um+x] - b[um+rr]
+				mag[r+x] = math.Hypot(gx, gy)
+				ax, ay := gx, gy
+				if ay < 0 {
+					ax, ay = -ax, -ay
+				}
+				switch {
+				case ay <= t1*math.Abs(ax):
+					dir[r+x] = 0
+				case ay >= t2*math.Abs(ax):
+					dir[r+x] = 2
+				case ax > 0:
+					dir[r+x] = 1
+				default:
+					dir[r+x] = 3
+				}
 			}
 		}
-	}
+	})
 	nms := make([]float64, W*H)
-	var vals []float64
-	for y := 1; y < H-1; y++ {
-		for x := 1; x < W-1; x++ {
-			m := mag[y*W+x]
-			var a, c float64
-			switch dir[y*W+x] {
-			case 0:
-				a, c = mag[y*W+x-1], mag[y*W+x+1]
-			case 1:
-				a, c = mag[(y-1)*W+x-1], mag[(y+1)*W+x+1]
-			case 2:
-				a, c = mag[(y-1)*W+x], mag[(y+1)*W+x]
-			default:
-				a, c = mag[(y-1)*W+x+1], mag[(y+1)*W+x-1]
-			}
-			if m >= a && m >= c && m > 4 {
-				nms[y*W+x] = m
-				vals = append(vals, m)
+	bandVals := make([][]float64, n)
+	runParallel(n, n > 1, func(k int) {
+		var vals []float64
+		for y := rows(k, 1, H-1); y < rows(k+1, 1, H-1); y++ {
+			for x := 1; x < W-1; x++ {
+				m := mag[y*W+x]
+				var a, c float64
+				switch dir[y*W+x] {
+				case 0:
+					a, c = mag[y*W+x-1], mag[y*W+x+1]
+				case 1:
+					a, c = mag[(y-1)*W+x-1], mag[(y+1)*W+x+1]
+				case 2:
+					a, c = mag[(y-1)*W+x], mag[(y+1)*W+x]
+				default:
+					a, c = mag[(y-1)*W+x+1], mag[(y+1)*W+x-1]
+				}
+				if m >= a && m >= c && m > 4 {
+					nms[y*W+x] = m
+					vals = append(vals, m)
+				}
 			}
 		}
+		bandVals[k] = vals
+	})
+	var vals []float64
+	for _, v := range bandVals {
+		vals = append(vals, v...)
 	}
-	sort.Float64s(vals)
 	hi := 1e9
 	if len(vals) > 0 {
-		hi = vals[min(len(vals)-1, int(p.hi*float64(len(vals))))]
+		hi = crvSelect(vals, min(len(vals)-1, int(p.hi*float64(len(vals)))))
 	}
 	lo := hi * p.lo
 	e := make([]bool, W*H)
@@ -1174,7 +1343,7 @@ func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 	return e
 }
 
-func crvBlur(Y []float64, W, H int, s float64) []float64 {
+func crvBlur(Y []float64, W, H int, s float64, n int, rows func(k, y0, y1 int) int) []float64 {
 	r := int(math.Ceil(3 * s))
 	k := make([]float64, 2*r+1)
 	sum := 0.0
@@ -1188,25 +1357,85 @@ func crvBlur(Y []float64, W, H int, s float64) []float64 {
 	}
 	t := make([]float64, W*H)
 	o := make([]float64, W*H)
-	for y := 0; y < H; y++ {
-		for x := 0; x < W; x++ {
-			v := 0.0
-			for i, w := range k {
-				v += w * Y[y*W+min(W-1, max(0, x+i-r))]
+	runParallel(n, n > 1, func(b int) {
+		for y := rows(b, 0, H); y < rows(b+1, 0, H); y++ {
+			row := Y[y*W : y*W+W]
+			for x := 0; x < W; x++ {
+				v := 0.0
+				if x >= r && x+r < W {
+					s := row[x-r : x+r+1]
+					for i, w := range k {
+						v += w * s[i]
+					}
+				} else {
+					for i, w := range k {
+						v += w * row[min(W-1, max(0, x+i-r))]
+					}
+				}
+				t[y*W+x] = v
 			}
-			t[y*W+x] = v
 		}
-	}
-	for y := 0; y < H; y++ {
-		for x := 0; x < W; x++ {
-			v := 0.0
+	})
+	// Row by row, each pixel's sum in the same order.
+	runParallel(n, n > 1, func(b int) {
+		for y := rows(b, 0, H); y < rows(b+1, 0, H); y++ {
+			out := o[y*W : y*W+W]
 			for i, w := range k {
-				v += w * t[min(H-1, max(0, y+i-r))*W+x]
+				src := t[min(H-1, max(0, y+i-r))*W:][:W]
+				for x, v := range src {
+					out[x] += w * v
+				}
 			}
-			o[y*W+x] = v
 		}
-	}
+	})
 	return o
+}
+
+// crvBands splits the edge search's rows into n bands (one without
+// parallel or on a small image): band k of the rows [y0, y1) starts at
+// rows(k, y0, y1). Every row is computed as it would be alone, so the bands
+// do not change the result.
+func crvBands(parallel bool, W, H int) (int, func(k, y0, y1 int) int) {
+	n := 1
+	if parallel && W*H >= 1<<15 {
+		n = min(crvSearchBands, max(1, H/16))
+	}
+	return n, func(k, y0, y1 int) int { return y0 + (y1-y0)*k/n }
+}
+
+// crvSearchBands is the most row bands of the edge search.
+const crvSearchBands = 4
+
+// crvSelect is the k-th smallest of v (reordering v): what v[k] would be
+// after sorting it.
+func crvSelect(v []float64, k int) float64 {
+	lo, hi := 0, len(v)-1
+	for lo < hi {
+		p := v[(lo+hi)/2]
+		i, j := lo, hi
+		for i <= j {
+			for v[i] < p {
+				i++
+			}
+			for v[j] > p {
+				j--
+			}
+			if i <= j {
+				v[i], v[j] = v[j], v[i]
+				i++
+				j--
+			}
+		}
+		switch {
+		case k <= j:
+			hi = j
+		case k >= i:
+			lo = i
+		default:
+			return v[k]
+		}
+	}
+	return v[k]
 }
 
 func crvLink(e []bool, W, H int) [][]crvPt {

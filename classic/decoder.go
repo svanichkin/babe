@@ -60,8 +60,15 @@ type Decoder struct {
 
 	// Seam is the largest step across the border of a textured leaf or
 	// classic cell (BSM4) smoothed as a seam; larger steps are edges. 0
-	// means the default (64), a negative value none.
+	// means the default (four level steps of the tree, at most 64), a
+	// negative value none.
 	Seam int
+
+	// CurveIter and CurveBand (experimental, -crvit=N, -crvband=N) are the
+	// sweeps of the diffusion spreading the edge curves' corrections and
+	// the band it fills around them in pixels: 0 the defaults (crvIters and
+	// crvBand, 8 and 8).
+	CurveIter, CurveBand int
 
 	// ShowVertices replaces BSM4 images with error-split luma by their
 	// vertex map: the junctions the smooth rendering interpolates between, in
@@ -92,10 +99,11 @@ type Decoder struct {
 	sharedGradient bool
 	smooth         smoothScratch
 	guidedOut      []byte
+	crvRef         [3][]byte   // the planes as unpacked, for the curves
 	fgCache        fgTemplates // film grain templates of the last model
 	bsm3           [4]*bsm3Channel
-	bsm4Flat       []uint8
-	bsm4Vertex     []int32
+	bsm4Flat       [3][]uint8 // per plane when the planes are drawn in parallel, else [0]
+	bsm4Vertex     [3][]int32
 	deblockVals    []byte
 	deblockSolid   []bool
 	// cornerYCbCr makes writeStoredCorners leave Y, Cb, Cr in the pixels,

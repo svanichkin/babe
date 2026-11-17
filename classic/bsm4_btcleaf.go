@@ -422,40 +422,55 @@ func (c *bsm3Coder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
 // pixel its first cell and the next cell's weight, in 1/S with S twice the
 // cell side, and each cell's total weight over the pixels.
 type btcAxes struct {
-	S              int
-	gx, gy, w, h   int
-	ix, iy, fx, fy [64]uint8
-	wx, wy         [64]int32
-	cell           [bsm4BTCCells]uint8
-	rj             [2]int       // the cell rows in rows, -1: none
-	rows           [2][64]int32 // a cell row enlarged across, in 1/S
+	S            int
+	gx, gy, w, h int
+	ax, ay       *btcAxis
+	cell         [bsm4BTCCells]uint8
+	rj           [2]int       // the cell rows in rows, -1: none
+	rows         [2][64]int32 // a cell row enlarged across, in 1/S
 }
+
+// All possible axes are independent of the mask and source image. Keep
+// them immutable instead of rebuilding the same divisions and weights for
+// every candidate leaf. k is 0 or 1 in the stream; larger cell sizes are
+// retained for the generic reconstruction helpers.
+type btcAxis struct {
+	index, frac [64]uint8
+	weight      [64]int32
+}
+
+var btcGeometry = func() (table [7][65]btcAxis) {
+	for k := range table {
+		S := 2 << k
+		for n := 1; n <= 64; n++ {
+			a := &table[k][n]
+			g := (n + (1 << k) - 1) >> k
+			for p := 0; p < n; p++ {
+				u := 2*p + 1 - S/2
+				i, f := 0, 0
+				if u > 0 {
+					i, f = u/S, u%S
+				}
+				if i >= g-1 {
+					i, f = g-1, 0
+				}
+				a.index[p], a.frac[p] = uint8(i), uint8(f)
+				a.weight[i] += int32(S - f)
+				if f > 0 {
+					a.weight[i+1] += int32(f)
+				}
+			}
+		}
+	}
+	return
+}()
 
 // init prepares the enlargement of mask m of the w x h leaf with cells of
 // side 1<<k.
 func (a *btcAxes) init(w, h, k int, m *texMask) {
 	gx, gy, _ := btcGrid(w, h, k)
 	a.S, a.gx, a.gy, a.w, a.h = 2<<k, gx, gy, w, h
-	S := a.S
-	axis := func(n, g int, i, f []uint8, wt []int32) {
-		for p := 0; p < n; p++ {
-			u := 2*p + 1 - S/2 // the pixel centre less the first cell's, in 1/S
-			i0, fr := 0, 0
-			if u > 0 {
-				i0, fr = u/S, u%S
-			}
-			if i0 >= g-1 {
-				i0, fr = g-1, 0
-			}
-			i[p], f[p] = uint8(i0), uint8(fr)
-			wt[i0] += int32(S - fr)
-			if fr > 0 {
-				wt[i0+1] += int32(fr)
-			}
-		}
-	}
-	axis(w, gx, a.ix[:], a.fx[:], a.wx[:])
-	axis(h, gy, a.iy[:], a.fy[:], a.wy[:])
+	a.ax, a.ay = &btcGeometry[k][w], &btcGeometry[k][h]
 	for t := 0; t < gx*gy; t++ {
 		a.cell[t] = uint8(m.get(t))
 	}
@@ -468,7 +483,7 @@ func (a *btcAxes) sum() int {
 	for j := 0; j < a.gy; j++ {
 		for i := 0; i < a.gx; i++ {
 			if a.cell[j*a.gx+i] != 0 {
-				s += int(a.wx[i]) * int(a.wy[j])
+				s += int(a.ax.weight[i]) * int(a.ay.weight[j])
 			}
 		}
 	}
@@ -491,8 +506,27 @@ func (a *btcAxes) row(j int) *[64]int32 {
 	r := &a.rows[b]
 	S, gx := int32(a.S), a.gx
 	c := a.cell[j*gx : j*gx+gx]
+	if S == 2 {
+		for px := 0; px < a.w; px++ {
+			r[px] = 2 * int32(c[px])
+		}
+		return r
+	}
+	if S == 4 {
+		r[0] = 4 * int32(c[0])
+		px := 1
+		for i := 0; i+1 < gx; i++ {
+			lo, hi := int32(c[i]), int32(c[i+1])
+			r[px], r[px+1] = 3*lo+hi, lo+3*hi
+			px += 2
+		}
+		if px < a.w {
+			r[px] = 4 * int32(c[gx-1])
+		}
+		return r
+	}
 	for px := 0; px < a.w; px++ {
-		i0, g := int(a.ix[px]), int32(a.fx[px])
+		i0, g := int(a.ax.index[px]), int32(a.ax.frac[px])
 		i1 := min(i0+1, gx-1)
 		r[px] = (S-g)*int32(c[i0]) + g*int32(c[i1])
 	}
@@ -502,11 +536,11 @@ func (a *btcAxes) row(j int) *[64]int32 {
 // pixelRow returns the enlarged cell rows around pixel row py and the
 // weight of the lower one, in 1/S.
 func (a *btcAxes) pixelRow(py int) (r0, r1 *[64]int32, f int32) {
-	j0 := int(a.iy[py])
+	j0 := int(a.ay.index[py])
 	j1 := min(j0+1, a.gy-1)
 	r0 = a.row(j0)
 	r1 = a.row(j1)
-	return r0, r1, int32(a.fy[py])
+	return r0, r1, int32(a.ay.frac[py])
 }
 
 // drawTexture adds texture t around zero to the w-wide plane rec: the mask

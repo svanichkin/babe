@@ -35,8 +35,8 @@ func TestHybridCompactPreservesPixels(t *testing.T) {
 				for _, flat := range []bool{false, true} {
 					recs := func() [][]byte { return [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)} }
 					old, modern := recs(), recs()
-					legacy := encodeHybridLayer(masks, planes, old, w, h, q, 0, half, flat, false, [2]int{}, false)
-					data := encodeHybridLayer(masks, planes, modern, w, h, q, 0, half, flat, true, [2]int{}, true)
+					legacy := encodeHybridLayer(masks, planes, old, w, h, q, 0, half, flat, false, false, [2]int{}, false)
+					data := encodeHybridLayer(masks, planes, modern, w, h, q, 0, half, flat, true, false, [2]int{}, true)
 					for k := range old {
 						if !bytes.Equal(old[k], modern[k]) {
 							t.Fatalf("%v q%d half%v flat%v plane%d: encoder pixels changed", dims, q, half, flat, k)
@@ -109,7 +109,7 @@ func TestHybridTruncatedLayer(t *testing.T) {
 	src := make([]byte, w*h)
 	rand.New(rand.NewSource(3)).Read(src)
 	masks := []uint64{3 | 3<<8}
-	data := encodeHybridLayer(masks, [][]byte{src, src, src}, [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}, w, h, 50, 0, true, true, true, [2]int{}, false)
+	data := encodeHybridLayer(masks, [][]byte{src, src, src}, [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}, w, h, 50, 0, true, true, true, false, [2]int{}, false)
 	for n := 0; n < len(data); n++ {
 		if _, err := decodeHybridLayer(data[:n], [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}, w, h, false); err == nil {
 			t.Fatalf("accepted %d of %d bytes", n, len(data))

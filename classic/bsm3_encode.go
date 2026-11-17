@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/bits"
 	"runtime"
+	"slices"
 	"sync"
 )
 
@@ -283,6 +284,10 @@ func (s *bsm3Search) emit(x, y, lev, ix, iy int, out []bsm3Token) []bsm3Token {
 
 // encodeBSM3 encodes the extracted planes as BSM3.
 func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byte, error) {
+	if magic == bsm4Magic && e.Blend {
+		defer e.applyBlend(quality)()
+		quality = blendTreeQ(quality)
+	}
 	// BSM4 extends the low end of the scale (see bsm4Quality): sq drives
 	// the split thresholds, qi the level steps.
 	sq := float64(quality)
@@ -291,6 +296,38 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	}
 	qi := int(math.Round(max(0, sq)))
 	e.bsm4Hyb = nil
+	e.fgOrig = [3][]byte{}
+	if magic == bsm4Magic && e.FilmGrain && e.Denoise > 0 {
+		// Noise as grain: the grain measured on the source as it was.
+		planes := [][]byte{e.yPlane[:w*h], e.cbPlane[:w*h], e.crPlane[:w*h]}
+		for k, p := range planes {
+			if k > 0 && !color {
+				break
+			}
+			e.fgOrig[k] = slices.Clone(p)
+			sm := make([]byte, w*h)
+			boxSmoothPar(p, w, h, sm, e.Parallel)
+			denoisePlane(p, w, h, e.Denoise*noiseSigma(p, sm), e.Parallel)
+		}
+	}
+	var curveSearch *crvPrepared
+	var curveDone chan struct{}
+	if magic == bsm4Magic && e.Curves > 0 && e.CurveLost <= 0 && e.Parallel {
+		curveDone = make(chan struct{})
+		go func() {
+			var cb, cr []byte
+			if color {
+				cb, cr = e.cbPlane[:w*h], e.crPlane[:w*h]
+			}
+			curveSearch = prepareCurves(min(4, e.Curves), e.CurveOuter, e.CurveMin, e.CurveCalm, e.yPlane[:w*h], cb, cr, w, h)
+			c := curveSearch
+			c.p.parallel = true
+			c.curves = findCurves(&c.p, c.yp, c.cb, c.cr, c.w, c.h)
+			close(curveDone)
+		}()
+		// Source planes cannot be reused while the search is still reading.
+		defer func() { <-curveDone }()
+	}
 	var flags byte
 	if color {
 		flags |= 1
@@ -503,18 +540,32 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	out = build(nil)
 	statsOn = statsOn0
 	if magic == bsm4Magic && e.Curves > 0 {
-		// The curves' colours are coded against the decoded image.
-		d := NewDecoder()
-		d.Parallel = e.Parallel
-		img, err := d.decodeBSM3(out)
-		if err != nil {
-			return nil, err
-		}
+		// The curves' colours are predicted from the planes as coded.
 		var cb, cr []byte
+		pl := &crvPlanes{y: e.bsm3Rec[0].rec[:w*h]}
 		if color {
 			cb, cr = e.cbPlane[:w*h], e.crPlane[:w*h]
+			pl.cb, pl.cr = e.bsm3Rec[1].rec[:w*h], e.bsm3Rec[2].rec[:w*h]
 		}
-		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.CurveLuma, e.CurveBudget, e.CurveLost, e.CurveMin, e.CurveCalm, e.yPlane[:w*h], cb, cr, img.Pix, img.Stride, w, h))
+		var pix []byte
+		stride := 0
+		if e.CurveLost > 0 {
+			// -curvelost keeps the edges the decoded image lost.
+			if e.curveDecoder == nil {
+				e.curveDecoder = &Decoder{} // decodeBSM3 does not use Zstd
+			}
+			d := e.curveDecoder
+			d.Parallel = e.Parallel
+			img, err := d.decodeBSM3(out)
+			if err != nil {
+				return nil, err
+			}
+			pix, stride = img.Pix, img.Stride
+		}
+		if curveDone != nil {
+			<-curveDone
+		}
+		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.CurveLuma, e.CurveBudget, e.CurveLost, e.CurveMin, e.CurveCalm, e.yPlane[:w*h], cb, cr, pix, stride, w, h, pl, curveSearch))
 	}
 	return out, nil
 }
@@ -566,7 +617,25 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 	if kind == bsm4Split && ch == e.bsm3Luma && (e.Hybrid || e.CurveCells > 0) {
 		var m []uint64
 		if e.Hybrid {
-			m = hybridMasks(plane, smooth, w, h, p.lambda, p.maxDiff, bsm4HybridAt(p.quality), e.Parallel)
+			hq := p.quality
+			if e.hybridQ > 0 {
+				hq = e.hybridQ
+			}
+			hf := e.HybridHF
+			if e.blendScreen && hq >= blendScreenQS && screenContent(plane, w, h, e.Parallel) {
+				// The blend's cells start at blendTop, on screen content at
+				// blendScreenQS.
+				hf[3] = blendScreenQS
+			}
+			if qs, sp := hf[3], e.HybridShare; sp != 0 && hf[2] > 0 {
+				// The share of the cells, t^|P| on the way from QS to q99;
+				// P < 0: the calmest cells first.
+				if t := (float64(hq) - qs) / max(1, 99-qs); t > 0 {
+					m = hybridMasksShare(plane, smooth, w, h, p.lambda, p.maxDiff, math.Pow(min(1, t), math.Abs(sp)), sp < 0, e.Parallel)
+				}
+			} else if hf := bsm4HybridAt(hq, hf); !math.IsInf(hf, 1) {
+				m = hybridMasks(plane, smooth, w, h, p.lambda, p.maxDiff, hf, e.Parallel)
+			}
 		}
 		if e.CurveCells > 0 {
 			// The cells the edge curves pass through.
@@ -597,7 +666,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			for k, c := range chs {
 				recs[k] = c.rec
 			}
-			e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.ClassicSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.HybridBlocks, e.Parallel)
+			e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.ClassicSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.HybridCtxSecond, e.HybridBlocks, e.Parallel)
 		}
 	}
 	var fgDone chan struct{}
@@ -609,7 +678,27 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 		// Estimated beside the planning: the bands need it to start.
 		fgDone = make(chan struct{})
 		go func() {
-			ch.fg = estimateFilmGrain(plane, smooth, csrc, csm, w, h, e.Parallel)
+			if o := e.fgOrig; o[0] != nil {
+				// Denoise: measured on the source before the filter.
+				sm := func(p []byte) []byte {
+					s := make([]byte, w*h)
+					boxSmoothPar(p, w, h, s, false)
+					return s
+				}
+				var cs, cm [2][]byte
+				for k := range csrc {
+					if o[k+1] != nil && csrc[k] != nil {
+						cs[k], cm[k] = o[k+1], sm(o[k+1])
+					}
+				}
+				ch.fg = estimateFilmGrain(o[0], sm(o[0]), cs, cm, w, h, e.Parallel)
+				ch.fg.all = true
+			} else {
+				ch.fg = estimateFilmGrain(plane, smooth, csrc, csm, w, h, e.Parallel)
+			}
+			if e.grainScale > 0 && e.grainScale < 1 {
+				scaleGrain(&ch.fg, e.grainScale)
+			}
 			close(fgDone)
 		}()
 	}

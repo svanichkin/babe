@@ -113,6 +113,7 @@ type bsm3Channel struct {
 	blocks     []bsm4Block   // error-split luma: the decoded filled blocks
 	bandBlocks [][]bsm4Block // reusable per-band decode storage
 	curves     []byte        // BSM4: the edge curves' section (nil: none)
+	cells      []uint64      // BSM4 luma: the classic cells with their own chroma, by tile (nil: none)
 	w, h       int
 	zero       byte     // the level nearest 128, a detail layer's zero
 	lv, gl     levelMap // levels and gradient corner levels
@@ -1157,6 +1158,12 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 			return 0, 0, false, err
 		}
 	}
+	if chans[0] != nil {
+		chans[0].cells = nil
+		if len(masks) > 0 && flags&64 != 0 {
+			chans[0].cells = masks
+		}
+	}
 	errs := make([]error, nstreams)
 	coders := make([]*bsm3Coder, nstreams)
 	for c := 0; c < len(chans); c++ {
@@ -1255,15 +1262,31 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 }
 
 // decodeBSM3 reconstructs a BSM3 image as RGBA.
+// bsm4PlanesPixels is the largest image whose planes are drawn in parallel.
+const bsm4PlanesPixels = 1 << 20
+
 func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 	w, h, color, err := unpackBSM3(data, &d.bsm3, d.Parallel)
 	if err != nil {
 		return nil, err
 	}
-	// Luma last: its vertex map is the one -vertices shows.
-	for c := 2; c >= 0; c-- {
+	// Curves predicted from the planes as unpacked keep them before drawing.
+	var crvRef *crvPlanes
+	if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
+		crvRef = &crvPlanes{}
+		for k, dst := range []*[]byte{&crvRef.y, &crvRef.cb, &crvRef.cr} {
+			if k == 0 || color {
+				d.crvRef[k] = append(d.crvRef[k][:0], d.bsm3[k].rec[:w*h]...)
+				*dst = d.crvRef[k]
+			}
+		}
+	}
+	// The planes of a small image are drawn in parallel, each with its own
+	// scratch (a large one's blocks are, one plane at a time: luma last,
+	// its vertex map is the one -vertices shows).
+	plane := func(c, s int) {
 		if (c == 0 || color) && bsmKind(string(data[:4]), data[12], c) == bsm4Split {
-			d.renderSplitCorners(d.bsm3[c], data[12]&32 != 0)
+			d.renderSplitCorners(d.bsm3[c], data[12]&32 != 0, s)
 			if c > 0 && d.ChromaBlur >= 0 {
 				// Coarse chroma levels leave coloured rectangles: blurred
 				// by three quarters of the level step (up to 6).
@@ -1275,6 +1298,13 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 					boxBlurPlane(d.bsm3[c].rec, d.bsm3[c].w, d.bsm3[c].h, r, d.Parallel)
 				}
 			}
+		}
+	}
+	if d.Parallel && w*h <= bsm4PlanesPixels {
+		runParallel(3, true, func(c int) { plane(c, c) })
+	} else {
+		for c := 2; c >= 0; c-- {
+			plane(c, 0)
 		}
 	}
 	if bsm4Grain > 0 && bsmKind(string(data[:4]), data[12], 0) == bsm4Split {
@@ -1309,7 +1339,7 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 			}
 		})
 		if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
-			if err := drawCurves(c, pix, stride, w, h, d.Parallel); err != nil {
+			if err := drawCurves(c, pix, stride, w, h, crvRef, d.CurveIter, d.CurveBand, d.Parallel); err != nil {
 				return nil, err
 			}
 		}
@@ -1328,6 +1358,10 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		color = false // luma only, as grey
 	}
 	out := d.guidedChromaOut(pix, stride, w, h)
+	if out != nil && d.bsm3[0].cells != nil {
+		// The classic cells' chroma is coded per pixel: as decoded.
+		keepCellChroma(out, d.bsm3[1].rec, d.bsm3[2].rec, d.bsm3[0].cells, w, h)
+	}
 	grain := split && d.bsm3[0].fg.on && bsm4FilmGrain > 0
 	if out != nil && (!grain || color) {
 		if grain {
@@ -1362,12 +1396,9 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		})
 	}
 	if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
-		if err := drawCurves(c, pix, stride, w, h, d.Parallel); err != nil {
+		if err := drawCurves(c, pix, stride, w, h, crvRef, d.CurveIter, d.CurveBand, d.Parallel); err != nil {
 			return nil, err
 		}
-	}
-	if d.ShowVertices && len(d.bsm3[0].blocks) != 0 {
-		d.drawVertices(pix, stride, w, h)
 	}
 	return d.dst, nil
 }
@@ -1384,7 +1415,7 @@ func (d *Decoder) drawVertices(pix []byte, stride, w, h int) {
 	}
 	for vy := 0; vy <= h; vy++ {
 		for vx := 0; vx <= w; vx++ {
-			v := d.bsm4Vertex[vy*(w+1)+vx]
+			v := d.bsm4Vertex[0][vy*(w+1)+vx]
 			if v == 0 {
 				continue
 			}

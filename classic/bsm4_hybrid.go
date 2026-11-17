@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/bits"
+	"sort"
 )
 
 // Hybrid BSM4 (Encoder.Hybrid). Noisy 8x8 cells are coded by the classic
@@ -27,9 +29,20 @@ const bsm4HybridSide = 8 // the side of a classic cell
 // smoothing of bsm4HybridHF0 at q0 down to bsm4HybridHF1 at q99.
 var bsm4HybridHF0, bsm4HybridHF1 = 0.5, 0.0
 
-// bsm4HybridAt is the noise threshold at quality q.
-func bsm4HybridAt(q int) float64 {
+// bsm4HybridAt is the noise threshold at quality q; hf (Encoder.HybridHF,
+// experimental: A, B, P, QS) replaces the default when its curve P is set:
+// no cells below QS, then from A to B at q99 as B + (A-B)(1-t^P), t the
+// way from QS to 99.
+func bsm4HybridAt(q int, hf [4]float64) float64 {
 	t := float64(max(0, min(99, q))) / 99
+	if hf[2] > 0 {
+		if float64(q) < hf[3] {
+			return math.Inf(1)
+		}
+		t = (float64(q) - hf[3]) / max(1, 99-hf[3])
+		t = max(0, min(1, t))
+		return hf[1] + (hf[0]-hf[1])*(1-math.Pow(t, hf[2]))
+	}
 	return bsm4HybridHF0 + (bsm4HybridHF1-bsm4HybridHF0)*t
 }
 
@@ -129,9 +142,69 @@ func hybridMasks(src, smooth []byte, w, h int, splitT, splitD, hf float64, paral
 	return masks
 }
 
-// noisyBlock reports whether the s x s luma block's variance left after the
-// 3x3 smoothing is at least hf of its variance.
-func noisyBlock(src, smooth []byte, W, x, y, s int, hf float64) bool {
+// hybridMasksShare marks the share (0 to 1) of the cells hybridMasks can
+// choose (those its split test passes), the noisiest first: the quality
+// sets how many cells the classic layer takes instead of a noise threshold
+// (Encoder.HybridShare, experimental).
+func hybridMasksShare(src, smooth []byte, w, h int, splitT, splitD, share float64, calmFirst, parallel bool) []uint64 {
+	const s, n = bsm4HybridSide, bsm3Tile / bsm4HybridSide
+	tilesX, tilesY := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
+	masks := make([]uint64, tilesX*tilesY)
+	if share <= 0 {
+		return masks
+	}
+	f := bsm4SplitFactor(s * s)
+	ratio := make([]float64, tilesX*tilesY*n*n) // the noise share; -1: no candidate
+	runParallel(tilesY, parallel, func(ty int) {
+		for tx := 0; tx < tilesX; tx++ {
+			for j := 0; j < n; j++ {
+				for i := 0; i < n; i++ {
+					k := (ty*tilesX+tx)*n*n + j*n + i
+					ratio[k] = -1
+					x, y := tx*bsm3Tile+i*s, ty*bsm3Tile+j*s
+					if x+s > w || y+s > h {
+						continue
+					}
+					if st := blockSplitStats(src, smooth, w, x, y, s, s); !st.exceeds(s*s, splitT*f, splitD*f) {
+						continue
+					}
+					if rn, vr := noiseSums(src, smooth, w, x, y, s); vr > 0 {
+						ratio[k] = float64(rn) / float64(vr)
+					}
+				}
+			}
+		}
+	})
+	var cand []float64
+	for _, r := range ratio {
+		if r >= 0 {
+			cand = append(cand, r)
+		}
+	}
+	take := int(math.Round(share * float64(len(cand))))
+	if take <= 0 {
+		return masks
+	}
+	sort.Float64s(cand)
+	lo, hi := 0.0, math.Inf(1)
+	if take < len(cand) {
+		if calmFirst {
+			hi = cand[take-1]
+		} else {
+			lo = cand[len(cand)-take]
+		}
+	}
+	for k, r := range ratio {
+		if r >= 0 && r >= lo && r <= hi {
+			masks[k/(n*n)] |= 1 << (k % (n * n))
+		}
+	}
+	return masks
+}
+
+// noiseSums returns, for the s x s luma block, n² times its variance left
+// after the 3x3 smoothing (rn) and n² times its variance (vr).
+func noiseSums(src, smooth []byte, W, x, y, s int) (rn, vr int64) {
 	var sum, ss, r int64
 	for py := y; py < y+s; py++ {
 		row, sm := src[py*W+x:py*W+x+s], smooth[py*W+x:py*W+x+s]
@@ -141,8 +214,14 @@ func noisyBlock(src, smooth []byte, W, x, y, s int, hf float64) bool {
 		}
 	}
 	n := int64(s * s)
-	vr := ss*n - sum*sum // n² times the variance
-	return vr > 0 && float64(r*n) >= hf*float64(vr)
+	return r * n, ss*n - sum*sum
+}
+
+// noisyBlock reports whether the s x s luma block's variance left after the
+// 3x3 smoothing is at least hf of its variance.
+func noisyBlock(src, smooth []byte, W, x, y, s int, hf float64) bool {
+	rn, vr := noiseSums(src, smooth, W, x, y, s)
+	return vr > 0 && float64(rn) >= hf*float64(vr)
 }
 
 // hybridClassic is the classic mode's geometry and limits at a quality:
@@ -158,6 +237,7 @@ type hybridClassic struct {
 	compact      bool    // implied flat chroma streams and within-block contrast
 	flatChroma   bool    // chroma: one solid value per macroblock (Encoder.HybridFlatChroma)
 	ctxMask      bool    // masks and first values context-coded (always, flag 16)
+	ctxSecond    bool    // second values context-coded with the first (flag 32)
 }
 
 func b2u(b bool) uint32 {
@@ -304,12 +384,16 @@ func hybridEncodePlane(plane, rec []byte, w, h int, masks []uint64, t0, t1 int, 
 								vc.code(f, bx, by, bs)
 							}
 							if pat {
-								if g.compact {
+								switch {
+								case g.ctxSecond:
+									b = vc.codeSecond(f, b, bs)
+								case g.compact:
 									bg[bi] = f - b
-								} else {
+									bi++
+								default:
 									bg[bi] = b
+									bi++
 								}
-								bi++
 								if maskE != nil {
 									maskM.code(&symCoder{e: maskE}, code, nbits, cellMap.nb(bx, by))
 									if bs == 8 && nbits == 16 {
@@ -454,7 +538,7 @@ func undelta(v []byte) {
 
 // hybridDecodePlane decodes the classic cells of tiles t0 to t1 of a plane
 // from its streams into rec.
-func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64, t0, t1, macro, small int, halfMask, contrast, ctxMask bool) error {
+func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64, t0, t1, macro, small int, halfMask, contrast, ctxMask, ctxSecond bool) error {
 	sizeR, typeR, patR := newBitReader(st[0]), newBitReader(st[1]), newBitReader(st[2])
 	var maskD *ctxDecoder
 	var maskM *glyphMaskModel
@@ -515,7 +599,9 @@ func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64,
 								fi++
 							}
 							var mask uint64
-							if pat {
+							if pat && ctxSecond {
+								b = vc.codeSecond(f, 0, bs)
+							} else if pat {
 								if bi >= len(bg) {
 									return errCtxStream
 								}
@@ -524,6 +610,8 @@ func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64,
 									b = f - b
 								}
 								bi++
+							}
+							if pat {
 								half := halfMask && bs >= 4
 								n := bs * bs
 								if half {
@@ -586,7 +674,9 @@ func hybridGroups(masks []uint64, w, h int) []int {
 // The third header byte has flags 1: half masks, 2: compact framing,
 // 4: implied flat-chroma streams, 8: second levels stored as f-b.
 // Flags 4 and 8 require compact framing; older layouts remain readable.
-func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solidLuma float64, halfMask, flatChroma, compact bool, blocks [2]int, parallel bool) []byte {
+// 16: masks and first values context coded; 32: second levels too (as level
+// steps below the first, with it in the first values' coder; requires 8).
+func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solidLuma float64, halfMask, flatChroma, compact, ctxSecond bool, blocks [2]int, parallel bool) []byte {
 	g := hybridClassicAt(q)
 	if validHybBlocks(blocks[0], blocks[1]) {
 		// Encoder.HybridBlocks: the blocks' sides set.
@@ -595,6 +685,7 @@ func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solid
 	g.lambda = solidLuma * float64(g.step[0]*g.step[0])
 	g.halfMask, g.flatChroma, g.compact = halfMask, flatChroma, compact
 	g.ctxMask = true
+	g.ctxSecond = ctxSecond && compact
 	groups := hybridGroups(masks, w, h)
 	ng := len(groups) - 1
 	streams := make([][]byte, 1+hybStreams*len(planes)*ng)
@@ -630,7 +721,7 @@ func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solid
 	}
 	out := make([]byte, 3, capacity)
 	out[0], out[1] = byte(g.macro), byte(g.small)
-	out[2] = byte(b2u(g.halfMask) | b2u(compact)<<1 | b2u(g.ctxMask)<<4)
+	out[2] = byte(b2u(g.halfMask) | b2u(compact)<<1 | b2u(g.ctxMask)<<4 | b2u(g.ctxSecond)<<5)
 	if compact {
 		out[2] |= 8
 		if flatChroma {
@@ -681,10 +772,10 @@ func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solid
 // decodeHybridLayer decodes the classic layer data of a w x h image with
 // the given number of planes into recs and returns the tiles' cells.
 func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]uint64, error) {
-	if len(data) < 3 || data[2] > 31 || data[2]&12 != 0 && data[2]&2 == 0 {
+	if len(data) < 3 || data[2] > 63 || data[2]&12 != 0 && data[2]&2 == 0 || data[2]&32 != 0 && data[2]&24 != 24 {
 		return nil, fmt.Errorf("bsm4: truncated classic layer")
 	}
-	flatChroma, contrast, ctxMask := data[2]&4 != 0, data[2]&8 != 0, data[2]&16 != 0
+	flatChroma, contrast, ctxMask, ctxSecond := data[2]&4 != 0, data[2]&8 != 0, data[2]&16 != 0, data[2]&32 != 0
 	macro, small, halfMask, compact := int(data[0]), int(data[1]), data[2]&1 != 0, data[2]&2 != 0
 	if !validHybBlocks(macro, small) {
 		return nil, fmt.Errorf("bsm4: invalid classic layer")
@@ -797,7 +888,7 @@ func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]u
 		if flatChroma && k > 0 {
 			errs[i] = hybridDecodeFlat(st, recs[k], w, masks, groups[gi], groups[gi+1], macro, ctxMask)
 		} else {
-			errs[i] = hybridDecodePlane(st, recs[k], w, masks, groups[gi], groups[gi+1], macro, small, halfMask, contrast, ctxMask)
+			errs[i] = hybridDecodePlane(st, recs[k], w, masks, groups[gi], groups[gi+1], macro, small, halfMask, contrast, ctxMask, ctxSecond)
 		}
 	})
 	for _, err := range errs[:len(recs)*ng] {

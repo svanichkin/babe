@@ -189,6 +189,11 @@ type glyphValCoder struct {
 	cd   *ctxDecoder
 	z, s [4]bitModel
 	mag  [4]uintModel
+	// The second values (flag 32): level steps below the first, by the
+	// block's side and the last such step.
+	z2, s2 [12]bitModel
+	mag2   [12]uintModel
+	prevD  int
 }
 
 // ctxBytes ends the context-coded values (encoder).
@@ -208,6 +213,11 @@ func newGlyphValCoder(src, ctxSrc []byte, step int, rec []byte, w int, masks []u
 	resetBitModels(v.s[:])
 	for k := range v.mag {
 		resetBitModels(v.mag[k][:])
+	}
+	resetBitModels(v.z2[:])
+	resetBitModels(v.s2[:])
+	for k := range v.mag2 {
+		resetBitModels(v.mag2[k][:])
 	}
 	if v.enc {
 		v.ce = newCtxEncoder(nil)
@@ -351,4 +361,15 @@ func (v *glyphValCoder) code(f byte, x, y, bs int) byte {
 	}
 	v.prev = v.lv[k]
 	return v.lv[k]
+}
+
+// codeSecond codes (or decodes) the second value b of the two-tone block of
+// side bs whose first value is f: the level steps between them less one.
+func (v *glyphValCoder) codeSecond(f, b byte, bs int) byte {
+	statsCat = statGlyphVal
+	kf := v.idx[f]
+	ctx := 4*min(2, bits.Len(uint(bs))-2) + bucketOf(v.prevD)
+	d := v.sc.signed(&v.z2[ctx], &v.s2[ctx], &v.mag2[ctx], kf-v.idx[b]-1) + 1
+	v.prevD = absInt(d - 1)
+	return v.lv[max(0, min(len(v.lv)-1, kf-d))]
 }

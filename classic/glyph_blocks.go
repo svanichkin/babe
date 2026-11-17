@@ -3,7 +3,6 @@ package classic
 import (
 	"encoding/binary"
 	"runtime"
-	"sync"
 )
 
 // glyphBlockSizes reconstructs the luma block partition from its validated
@@ -98,14 +97,7 @@ func parallelRows(parallel bool, width, height int, fn func(y0, y1 int)) {
 		fn(0, height)
 		return
 	}
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		y0, y1 := height*i/workers, height*(i+1)/workers
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			fn(y0, y1)
-		}()
-	}
-	wg.Wait()
+	runParallel(workers, true, func(i int) {
+		fn(height*i/workers, height*(i+1)/workers)
+	})
 }

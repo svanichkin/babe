@@ -90,6 +90,13 @@ func main() {
 	hybrid := false
 	cchroma := false
 	cctx := false
+	cmask := false
+	h2ctx := false
+	nohcchroma := false
+	noblend := false
+	hybShare := 0.0
+	var hybHF [4]float64
+	denoise := 0.0
 	hmask := false
 	hcchroma := false
 	hcompact := false
@@ -177,6 +184,44 @@ func main() {
 			}
 			if a == "-hmask" {
 				hmask = true
+				continue
+			}
+			if a == "-denoise" || strings.HasPrefix(a, "-denoise=") {
+				denoise = 2
+				if v, ok := strings.CutPrefix(a, "-denoise="); ok {
+					denoise, _ = strconv.ParseFloat(v, 64)
+				}
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-hybhf="); ok {
+				for i, f := range strings.Split(v, ",") {
+					if i < 4 {
+						hybHF[i], _ = strconv.ParseFloat(f, 64)
+					}
+				}
+				if hybHF[2] == 0 {
+					hybHF[2] = 1
+				}
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-hybshare="); ok {
+				hybShare, _ = strconv.ParseFloat(v, 64)
+				continue
+			}
+			if a == "-noblend" {
+				noblend = true
+				continue
+			}
+			if a == "-nohcchroma" {
+				nohcchroma = true
+				continue
+			}
+			if a == "-h2ctx" {
+				h2ctx = true
+				continue
+			}
+			if a == "-cmask" {
+				cmask = true
 				continue
 			}
 			if a == "-cctx" {
@@ -280,18 +325,34 @@ func main() {
 		encoder.ClassicSolidLuma = csolid
 		// -cctx (experimental, classic mode): context-coded streams.
 		encoder.ClassicCtx = cctx
+		// -cmask (experimental, classic mode): context-coded masks.
+		encoder.ClassicMask = cmask
+		// -h2ctx (experimental): the hybrid's second values context coded.
+		encoder.HybridCtxSecond = h2ctx
+		// -hybhf=A,B[,P] (experimental): the hybrid's noise threshold from A
+		// at q0 to B at q99, curved by P.
+		encoder.HybridHF = hybHF
+		// -hybshare=P (experimental): the hybrid's share of cells t^P from
+		// QS to q99 instead of the noise threshold.
+		encoder.HybridShare = hybShare
+		// -smooth blends its means along the quality scale (classic/
+		// bsm4_blend.go); -noblend: the plain modes as before.
+		encoder.Blend = smooth && !noblend
 		// -hybrid also turns on -hmask (masks of the classic cells' blocks of
 		// 4 and 8 at half resolution), -hcchroma and -hcompact.
 		// -nohmask: full masks even so.
 		encoder.HybridHalfMask = (hmask || hybrid || curveCells > 0) && !nohmask
 		// -hcchroma (experimental, -hybrid): one chroma value per classic
 		// macroblock.
-		encoder.HybridFlatChroma = hcchroma || hybrid || curveCells > 0
+		encoder.HybridFlatChroma = (hcchroma || hybrid || curveCells > 0) && !nohcchroma
 		// -hcompact (experimental, -hybrid): the cell map and stream lengths
 		// coded compactly.
 		encoder.HybridCompact = hcompact || hybrid || curveCells > 0
 		// -grain (or -grain=X, its strength): code a film grain model.
 		encoder.FilmGrain = grain
+		// -denoise[=k] (experimental, with -grain): the source's noise taken
+		// out before coding, the grain laid over every leaf.
+		encoder.Denoise = denoise
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -324,7 +385,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
@@ -457,8 +518,8 @@ func encodeToBabe(encoder *Encoder, inPath, outPath string, quality int, bwmode 
 // -cblur=N and -seam=N tune the decoding of -smooth images: the radius of
 // the chroma blur (0 by the level step, the default; -1 none) and the
 // largest step smoothed as a seam around textured leaves and classic cells
-// (0 the default, 64; -1 none).
-var cliChromaBlur, cliSeam int
+// (0 the default, four level steps up to 64; -1 none).
+var cliChromaBlur, cliSeam, cliCurveIter, cliCurveBand int
 
 // parseDecodeTuning reads -cblur=N and -seam=N.
 func parseDecodeTuning(a string) bool {
@@ -468,6 +529,14 @@ func parseDecodeTuning(a string) bool {
 	}
 	if v, ok := strings.CutPrefix(a, "-seam="); ok {
 		cliSeam, _ = strconv.Atoi(v)
+		return true
+	}
+	if v, ok := strings.CutPrefix(a, "-crvit="); ok {
+		cliCurveIter, _ = strconv.Atoi(v)
+		return true
+	}
+	if v, ok := strings.CutPrefix(a, "-crvband="); ok {
+		cliCurveBand, _ = strconv.Atoi(v)
 		return true
 	}
 	return false
@@ -511,6 +580,7 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 	decoder.GlyphsOnly = glyphsOnly
 	decoder.Smooth = smooth
 	decoder.ChromaBlur, decoder.Seam = cliChromaBlur, cliSeam
+	decoder.CurveIter, decoder.CurveBand = cliCurveIter, cliCurveBand
 	decoder.ShowVertices = showVertices
 	dec, err := decoder.Decode(compData, postfilter)
 	if err != nil {
