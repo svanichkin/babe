@@ -116,6 +116,7 @@ type bsm3Channel struct {
 	cells      []uint64      // BSM4 luma: the classic cells with their own chroma, by tile (nil: none)
 	ccCells    bool          // the cells are coded by our cell colour coder: exact, no seams
 	ccRGB      [3][]byte     // luma: their exact R, G, B (nil: coded in Y, Cb, Cr)
+	ccBorder   bool          // luma: ccRGB also holds the part cells along the border
 	w, h       int
 	zero       byte     // the level nearest 128, a detail layer's zero
 	lv, gl     levelMap // levels and gradient corner levels
@@ -1162,6 +1163,9 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 		}
 	}
 	cc := len(hybData) >= 3 && hybData[2] == 64
+	if chans[0] != nil {
+		chans[0].ccBorder = cc && hybData[1]&32 != 0
+	}
 	for _, c := range chans {
 		if c != nil {
 			c.ccCells = cc
@@ -1429,7 +1433,7 @@ func (d *Decoder) pasteCCRGB(pix []byte, stride, w, h int) {
 	if l == nil || l.ccRGB[0] == nil || l.cells == nil || d.GlyphsOnly {
 		return
 	}
-	pasteCellRGB(pix, stride, l.ccRGB, l.cells, w, h)
+	pasteCellRGB(pix, stride, l.ccRGB, l.cells, w, h, l.ccBorder)
 }
 
 // drawVertices replaces the image by the vertex map of error-split luma: a

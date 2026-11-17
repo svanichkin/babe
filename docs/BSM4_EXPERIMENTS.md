@@ -1203,3 +1203,12 @@ not fewer fits, is what is left.
 - Curves on a shrunk copy for the encoder at small sizes: Canny is half
   of the curve search, the search 10% of the CPU at q20, so at most ~2.5%
   even when half the image is skipped, with thin lines at risk. Not done.
+
+Backlog 1, border cells (2026-11-17): in RGB our coder also codes the part
+cells along the right and bottom sides (flag 32 of the layer's second
+byte; the tree still codes that strip, at most 7 pixels wide), and at q99
+(tolerance 0) every cell, photo-like tiles too. imessage and graph are now
+lossless at q99 (were 74.7 and 63.3 dB); gui stays at 48.7 dB (its PNG has
+an alpha channel, which the format does not keep). GB82-SC q99 0.358 ->
+0.390 bits a pixel, 57.9 -> 58.9 dB (lossless counted as 60); q97 and
+below unchanged (0.281 at 57.6); photos byte for byte as before.

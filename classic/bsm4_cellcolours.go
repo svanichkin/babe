@@ -220,11 +220,12 @@ func (c *ccState) near(a, b [3]byte) bool {
 // decodes into out. tol is each channel's tolerance for the candidates and
 // references; pixels coded outright are exact. Only the cell rows cy0
 // to cy1 are coded, as if alone (a band: the bands go in parallel).
-func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int, rgb bool, cy0, cy1 int) error {
+func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int, rgb, border bool, cy0, cy1 int) error {
 	n := len(out)
 	enc := s.e != nil
-	cw, ch := w/bsm4HybridSide, h/bsm4HybridSide
+	cw, ch := ccGridSize(w, h, border)
 	ch = min(ch, cy1)
+	wholeX, wholeY := w/bsm4HybridSide, h/bsm4HybridSide
 	tilesX := (w + bsm3Tile - 1) / bsm3Tile
 	const cn = bsm3Tile / bsm4HybridSide
 	sc, _ := ccPool.Get().(*ccScratch)
@@ -238,6 +239,12 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 	cells := 0
 	for cy := cy0; cy < ch; cy++ {
 		for cx := 0; cx < cw; cx++ {
+			if cx >= wholeX || cy >= wholeY {
+				// A part cell at the border (border: all of them).
+				grid[cy*cw+cx] = true
+				cells++
+				continue
+			}
 			t := (cy/cn)*tilesX + cx/cn
 			if masks[t]>>(cy%cn*cn+cx%cn)&1 != 0 {
 				grid[cy*cw+cx] = true
@@ -246,7 +253,7 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 		}
 	}
 	yLo := cy0 * bsm4HybridSide
-	cs := &ccState{n: n, grid: grid, cw: cw, w: w, yLo: yLo, yHi: ch * bsm4HybridSide, xHi: cw * bsm4HybridSide, tol: tol, rgb: rgb && n == 3}
+	cs := &ccState{n: n, grid: grid, cw: cw, w: w, yLo: yLo, yHi: min(h, ch*bsm4HybridSide), xHi: min(w, cw*bsm4HybridSide), tol: tol, rgb: rgb && n == 3}
 	copy(cs.out[:], out)
 	copy(cs.tgt[:], tgt)
 	if enc && tol != [3]int{} {
@@ -257,11 +264,11 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 	// The cells' pixels in raster order.
 	pos := ccGrow(sc.pos, cells*bsm4HybridSide*bsm4HybridSide)[:0]
 	defer func() { sc.pos = pos }()
-	for y := yLo; y < ch*bsm4HybridSide; y++ {
+	for y := yLo; y < cs.yHi; y++ {
 		row := grid[(y>>3)*cw : (y>>3)*cw+cw]
 		for cx, on := range row {
 			if on {
-				for x := cx * bsm4HybridSide; x < cx*bsm4HybridSide+bsm4HybridSide; x++ {
+				for x := cx * bsm4HybridSide; x < min(w, cx*bsm4HybridSide+bsm4HybridSide); x++ {
 					pos = append(pos, int32(y*w+x))
 				}
 			}
@@ -665,6 +672,9 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 // (chroma), each 0 to 255, pixels coded outright exact: the classic layer
 // with flag 64.
 func encodeCellColours(masks []uint64, src, recs [][]byte, w, h int, tolY, tolC int, rgb, parallel bool) []byte {
+	// In RGB the part cells along the border are ours too (so lossless is
+	// lossless at any size); the tree still codes them, a strip.
+	border := rgb
 	tol := [3]int{tolY, tolC, tolC}
 	if rgb {
 		tol = [3]int{tolY, tolY, tolY}
@@ -675,11 +685,12 @@ func encodeCellColours(masks []uint64, src, recs [][]byte, w, h int, tolY, tolC 
 	bands := make([][]byte, nb)
 	runParallel(nb, parallel, func(b int) {
 		e := newCtxEncoder(nil)
-		cy0, cy1 := ccBandRows(h, nb, b)
-		_ = ccCode(&symCoder{e: e}, masks, src, recs, w, h, tol, rgb, cy0, cy1)
+		_, gh := ccGridSize(w, h, border)
+		cy0, cy1 := ccBandRows(gh, nb, b)
+		_ = ccCode(&symCoder{e: e}, masks, src, recs, w, h, tol, rgb, border, cy0, cy1)
 		bands[b] = e.finishShort()
 	})
-	out := []byte{byte(tolY), byte(len(recs) | int(b2u(rgb))<<4), 64, byte(tolC)}
+	out := []byte{byte(tolY), byte(len(recs) | int(b2u(rgb))<<4 | int(b2u(border))<<5), 64, byte(tolC)}
 	out = appendUvarintBytes(out, cellMap)
 	statPart("cell map", len(cellMap))
 	for _, b := range bands {
@@ -698,9 +709,17 @@ func ccBands(w, h int) int {
 }
 
 // ccBandRows is band b's cell rows of nb.
-func ccBandRows(h, nb, b int) (int, int) {
-	ch := h / bsm4HybridSide
+func ccBandRows(ch, nb, b int) (int, int) {
 	return b * ch / nb, (b + 1) * ch / nb
+}
+
+// ccGridSize is the coder's grid of cells: whole cells, or with border the
+// part cells along the right and bottom sides too.
+func ccGridSize(w, h int, border bool) (int, int) {
+	if border {
+		return (w + bsm4HybridSide - 1) / bsm4HybridSide, (h + bsm4HybridSide - 1) / bsm4HybridSide
+	}
+	return w / bsm4HybridSide, h / bsm4HybridSide
 }
 
 func appendUvarintBytes(out, b []byte) []byte {
@@ -724,8 +743,8 @@ func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbO
 		return nil, errCellColours
 	}
 	tol := [3]int{int(data[0]), int(data[3]), int(data[3])}
-	rgb := data[1]&16 != 0
-	if int(data[1]&15) != len(recs) || rgb && (len(recs) != 3 || rgbOut == nil) {
+	rgb, border := data[1]&16 != 0, data[1]&32 != 0
+	if int(data[1]&15) != len(recs) || data[1]&192 != 0 || rgb && (len(recs) != 3 || rgbOut == nil) || border && !rgb {
 		return nil, errCellColours
 	}
 	if rgb {
@@ -782,8 +801,9 @@ func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbO
 	errs := make([]error, nb)
 	runParallel(nb, parallel, func(b int) {
 		d := newCtxDecoder(bands[b])
-		cy0, cy1 := ccBandRows(h, nb, b)
-		if errs[b] = ccCode(&symCoder{d: d}, masks, nil, planes, w, h, tol, rgb, cy0, cy1); errs[b] == nil {
+		_, gh := ccGridSize(w, h, border)
+		cy0, cy1 := ccBandRows(gh, nb, b)
+		if errs[b] = ccCode(&symCoder{d: d}, masks, nil, planes, w, h, tol, rgb, border, cy0, cy1); errs[b] == nil {
 			errs[b] = d.err()
 		}
 	})
@@ -847,11 +867,30 @@ func cellsRGBToYCCRow(rgb, ycc [][]byte, masks []uint64, w, h, tr int) {
 }
 
 // pasteCellRGB writes the cells' exact colours rgb over the RGBA pixels.
-func pasteCellRGB(pix []byte, stride int, rgb [3][]byte, masks []uint64, w, h int) {
+func pasteCellRGB(pix []byte, stride int, rgb [3][]byte, masks []uint64, w, h int, border bool) {
 	tilesX := (w + bsm3Tile - 1) / bsm3Tile
 	runParallel((len(masks)+tilesX-1)/tilesX, true, func(tr int) {
 		pasteCellRGBRow(pix, stride, rgb, masks, w, h, tr)
 	})
+	if !border {
+		return
+	}
+	// The part cells along the right and bottom sides.
+	wx, wy := w/bsm4HybridSide*bsm4HybridSide, h/bsm4HybridSide*bsm4HybridSide
+	put := func(x, y int) {
+		o := y*w + x
+		p := pix[y*stride+x*4 : y*stride+x*4+4 : y*stride+x*4+4]
+		p[0], p[1], p[2], p[3] = rgb[0][o], rgb[1][o], rgb[2][o], 255
+	}
+	for y := 0; y < h; y++ {
+		x0 := wx
+		if y >= wy {
+			x0 = 0
+		}
+		for x := x0; x < w; x++ {
+			put(x, y)
+		}
+	}
 }
 
 func pasteCellRGBRow(pix []byte, stride int, rgb [3][]byte, masks []uint64, w, h, tr int) {
