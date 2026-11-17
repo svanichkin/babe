@@ -1212,3 +1212,11 @@ lossless at q99 (were 74.7 and 63.3 dB); gui stays at 48.7 dB (its PNG has
 an alpha channel, which the format does not keep). GB82-SC q99 0.358 ->
 0.390 bits a pixel, 57.9 -> 58.9 dB (lossless counted as 60); q97 and
 below unchanged (0.281 at 57.6); photos byte for byte as before.
+
+Backlog 2, contexts for the other flags: the six-bit shape context (which
+neighbours agree, the pixels two away included) for the reference flag
+and the cache flag, the run-above length (<64, <256, longer) for the run
+flag: GB82-SC -0.4 to -0.7% (q22 0.1116 -> 0.1108, q99 0.3895 -> 0.3881),
+but 5-12% more decoding time (the context worked out a second time a
+pixel). The cache flag with the pixel's own context and the run length
+alone (free): nothing. Dropped.

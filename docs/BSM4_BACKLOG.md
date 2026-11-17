@@ -13,7 +13,7 @@ done, dropped.
    any size (gui keeps 48.7 dB: it has an alpha channel)
 2. **Contexts for the other flags.** The shape context (pixels two away)
    cut 6-9%; runs, references and the cache flag still use small contexts.
-   — open
+   — dropped: -0.4 to -0.7% for 5-12% more decoding time
 3. **Trained starting models for the bands.** Each band of a megapixel
    learns its models afresh (bands cost 3% on GB82-SC). — open
 4. **Low rates (< 0.12 bits a pixel): a cell palette with an index map,
