@@ -1233,3 +1233,9 @@ GB82-SC q12 0.079 bits a pixel at 28.7 dB, q16 0.086/30.4, q20 0.094/31.8
 the tree's quality there. A tolerance strictly under the local range keeps
 palettes but costs 40-100% more bytes: dropped. imessage stays dearer than
 by the tree at q12-20 (41 KB at 32.4 dB against 16 KB at 28.6).
+
+Our coder down to q0 on screens (the user's call): tolerance 112 at q8, 128
+at q4, 160 at q0. GB82-SC q0 0.061 bits a pixel at 25.0 dB (the tree gave
+0.015 at 22.8), q4 0.063/26.5, q8 0.074/28.2: the smallest files are
+bigger, the text stays legible; a text page q0 10.4 KB at 17.9 dB, q8
+11.0 KB at 20.9. Photos byte for byte as before.

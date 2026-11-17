@@ -42,8 +42,8 @@ const (
 	blendGrainFull = 50
 	blendGrainNone = 66
 	blendCurveMin  = 10 // the least curve budget worth the search, bytes
-	blendScreenQS  = 12 // screen content: the classic cells from here
-	blendScreenCC  = 12 // screen content: our colour coder from here
+	blendScreenQS  = 0 // screen content: the classic cells from here
+	blendScreenCC  = 0 // screen content: our colour coder from here
 )
 
 // blendScreenTol is the candidates' tolerance of our cell colour coder on
@@ -67,7 +67,7 @@ const (
 var blendScreenTols = [...]struct{ q, tol int }{
 	{99, 0}, {97, 1}, {93, 2}, {88, 3}, {82, 4}, {75, 6}, {68, 8}, {62, 10},
 	{56, 12}, {48, 16}, {42, 20}, {36, 24}, {30, 32}, {26, 40}, {22, 48},
-	{19, 64}, {16, 80}, {0, 96},
+	{19, 64}, {16, 80}, {12, 96}, {8, 112}, {4, 128}, {0, 160},
 }
 
 func blendScreenTol(q int) int {
@@ -76,7 +76,7 @@ func blendScreenTol(q int) int {
 			return t.tol
 		}
 	}
-	return 96
+	return 160
 }
 
 // Screen content (screenContent): text, interfaces, diagrams. From
