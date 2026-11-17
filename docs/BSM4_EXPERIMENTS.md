@@ -1181,3 +1181,13 @@ The tree's search order (2026-11-17), exact changes:
   nothing, 4 next to nothing, 8 saves 12% of the time at q40 and 2% at
   q70 for about 0.1 dB. Textures cost most where the leaf's error is
   large; skipping them well needs data on which leaves take them.
+
+Skip rules for the tree's textures, from data (2026-11-17): a dump of
+1.75 M nodes (4 Kodak, 2 GB82 photos, q20-70) where a texture was weighed:
+nodes with error under half of lambda a pixel hold 16.7% of the textures'
+work (by area) and 0.2% of their gain, nodes of 1024 pixels and more 17%
+and 3.3%. Skipping both: files within 0.2%, the same quality, and no time
+saved at all (q20 116 -> 112 ms, q40 and q70 within noise over 8 images):
+textures already leave such nodes early by their bounds; their time is
+spent on the middling nodes where they pay. A faster texture fit (code),
+not fewer fits, is what is left.
