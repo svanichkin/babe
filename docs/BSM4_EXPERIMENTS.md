@@ -1220,3 +1220,16 @@ flag: GB82-SC -0.4 to -0.7% (q22 0.1116 -> 0.1108, q99 0.3895 -> 0.3881),
 but 5-12% more decoding time (the context worked out a second time a
 pixel). The cache flag with the pixel's own context and the run length
 alone (free): nothing. Dropped.
+
+Our coder below q22 on screens (2026-11-17): a text page (762x708) by the
+tree at q21 was 37.7 KB at 24.6 dB, by our coder at q22 20.0 KB at 25.1:
+on text the tree costs more for less at every low quality (q8 19.2 KB at
+20.2 dB; our coder at tolerance 96 12.2 KB at 21.4). The screen layer now
+starts at q12, tolerance 48 at q22, 64 at q19, 80 at q16, 96 at q12:
+GB82-SC q12 0.079 bits a pixel at 28.7 dB, q16 0.086/30.4, q20 0.094/31.8
+(before q16 0.088/28.7, q20 0.104/29.6); the text page q12 10.8 KB at
+20.2 dB, q20 16.9 KB at 24.0. Beyond 96 a palette's colours merge
+(windows95 14.9 dB at 128); from 64 windows95 already falls to 22 dB, about
+the tree's quality there. A tolerance strictly under the local range keeps
+palettes but costs 40-100% more bytes: dropped. imessage stays dearer than
+by the tree at q12-20 (41 KB at 32.4 dB against 16 KB at 28.6).

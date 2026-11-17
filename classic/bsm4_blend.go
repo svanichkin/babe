@@ -42,8 +42,8 @@ const (
 	blendGrainFull = 50
 	blendGrainNone = 66
 	blendCurveMin  = 10 // the least curve budget worth the search, bytes
-	blendScreenQS  = 20 // screen content: the classic cells from here
-	blendScreenCC  = 22 // screen content: our colour coder from here
+	blendScreenQS  = 12 // screen content: the classic cells from here
+	blendScreenCC  = 12 // screen content: our colour coder from here
 )
 
 // blendScreenTol is the candidates' tolerance of our cell colour coder on
@@ -56,10 +56,18 @@ const (
 // The coder starts at once: easing it in by tiles made the files shrink as
 // q rose (the tree's part dearer than the coder's); below about 0.12 bits a
 // pixel it cannot go, the tree tops out about 30 dB there, so the curve
-// rises steeply at blendScreenCC.
+// rises steeply at blendScreenCC. Below q22 the tolerance grows to 96 at
+// q12: on text the tree there costs more for less (a text page at q20:
+// the tree 36 KB at 24.4 dB, our coder 17 KB at 24.0; at q12 10.8 KB for
+// what the tree gave at q8 in 19 KB); GB82-SC q16 -10% bytes at the same
+// quality, q20 +2.2 dB for less. Above 96 a palette's colours merge (and
+// even from 64 for windows95, which then stays near the tree's quality).
+// A tolerance strictly under the local range would keep palettes but cost
+// 40-100% more bytes (fine noise in flat areas).
 var blendScreenTols = [...]struct{ q, tol int }{
 	{99, 0}, {97, 1}, {93, 2}, {88, 3}, {82, 4}, {75, 6}, {68, 8}, {62, 10},
-	{56, 12}, {48, 16}, {42, 20}, {36, 24}, {30, 32}, {26, 40}, {0, 48},
+	{56, 12}, {48, 16}, {42, 20}, {36, 24}, {30, 32}, {26, 40}, {22, 48},
+	{19, 64}, {16, 80}, {0, 96},
 }
 
 func blendScreenTol(q int) int {
@@ -68,7 +76,7 @@ func blendScreenTol(q int) int {
 			return t.tol
 		}
 	}
-	return 48
+	return 96
 }
 
 // Screen content (screenContent): text, interfaces, diagrams. From
