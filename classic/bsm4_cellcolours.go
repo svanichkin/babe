@@ -50,7 +50,7 @@ const (
 const ccRunMin = 32
 
 type ccModels struct {
-	cand   [5][16]bitModel
+	cand   [5][256]bitModel
 	hit    [2]bitModel
 	recent [16]bitModel
 	idx    [2 << ccCacheBits]bitModel
@@ -499,6 +499,24 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 	}
 	if ok[1] && ok[3] && nb[1] == nb[3] {
 		ctx |= 8
+	}
+	// Two pixels away: the left one's left, the top one's top, the top-right
+	// one's right, the top-left one's left (the shapes of letters, as the
+	// templates of JBIG2). On screens at low qualities these flags are most
+	// of the bytes (55-74% at q22); the four bits cut GB82-SC by 5-7% at
+	// every quality. Snapping each cell to its two commonest colours first
+	// (a palette with losses) added only 0.1-0.4 dB for 12-25% more time.
+	if ok[0] && cs.in(x-2, y) && cs.get(y*w+x-2) == nb[0] {
+		ctx |= 16
+	}
+	if ok[1] && cs.in(x, y-2) && cs.get((y-2)*w+x) == nb[1] {
+		ctx |= 32
+	}
+	if ok[2] && cs.in(x+2, y-1) && cs.get((y-1)*w+x+2) == nb[2] {
+		ctx |= 64
+	}
+	if ok[3] && cs.in(x-2, y-1) && cs.get((y-1)*w+x-2) == nb[3] {
+		ctx |= 128
 	}
 	var tried [4][3]byte
 	nt := 0

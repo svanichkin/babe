@@ -1148,3 +1148,20 @@ The screen ladder's step and the coder's speed:
   (the fewer runs).
 - -stats now splits our coder's bits: runs, references, neighbour and
   recent colours, cache, pixels coded outright.
+
+Palette and frequencies for screens (2026-11-17):
+
+- Where the bits go at the bottom of the coder's range (q22, -stats):
+  neighbour and recent colour flags 55-74% (the shapes of letters),
+  runs 11-19%, references 1-31%, pixels coded outright only 1-4%. So the
+  residual's quantization (the DCT idea) has little to win on screens;
+  the shapes are the cost.
+- The flags' context gets four more bits (the pixels two away: left of
+  the left, above the top, right of the top-right, left of the top-left,
+  as JBIG2's templates): GB82-SC -5 to -7% at every quality, the same
+  quality and time (q22 0.122 -> 0.114 bits a pixel, q56 0.195 -> 0.182,
+  q99 0.375 -> 0.360).
+- A cell palette with losses (each cell's commonest colours, the others
+  snapped to them within the tolerance before coding): 2 colours +0.1 to
+  +0.4 dB at the same size, 3-4 colours worse; 12-25% more encoding time:
+  dropped.
