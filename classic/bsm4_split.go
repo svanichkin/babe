@@ -808,7 +808,7 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool, s int) {
 		})
 	}
 	draw(strength)
-	if t := d.Seam; t >= 0 {
+	if t := d.Seam; t >= 0 && !ch.ccCells {
 		if t == 0 {
 			t = min(bsm4SeamDefault, bsm4SeamSteps*ch.lv.step)
 		}

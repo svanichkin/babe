@@ -36,16 +36,59 @@ import "math"
 //
 // A means the caller set (Curves, FilmGrain, Hybrid) is left as set.
 const (
-	blendTop       = 93
-	blendCurveFull = 23
-	blendCurveNone = 28
-	blendGrainFull = 50
-	blendGrainNone = 66
-	blendCurveMin  = 10 // the least curve budget worth the search, bytes
-	blendScreenQS  = 20 // screen content: the classic cells from here
+	blendTop          = 93
+	blendCurveFull    = 23
+	blendCurveNone    = 28
+	blendGrainFull    = 50
+	blendGrainNone    = 66
+	blendCurveMin     = 10   // the least curve budget worth the search, bytes
+	blendScreenQS     = 20   // screen content: the classic cells from here
+	blendScreenCC     = 20   // screen content: our colour coder from here (graphic tiles first)
+	blendScreenFull   = 30   // ... and on every screen-like tile from here
+	blendScreenStrict = 0.70 // the tile rule at blendScreenCC
 )
 
-// Screen content (screenContent): text, interfaces, diagrams. The tree's
+// blendScreenTol is the candidates' tolerance of our cell colour coder on
+// screen content at quality q (from blendScreenCC on). By the set's mean
+// the tolerance pays down to 32 (0.149 bits a pixel, as the tree there),
+// but image by image text breaks from 8 on (GB82-SC at q99, KB/dB, by
+// tolerance 0/2/5/8/12: codec_wiki 92/44.2, 50/43.3, 44/42.7, 39/35.9,
+// 33/34.3; gui 33/48.6, 26/47.3, 21/40.5, 17/35.2, 14/31.4; windows95
+// 65 dB at every one lifts the mean). Tolerances 12 and 16 at q25-29 made
+// the set's mean seamless (0.152 bits a pixel at 36.6 dB where the tree
+// has 31.2) but lost to the tree image by image on text (gui 11 KB at 30.6
+// dB against 9 KB at 36.6, imessage 35/32.1 against 33/33.2); only pixel
+// art gained. So 8 at most, from blendScreenCC on; choosing per image
+// would need both coded.
+var blendScreenTols = [...]struct{ q, tol int }{
+	{99, 0}, {97, 1}, {93, 2}, {88, 3}, {82, 4}, {75, 6}, {68, 8}, {62, 10},
+	{56, 12}, {48, 16}, {40, 24}, {32, 32}, {25, 48}, {0, 64},
+}
+
+func blendScreenTol(q int) int {
+	for _, t := range blendScreenTols {
+		if q >= t.q {
+			return t.tol
+		}
+	}
+	return 64
+}
+
+// blendScreenTiles is the tile rule of our cell colour coder at quality q
+// (screenTiles): from blendScreenCC to blendScreenFull it eases from only
+// the plainly graphic tiles (blendScreenStrict) to screenTileFlat and
+// screenTileFew, so the coder takes the screen over gradually instead of
+// at once.
+func blendScreenTiles(q int) (flat, few float64) {
+	t := blendRamp(q, blendScreenCC, blendScreenFull) // 1 at blendScreenCC, 0 at blendScreenFull
+	return screenTileFlat + t*(blendScreenStrict-screenTileFlat), screenTileFew + t*(blendScreenStrict-screenTileFew)
+}
+
+// Screen content (screenContent): text, interfaces, diagrams. From
+// blendScreenCC on all its cells are coded by our cell colour coder within
+// blendScreenTol (bsm4_cellcolours.go), and it gets no grain (noise over
+// exact text) and no edge curves: their diffusion softens the letters' edges the tree keeps
+// sharp (GB82-SC -0.65 to -1.1 dB at q13-25), and the search costs ~10 ms. The tree's
 // smooth leaves stop gaining on it early (GB82-SC: about 33 dB from q55 on),
 // while the classic mode keeps going (40 dB at 0.7 bits a pixel, 46 at 0.95),
 // so there the classic cells' share grows from blendScreenQS instead of
@@ -59,6 +102,18 @@ const (
 	screenFlat = 0.30
 	screenFew  = 0.15
 )
+
+// isScreen tells once per encoding whether the luma plane y is screen
+// content.
+func (e *Encoder) isScreen(y []byte, w, h int) bool {
+	if e.screen == 0 {
+		e.screen = 1
+		if screenContent(y, w, h, e.Parallel) {
+			e.screen = 2
+		}
+	}
+	return e.screen == 2
+}
 
 // screenContent reports whether the w x h luma plane is screen content.
 func screenContent(y []byte, w, h int, parallel bool) bool {
@@ -129,7 +184,9 @@ func (e *Encoder) applyBlend(q int) func() {
 	curves, cmin, ccalm, cbudget := e.Curves, e.CurveMin, e.CurveCalm, e.CurveBudget
 	grain, gscale := e.FilmGrain, e.grainScale
 	hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr := e.Hybrid, e.HybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen
+	e.screen = 0
 	restore := func() {
+		e.blendCurves, e.blendGrain, e.screen = false, false, 0
 		e.Curves, e.CurveMin, e.CurveCalm, e.CurveBudget = curves, cmin, ccalm, cbudget
 		e.FilmGrain, e.grainScale = grain, gscale
 		e.Hybrid, e.HybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen = hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr
@@ -137,11 +194,12 @@ func (e *Encoder) applyBlend(q int) func() {
 	if e.Curves == 0 && e.CurveCells == 0 {
 		if b := int(math.Round(100 * blendRamp(q, blendCurveFull, blendCurveNone))); b >= blendCurveMin {
 			e.Curves, e.CurveMin, e.CurveCalm, e.CurveBudget = 4, 32, 60, b
+			e.blendCurves = true
 		}
 	}
 	if !e.FilmGrain {
 		if f := blendSmooth(q, blendGrainFull, blendGrainNone); f > 0 {
-			e.FilmGrain, e.grainScale = true, f
+			e.FilmGrain, e.grainScale, e.blendGrain = true, f, true
 		}
 	}
 	if !e.Hybrid && q >= blendScreenQS {

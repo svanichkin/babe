@@ -148,6 +148,13 @@ type Encoder struct {
 	// hybrid takes the share t^P of its candidate cells, the noisiest first,
 	// t the way from QS to q99, instead of a noise threshold.
 	HybridShare float64
+	// PalTest (-paltest, measurements): prints the classic cells' pixels
+	// coded three more ways beside the layer (bsm4_paltest.go).
+	PalTest bool
+	// ScreenTol (experimental, -screen=TY,TC): on screen content every
+	// cell is coded by our cell colour coder; ScreenTol-1 packs the luma
+	// and chroma tolerances (bytes 0 and 1); 0: off.
+	ScreenTol int
 	// Blend (-smooth unless -noblend) fades the means in and out along the
 	// quality scale (bsm4_blend.go).
 	Blend bool
@@ -217,6 +224,10 @@ type Encoder struct {
 	grainScale   float64         // the blend's grain strength (0: full)
 	hybridQ      int             // the blend's quality for the hybrid threshold (0: the tree's)
 	blendScreen  bool            // the blend's hybrid starts at blendScreenQS on screen content
+	srcImg       image.Image     // the image being encoded (our cell colour coder codes its RGB)
+	blendCurves  bool            // the blend set the curves (none on screen content)
+	blendGrain   bool            // the blend set the grain (none on screen content)
+	screen       int8            // screen content: 0 not yet told, 1 no, 2 yes
 	curveDecoder *Decoder        // reusable base reconstruction for curve colour prediction
 	bsm4Detail   []byte
 	bsm4Hyb      []byte    // the hybrid's classic layer of the current encode
@@ -580,8 +591,12 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 			return nil, err
 		}
 	} else if e.Parallel {
+		e.srcImg = img
+		defer func() { e.srcImg = nil }()
 		extractYCbCrPlanesInto(img, e.yPlane, e.cbPlane, e.crPlane)
 	} else {
+		e.srcImg = img
+		defer func() { e.srcImg = nil }()
 		extractYCbCrPlanesIntoSerial(img, e.yPlane, e.cbPlane, e.crPlane)
 	}
 	// Lossy -smooth images use the BSM3 quadtree; q100 stays lossless.

@@ -114,6 +114,8 @@ type bsm3Channel struct {
 	bandBlocks [][]bsm4Block // reusable per-band decode storage
 	curves     []byte        // BSM4: the edge curves' section (nil: none)
 	cells      []uint64      // BSM4 luma: the classic cells with their own chroma, by tile (nil: none)
+	ccCells    bool          // the cells are coded by our cell colour coder: exact, no seams
+	ccRGB      [3][]byte     // luma: their exact R, G, B (nil: coded in Y, Cb, Cr)
 	w, h       int
 	zero       byte     // the level nearest 128, a detail layer's zero
 	lv, gl     levelMap // levels and gradient corner levels
@@ -1154,8 +1156,15 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 		for k := range recs {
 			recs[k] = chans[k].rec
 		}
-		if masks, err = decodeHybridLayer(hybData, recs, w, h, parallel); err != nil {
+		chans[0].ccRGB = [3][]byte{}
+		if masks, err = decodeHybridLayerRGB(hybData, recs, w, h, parallel, &chans[0].ccRGB); err != nil {
 			return 0, 0, false, err
+		}
+	}
+	cc := len(hybData) >= 3 && hybData[2] == 64
+	for _, c := range chans {
+		if c != nil {
+			c.ccCells = cc
 		}
 	}
 	if chans[0] != nil {
@@ -1295,7 +1304,16 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 					r = d.ChromaBlur
 				}
 				if r > 0 {
-					boxBlurPlane(d.bsm3[c].rec, d.bsm3[c].w, d.bsm3[c].h, r, d.Parallel)
+					ch := d.bsm3[c]
+					var keep []byte
+					if ch.ccCells && d.bsm3[0].cells != nil {
+						// Our coder's cells are exact: their chroma stays.
+						keep = append([]byte(nil), ch.rec[:ch.w*ch.h]...)
+					}
+					boxBlurPlane(ch.rec, ch.w, ch.h, r, d.Parallel)
+					if keep != nil {
+						keepCells(ch.rec, keep, d.bsm3[0].cells, ch.w, ch.h)
+					}
 				}
 			}
 		}
@@ -1346,6 +1364,7 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		if d.ShowVertices && len(d.bsm3[0].blocks) != 0 {
 			d.drawVertices(pix, stride, w, h)
 		}
+		d.pasteCCRGB(pix, stride, w, h)
 		return d.dst, nil
 	}
 	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
@@ -1362,7 +1381,7 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		// The classic cells' chroma is coded per pixel: as decoded.
 		keepCellChroma(out, d.bsm3[1].rec, d.bsm3[2].rec, d.bsm3[0].cells, w, h)
 	}
-	grain := split && d.bsm3[0].fg.on && bsm4FilmGrain > 0
+	grain := split && d.bsm3[0].fg.on && bsm4FilmGrain > 0 && !d.NoGrain
 	if out != nil && (!grain || color) {
 		if grain {
 			// The grain into the luma plane and the filtered chroma.
@@ -1400,7 +1419,17 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 			return nil, err
 		}
 	}
+	d.pasteCCRGB(pix, stride, w, h)
 	return d.dst, nil
+}
+
+// pasteCCRGB writes our cell colour coder's exact RGB cells over the image.
+func (d *Decoder) pasteCCRGB(pix []byte, stride, w, h int) {
+	l := d.bsm3[0]
+	if l == nil || l.ccRGB[0] == nil || l.cells == nil || d.GlyphsOnly {
+		return
+	}
+	pasteCellRGB(pix, stride, l.ccRGB, l.cells, w, h)
 }
 
 // drawVertices replaces the image by the vertex map of error-split luma: a

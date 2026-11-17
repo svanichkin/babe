@@ -310,6 +310,15 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 			denoisePlane(p, w, h, e.Denoise*noiseSigma(p, sm), e.Parallel)
 		}
 	}
+	if magic == bsm4Magic && (e.blendCurves || e.blendGrain) && e.isScreen(e.yPlane[:w*h], w, h) {
+		// The blend's curves and grain: none on screen content.
+		if e.blendCurves {
+			e.Curves = 0
+		}
+		if e.blendGrain {
+			e.FilmGrain = false
+		}
+	}
 	var curveSearch *crvPrepared
 	var curveDone chan struct{}
 	if magic == bsm4Magic && e.Curves > 0 && e.CurveLost <= 0 && e.Parallel {
@@ -616,18 +625,34 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 	var masks []uint64
 	if kind == bsm4Split && ch == e.bsm3Luma && (e.Hybrid || e.CurveCells > 0) {
 		var m []uint64
+		screenTol, screenCC := -1, false
 		if e.Hybrid {
 			hq := p.quality
 			if e.hybridQ > 0 {
 				hq = e.hybridQ
 			}
 			hf := e.HybridHF
-			if e.blendScreen && hq >= blendScreenQS && screenContent(plane, w, h, e.Parallel) {
+			if e.blendScreen && hq >= blendScreenQS && e.isScreen(plane, w, h) {
 				// The blend's cells start at blendTop, on screen content at
 				// blendScreenQS.
 				hf[3] = blendScreenQS
 			}
-			if qs, sp := hf[3], e.HybridShare; sp != 0 && hf[2] > 0 {
+			// Our cell colour coder over all cells: -screen, or the blend's
+			// screen content from blendScreenCC on.
+			screenTol = e.ScreenTol - 1
+			if screenTol < 0 && e.blendScreen && hq >= blendScreenCC && e.isScreen(plane, w, h) {
+				t := blendScreenTol(hq)
+				screenTol = t | t<<8
+			}
+			screenCC = screenTol >= 0 && e.isScreen(plane, w, h)
+			if screenCC {
+				// The screen-like tiles; photo-like ones stay with the tree.
+				flat, few := screenTileFlat, screenTileFew
+				if e.ScreenTol <= 0 {
+					flat, few = blendScreenTiles(hq)
+				}
+				m = screenTiles(plane, w, h, flat, few)
+			} else if qs, sp := hf[3], e.HybridShare; sp != 0 && hf[2] > 0 {
 				// The share of the cells, t^|P| on the way from QS to q99;
 				// P < 0: the calmest cells first.
 				if t := (float64(hq) - qs) / max(1, 99-qs); t > 0 {
@@ -666,7 +691,23 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			for k, c := range chs {
 				recs[k] = c.rec
 			}
-			e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.ClassicSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.HybridCtxSecond, e.HybridBlocks, e.Parallel)
+			if screenCC {
+				if len(recs) == 3 && e.srcImg != nil {
+					// In RGB, exact: the colour transform's rounding
+					// capped Y, Cb, Cr at ~47.9 dB.
+					rgb := rgbPlanes(e.srcImg, w, h)
+					out := [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}
+					e.bsm4Hyb = encodeCellColours(masks, rgb[:], out, w, h, screenTol&255, screenTol>>8&255, true, e.Parallel)
+					cellsRGBToYCC(out, recs, masks, w, h)
+				} else {
+					e.bsm4Hyb = encodeCellColours(masks, planes, recs, w, h, screenTol&255, screenTol>>8&255, false, e.Parallel)
+				}
+			} else {
+				e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.ClassicSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.HybridCtxSecond, e.HybridBlocks, e.Parallel)
+			}
+			if e.PalTest {
+				reportPalTest(masks, recs, planes, w, h, len(e.bsm4Hyb))
+			}
 		}
 	}
 	var fgDone chan struct{}

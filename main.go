@@ -8,9 +8,11 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +97,8 @@ func main() {
 	nohcchroma := false
 	noblend := false
 	hybShare := 0.0
+	palTest := false
+	screenTol := 0
 	var hybHF [4]float64
 	denoise := 0.0
 	hmask := false
@@ -206,6 +210,21 @@ func main() {
 			}
 			if v, ok := strings.CutPrefix(a, "-hybshare="); ok {
 				hybShare, _ = strconv.ParseFloat(v, 64)
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-screen="); ok {
+				// -screen=T or -screen=TY,TC (luma, chroma).
+				f := strings.Split(v, ",")
+				y, _ := strconv.Atoi(f[0])
+				c := y
+				if len(f) > 1 {
+					c, _ = strconv.Atoi(f[1])
+				}
+				screenTol = (min(255, max(0, y)) | min(255, max(0, c))<<8) + 1
+				continue
+			}
+			if a == "-paltest" {
+				palTest = true
 				continue
 			}
 			if a == "-noblend" {
@@ -335,6 +354,12 @@ func main() {
 		// -hybshare=P (experimental): the hybrid's share of cells t^P from
 		// QS to q99 instead of the noise threshold.
 		encoder.HybridShare = hybShare
+		// -paltest (measurements): the classic cells' colours coded three
+		// more ways, sizes on stderr (classic/bsm4_paltest.go).
+		encoder.PalTest = palTest
+		// -screen=T (experimental): screen content all in classic cells
+		// coded by our cell colour coder within T of the source.
+		encoder.ScreenTol = screenTol
 		// -smooth blends its means along the quality scale (classic/
 		// bsm4_blend.go); -noblend: the plain modes as before.
 		encoder.Blend = smooth && !noblend
@@ -385,7 +410,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
@@ -473,12 +498,27 @@ func encodeToBabe(encoder *Encoder, inPath, outPath string, quality int, bwmode 
 		return err
 	}
 
-	start := time.Now()
-	enc, err := encoder.Encode(img, quality, bwmode)
-	if err != nil {
-		return err
+	var enc []byte
+	finish := time.Duration(math.MaxInt64)
+	if cliCPUProf != "" {
+		f, err := os.Create(cliCPUProf)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := pprof.StartCPUProfile(f); err != nil {
+			return err
+		}
+		defer pprof.StopCPUProfile()
 	}
-	finish := time.Since(start)
+	for range cliRuns {
+		start := time.Now()
+		enc, err = encoder.Encode(img, quality, bwmode)
+		if err != nil {
+			return err
+		}
+		finish = min(finish, time.Since(start))
+	}
 
 	out, err := os.Create(outPath)
 	if err != nil {
@@ -521,8 +561,30 @@ func encodeToBabe(encoder *Encoder, inPath, outPath string, quality int, bwmode 
 // (0 the default, four level steps up to 64; -1 none).
 var cliChromaBlur, cliSeam, cliCurveIter, cliCurveBand int
 
+// -nograin (measurements): the decoder lays no film grain, the file is the
+// same. -runs=N (measurements): encode and decode N times in the process,
+// timing the fastest (the first run pays the cold start).
+var cliNoGrain bool
+var cliRuns = 1
+
+// -cpuprof=FILE (measurements): a CPU profile of the encoding runs.
+var cliCPUProf string
+
 // parseDecodeTuning reads -cblur=N and -seam=N.
 func parseDecodeTuning(a string) bool {
+	if a == "-nograin" {
+		cliNoGrain = true
+		return true
+	}
+	if v, ok := strings.CutPrefix(a, "-cpuprof="); ok {
+		cliCPUProf = v
+		return true
+	}
+	if v, ok := strings.CutPrefix(a, "-runs="); ok {
+		cliRuns, _ = strconv.Atoi(v)
+		cliRuns = max(1, cliRuns)
+		return true
+	}
 	if v, ok := strings.CutPrefix(a, "-cblur="); ok {
 		cliChromaBlur, _ = strconv.Atoi(v)
 		return true
@@ -575,18 +637,34 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 
 	compSize := len(compData)
 
-	start := time.Now()
-	decoder := NewDecoder()
-	decoder.GlyphsOnly = glyphsOnly
-	decoder.Smooth = smooth
-	decoder.ChromaBlur, decoder.Seam = cliChromaBlur, cliSeam
-	decoder.CurveIter, decoder.CurveBand = cliCurveIter, cliCurveBand
-	decoder.ShowVertices = showVertices
-	dec, err := decoder.Decode(compData, postfilter)
-	if err != nil {
-		return err
+	var dec *image.RGBA
+	finish := time.Duration(math.MaxInt64)
+	if cliCPUProf != "" {
+		f, err := os.Create(cliCPUProf + ".dec")
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := pprof.StartCPUProfile(f); err != nil {
+			return err
+		}
+		defer pprof.StopCPUProfile()
 	}
-	finish := time.Since(start)
+	for range cliRuns {
+		start := time.Now()
+		decoder := NewDecoder()
+		decoder.GlyphsOnly = glyphsOnly
+		decoder.Smooth = smooth
+		decoder.ChromaBlur, decoder.Seam = cliChromaBlur, cliSeam
+		decoder.CurveIter, decoder.CurveBand = cliCurveIter, cliCurveBand
+		decoder.ShowVertices = showVertices
+		decoder.NoGrain = cliNoGrain
+		dec, err = decoder.Decode(compData, postfilter)
+		if err != nil {
+			return err
+		}
+		finish = min(finish, time.Since(start))
+	}
 	var outImg image.Image = dec
 
 	formatSize := func(size int64) string {

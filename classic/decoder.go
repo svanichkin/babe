@@ -74,6 +74,8 @@ type Decoder struct {
 	// vertex map: the junctions the smooth rendering interpolates between, in
 	// their grey value on black.
 	ShowVertices bool
+	// NoGrain (measurements): no film grain laid over the image.
+	NoGrain bool
 
 	payload []byte
 	zdec    *zstd.Decoder

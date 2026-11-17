@@ -952,3 +952,173 @@ before, the encoder's time within noise.
 (bits a pixel / dB; * before the junction fix.) At equal size +0.3 dB at
 0.2, +1.6 at 0.5, +2.4 at 0.6 bits a pixel. HEIC: 41.2 dB at 0.40, 43.4 at
 0.99; WebP 41.7 at 0.61.
+
+### Measuring fairly; coding the classic cells' colours (2026-11-17)
+
+Measurement keys: `-nograin` (the decoder lays no grain, the file is the
+same: PSNR without the grain's penalty, +0.57 dB at q13), `-runs=N` (encode
+and decode N times in the process, the fastest timed: as jpegbench, webpbench
+and heifbench time their libraries; a cold process costs Babe ~1 ms more),
+`-cpuprof=FILE`. The earlier time charts mixed cold Babe runs with warm
+library runs and a loaded machine (an Android emulator and an editor at
+~70% CPU each, load 13-37).
+
+Kodak, warm, best of 5: the blend encodes in 16 ms below q28 (the curve
+search; the plain tree 2-5 ms), 9-40 ms from q28 to q93, 13 ms at q99; the
+classic mode 1.8-3.9 ms, libjpeg-turbo (NEON) 0.9-2.8 ms. At q99 the blend
+spends ~62% in the hybrid layer's coder (context-coded values and masks),
+which makes the files 16% smaller than the classic mode's (8.4 against 9.9
+bits a pixel) at 3.4x the time.
+
+`-paltest` codes the classic cells' decoded pixels (Y, Cb, Cr) without loss
+four more ways and prints the sizes beside the layer's (classic/
+bsm4_paltest.go; measurement only). The same pixels, so the same quality:
+
+| layer bytes vs now | GB82-SC q30 | q55 | q70 | q85 | q99 | Kodak q95-99 | GB82 q95-99 |
+|---|---|---|---|---|---|---|---|
+| webp (left/top again, 64-colour hash cache, rest vs left) | -15% | -30% | -33% | -33% | -35% | -3% .. +3% | +10 .. +15% |
+| scc (HEVC SCC palette: 63-colour predictor, ≤8 colours a cell, index map) | +10% | -12% | -12% | -16% | -19% | -4% .. +2% | +5 .. +9% |
+| pal (64-entry adaptive palette, nearest entry + difference) | +19% | -16% | -20% | -23% | -24% | +13 .. +20% | +16 .. +23% |
+| cc, our cell colour coder (raster order, left/top/top-right/top-left/8 recent as flags in agreement contexts, 256-colour cache, JPEG-LS median residuals) | -26% | -39% | -41% | -41% | -44% | -2 .. -4% | +3 .. +5% |
+| cc + LZ77 (length, distance or the last distance; taken when ≥3 of its pixels the neighbours miss) | -29% | -47% | -51% | -50% | -56% | -2 .. -4% | +3 .. +5% |
+| whole file, cc + LZ77 where smaller | -5% | -28% | -38% | -46% | -56% | -1.7% | 0 |
+
+On screens our cell colour coder (cc, grown from the WebP way) wins
+clearly, its backward references most at the top (repeated letters and
+widgets); the palettes lose to it (scc) or even to the layer on photos
+(pal: the index costs as much as the prediction saves). GB82-SC q99 would drop from 0.80 to 0.36
+bits a pixel at 46.95 dB; q85 from 0.72 to 0.39 at 41.0 dB, where HEIC has
+about 41 dB.
+
+Our cell colour coder, further (`-paltest`, `PALTOL=t1,t2,...`):
+
+- Backward references by 2D offsets (a short code for up to 7 rows up and
+  8 pixels either way, the last offset again) instead of distances in the
+  cells' pixel stream: no better (+1% to -1%): the stream's distances are
+  short already.
+- Near matches: a candidate (neighbour, recent colour, a reference's
+  pixels) taken within a tolerance of every channel, the rest as JPEG-LS
+  near-lossless residuals, all predicted from the pixels as reconstructed.
+  On screens the cells at q99 with a tolerance beat lowering q by far
+  (codec_wiki: q99 tol 4 0.082 bits a pixel at 39.95 dB, where lowering q
+  gives ~35.0 dB; gui: tol 1 0.131 at 47.6 dB against ~44.5 dB); the
+  tolerance, not the tree's q, is the screen's quality dial.
+
+Blend changes: screen content gets no edge curves (their diffusion softened
+letters: GB82-SC +0.65 to +1.05 dB at q13-25 without them, and ~10 ms
+less). The curve search keeps its float buffers between searches, uses
+Sqrt for the gradient's length and links edge pixels without allocating:
+31% less CPU in the search, the files byte for byte the same.
+
+### Screens: all cells by our cell colour coder (2026-11-17)
+
+The classic layer gets a second coding (header flag 64, classic/
+bsm4_cellcolours.go): every whole 8x8 cell, coded from the source by our
+cell colour coder within a tolerance (luma and chroma separately, 0-15),
+in parallel bands of about a megapixel. Run mode as in JPEG-LS (where the
+left, top and top-left colours agree, a run along the row; its length
+mostly "as far as the row above", one flag), backward references,
+neighbour and recent colours, a colour cache, JPEG-LS near-lossless
+residuals. The decoder skips guided chroma and seams for such a layer.
+
+The blend uses it for screen content from q28 (tolerance 6 at q28-43, 4
+at 44-57, 3 at 58-71, 2 at 72-84, 1 at 85-94, 0 from 95; 5 was worse than
+6); below q28 the tree as before. GB82-SC (bits a pixel / dB):
+
+| | q30 | q50 | q70 | q85 | q95 |
+|---|---|---|---|---|---|
+| before | 0.213 / 32.4 | 0.417 / 34.5 | 0.606 / 38.3 | 0.719 / 41.0 | 0.788 / 43.8 |
+| now | 0.196 / 35.0 | 0.211 / 36.0 | 0.225 / 37.4 | 0.291 / 43.6 | 0.373 / 47.96 |
+| HEIC at that size | ~34.5 | ~35.6 | ~36.4 | ~38.8 | ~40.8 |
+
+Photos never take it (byte for byte as before).
+
+Tolerances on GB82-SC at q99 (one band): 0 0.361/47.95, 1 0.281/43.59,
+2 0.246/41.07, 3 0.218/37.37, 4 0.205/35.97, 5 0.196/34.15, 6 0.190/35.14,
+8 0.181/29.70, 10 0.164/31.89; luma/chroma pairs (0,1), (1,2), (2,3),
+(3,4) add nothing over the equal ones. Above 6 a flat area takes the first
+pixel's error whole and gradients turn to steps.
+
+Leaving cells of more than 32 (16, 8) luma values to the tree: -2% (+12%,
++26%) bytes at -0.07 (-2.5, -4.7) dB: no.
+
+Speed (warm, 10 runs; the old blend against this, ms): gui 1356x1132 q55
+11/9 -> 18/12 (encode/decode), q99 8/7 -> 21/12; terminal 1646x1062 q55
+18/16 -> 19/10, q99 10/8 -> 21/12; codec_wiki 2560x1664 q55 22/23 ->
+23/18, q99 17/14 -> 46-59/22. The files are 1.4-4x smaller at the same or
+higher PSNR. Most of the time is per-pixel work at q99, where without a
+tolerance antialiased text makes nearly every pixel "hard".
+
+Text and photo regions (the user's idea): on screen content each 64x64
+tile goes to our cell colour coder when at least 15% of its cells are flat
+or 10% of the rest hold at most four luma values, else (photos in a page,
+wallpaper) it stays with the tree: GB82-SC -6.2% bytes at -0.08 dB at q99,
+-3.6% at -0.02 dB at q55 (q30 0.184/34.71, q55 0.204/35.95, q85 0.285/
+43.53, q99 0.350/47.88). By single cells it lost (above); stricter tile
+rules hand the tree too much.
+
+The screen ladder, revised:
+
+- Pixels coded outright are now exact; the tolerance is the candidates'
+  only. Residuals quantized as JPEG-LS near-lossless made a flat area take
+  its first pixel's error whole: GB82-SC at q99 by tolerance, before ->
+  now (bits a pixel / dB): 1 0.281/43.6 -> 0.280/47.8, 2 0.246/41.1 ->
+  0.262/47.2, 6 0.190/35.1 -> 0.226/43.9, 8 0.181/29.7 -> 0.215/39.7.
+- Decoder fault: at low qualities the tree's chroma is box-blurred by the
+  level step (up to 6 px) and the blur took our coder's exact cells too
+  (windows95 31.5 dB at q25 instead of 65.2). Their chroma is now kept as
+  decoded after the blur.
+- Ladder: tree below q30, then tolerance 8 (q30-44), 6, 5, 3, 2, 1, 0 (q99).
+  GB82-SC: q25 0.159/31.4 (tree), q30 0.186/39.5, q50 0.202/43.4, q70
+  0.220/45.0, q85 0.245/46.2, q95 0.280/47.8, q99 0.350/47.9.
+- Larger tolerances: by the set's mean they pay down to 32 (0.149 bits a
+  pixel, where the tree is), image by image they do not on text (gui q25
+  tolerance 16: 11 KB at 30.6 dB, the tree at q24 9 KB at 36.6): the mean
+  is lifted by pixel art (windows95 65 dB at any tolerance). The step at
+  q25-30 stays; removing it needs the choice per image (both coded there).
+
+The ladder's kinks, and screen codecs (2026-11-17):
+
+- The top shelf: tolerance 1 costs nothing measurable (GB82-SC q99 0.280
+  bits a pixel at 47.84 dB against 0.350 at 47.88 for 0): the RGB -> YCbCr
+  -> RGB rounding caps the PSNR at about 47.9 dB anyway. q95-99 take 1.
+- The step at the switch from the tree: our coder now eases in from q20 by
+  tiles: at q20 only the plainly graphic tiles (70% flat or few-valued),
+  the rule loosening to 15%/10% at q30, tolerance 8 below q45. GB82-SC
+  q18 0.096/29.0, q20 0.133/31.7, q22 0.156/32.8, q24 0.179/37.4, q26
+  0.183/38.5, q30 0.186/39.5. Tolerances 12-16 there broke text again
+  (gui q20 11 KB at 30.6 dB). gui still does a little worse than by the
+  tree at 9-17 KB (q24 before: 9 KB at 36.6 dB; now q20 10 KB at 34.4).
+- Screen codecs on GB82-SC: AVIF (libaom 3.15, -a tune-content=screen,
+  4:4:4: palette and intra block copy) is the strongest: 0.142 bits a pixel
+  at 39.7 dB, 0.185 at 47.1, 0.236 at 51.1, 0.290 at 53.9; above us by 5-8
+  dB at equal size. JPEG XL (cjxl -e 7) below us from 0.19 up (0.208 at
+  39.0, 0.287 at 42.4), lossless 0.52 bits a pixel; WebP lossless with
+  near-lossless preprocessing 0.35-0.46. Our ceiling of ~47.9 dB is the
+  colour transform's rounding, not the coder.
+
+Screens in RGB, exact; tolerance by the local range (2026-11-17):
+
+- Our cell colour coder now codes screen cells in R, G, B from the source
+  image (residuals green first, R and B less green's, mod 256: exact), so
+  tolerance 0 is lossless (windows95, codec_wiki: +Inf dB). The decoder
+  turns the cells into Y, Cb, Cr for the tree and pastes the exact RGB
+  over the image last.
+- The tolerance at a pixel is at most the source's 3x3 range there (any
+  channel, an encoder decision only: the format does not change): edges
+  take the full tolerance, gradients little. GB82-SC at q99 by tolerance
+  (bits a pixel / dB, lossless counted as 60): 0 0.379/57.9, 1 0.303/57.6,
+  2 0.285/57.4, 4 0.265/55.8, 6 0.251/53.9, 8 0.240/51.8, 12 0.222/48.8,
+  16 0.210/46.5, 24 0.192/43.4, 32 0.180/41.2, 48 0.162/37.6, 64 0.144/
+  31.9. Without it, steps over gradients: gui at q20-45 ~30.5 dB.
+- Ladder: q99 lossless, 1 at 97, 2 at 93, 3 at 88, 4 at 82, 6 at 75, 8 at
+  68, 10 at 62, 12 at 56, 16 at 48, 24 at 40, 32 at 32, 48 at 25, 64
+  below, eased in by tiles from q20. GB82-SC: q30 0.133/37.5, q50 0.187/
+  45.9, q70 0.226/51.4, q88 0.271/56.9, q99 0.379/57.9 (lossless where
+  the whole image is cells). Against AVIF (screen tools, 4:4:4): about
+  level from 0.14 to 0.24 bits a pixel, above it from 0.24 (55.8 dB at
+  0.265 against ~52.5); AVIF's top is 53.9 dB at 0.29.
+- Kodak and GB82 photos byte for byte as before. Still open: imessage at
+  q20-30 (photo-like content inside screen tiles: 59 KB at 33.3 dB where
+  the tree gave 21 KB at 30.2), the set's step at q24-26, and the encoder
+  at q55 +35-45% over the YCbCr version (decoding about level).

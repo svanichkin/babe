@@ -497,7 +497,7 @@ func (d *Decoder) addFilmGrainPlanes(ch, cb, cr *bsm3Channel, fg *filmGrain, col
 // addFilmGrainRows adds the grain through rows, which returns row y's
 // luma, Cb and Cr, each at x·step.
 func (d *Decoder) addFilmGrainRows(ch *bsm3Channel, fg *filmGrain, color bool, step int, rows func(y int) (yr, cbr, crr []byte)) {
-	if !fg.on || bsm4FilmGrain <= 0 || len(fg.tiles) == 0 {
+	if d.NoGrain || !fg.on || bsm4FilmGrain <= 0 || len(fg.tiles) == 0 {
 		return
 	}
 	w, h := ch.w, ch.h

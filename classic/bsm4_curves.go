@@ -18,6 +18,7 @@ import (
 	"math"
 	"runtime"
 	"sort"
+	"sync"
 	"sync/atomic"
 )
 
@@ -206,8 +207,25 @@ func (p *crvParams) dequant(c [3]int) [3]int {
 
 // findCurves finds the curves of level of the w x h planes (cb, cr nil:
 // grey).
+// crvF64 keeps the edge search's image-sized float buffers between
+// searches: allocated afresh each time they cost about as much as the
+// search's arithmetic (the pages committed again).
+var crvF64 sync.Pool
+
+// crvGetF64 returns a buffer of n floats (contents undefined).
+func crvGetF64(n int) []float64 {
+	if v, ok := crvF64.Get().(*[]float64); ok && cap(*v) >= n {
+		return (*v)[:n]
+	}
+	return make([]float64, n)
+}
+
+// crvPutF64 gives a buffer back.
+func crvPutF64(b []float64) { crvF64.Put(&b) }
+
 func findCurves(p *crvParams, yp, cb, cr []byte, W, H int) []crvCurve {
-	Y := make([]float64, W*H)
+	Y := crvGetF64(W * H)
+	defer crvPutF64(Y)
 	for i, v := range yp[:W*H] {
 		Y[i] = float64(v)
 	}
@@ -1249,7 +1267,8 @@ var crvSpread = [5]int64{0, 64250, 32125, 21417, 16063}
 func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 	n, rows := crvBands(p.parallel, W, H)
 	b := crvBlur(Y, W, H, p.sigma, n, rows)
-	mag := make([]float64, W*H)
+	mag := crvGetF64(W * H)
+	defer crvPutF64(mag)
 	dir := make([]uint8, W*H)
 	// The gradient's direction, in four sectors of 45° about 0°, 45°, 90°
 	// and 135° (modulo 180°), by the tangents of 22.5° and 67.5°.
@@ -1261,7 +1280,7 @@ func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 				l, rr := max(0, x-1), min(W-1, x+1)
 				gx := b[um+rr] + 2*b[r+rr] + b[dm+rr] - b[um+l] - 2*b[r+l] - b[dm+l]
 				gy := b[dm+l] + 2*b[dm+x] + b[dm+rr] - b[um+l] - 2*b[um+x] - b[um+rr]
-				mag[r+x] = math.Hypot(gx, gy)
+				mag[r+x] = math.Sqrt(gx*gx + gy*gy)
 				ax, ay := gx, gy
 				if ay < 0 {
 					ax, ay = -ax, -ay
@@ -1279,7 +1298,10 @@ func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 			}
 		}
 	})
-	nms := make([]float64, W*H)
+	crvPutF64(b)
+	nms := crvGetF64(W * H)
+	clear(nms)
+	defer crvPutF64(nms)
 	bandVals := make([][]float64, n)
 	runParallel(n, n > 1, func(k int) {
 		var vals []float64
@@ -1355,8 +1377,10 @@ func crvBlur(Y []float64, W, H int, s float64, n int, rows func(k, y0, y1 int) i
 	for i := range k {
 		k[i] /= sum
 	}
-	t := make([]float64, W*H)
-	o := make([]float64, W*H)
+	t := crvGetF64(W * H)
+	defer crvPutF64(t)
+	o := crvGetF64(W * H)
+	clear(o)
 	runParallel(n, n > 1, func(b int) {
 		for y := rows(b, 0, H); y < rows(b+1, 0, H); y++ {
 			row := Y[y*W : y*W+W]
@@ -1440,18 +1464,21 @@ func crvSelect(v []float64, k int) float64 {
 
 func crvLink(e []bool, W, H int) [][]crvPt {
 	seen := make([]bool, W*H)
-	nb := func(i int) []int {
+	// nb fills buf with the edge neighbours of pixel i, 4-neighbours first,
+	// and returns how many (no allocation: it runs for every edge pixel).
+	nb := func(i int, buf *[8]int) int {
 		x, y := i%W, i/W
-		var out []int
-		// 4-neighbours first.
+		n := 0
 		for _, d := range [8][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}} {
 			xx, yy := x+d[0], y+d[1]
 			if xx >= 0 && yy >= 0 && xx < W && yy < H && e[yy*W+xx] {
-				out = append(out, yy*W+xx)
+				buf[n] = yy*W + xx
+				n++
 			}
 		}
-		return out
+		return n
 	}
+	var buf [8]int
 	trace := func(s int) []crvPt {
 		var c []crvPt
 		i := s
@@ -1459,7 +1486,7 @@ func crvLink(e []bool, W, H int) [][]crvPt {
 			seen[i] = true
 			c = append(c, crvPt{float64(i % W), float64(i / W)})
 			next := -1
-			for _, j := range nb(i) {
+			for _, j := range buf[:nb(i, &buf)] {
 				if !seen[j] {
 					next = j
 					break
@@ -1479,7 +1506,7 @@ func crvLink(e []bool, W, H int) [][]crvPt {
 			}
 			if pass == 0 {
 				free := 0
-				for _, j := range nb(i) {
+				for _, j := range buf[:nb(i, &buf)] {
 					if !seen[j] {
 						free++
 					}

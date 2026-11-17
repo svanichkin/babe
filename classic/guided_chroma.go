@@ -41,10 +41,15 @@ func guideSplit(ch *bsm3Channel) bool {
 		cells += bits.OnesCount64(m)
 	}
 	leaves := len(ch.blocks) - cells
+	area := ch.w*ch.h - cells*bsm4HybridSide*bsm4HybridSide
+	if cells > 0 && area < ch.w*ch.h/8 {
+		// Nearly all classic cells, whose chroma stays as decoded: the
+		// filter would be undone.
+		return false
+	}
 	if leaves <= 0 {
 		return true
 	}
-	area := ch.w*ch.h - cells*bsm4HybridSide*bsm4HybridSide
 	side := math.Sqrt(float64(max(area, leaves)) / float64(leaves))
 	return side >= bsm4GuideSideLo && side < bsm4GuideSideHi
 }
@@ -305,6 +310,24 @@ func boxSumF32Go(src, dst []float32, w, r, x0 int) {
 // into out, the guided filter's (Cb at 2yw, Cr at 2yw+w of row y): their
 // chroma is coded per pixel, so the filter, which suits the tree's blocks
 // of one chroma value, only blurs it (hybrid q90: -0.8 to -2.5 dB).
+// keepCells copies the pixels of the classic cells from src into the w x h
+// plane dst.
+func keepCells(dst, src []byte, cells []uint64, w, h int) {
+	tilesX := (w + bsm3Tile - 1) / bsm3Tile
+	const n = bsm3Tile / bsm4HybridSide
+	for t, m := range cells {
+		tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
+		for ; m != 0; m &= m - 1 {
+			c := bits.TrailingZeros64(m)
+			x, y := tx+(c%n)*bsm4HybridSide, ty+(c/n)*bsm4HybridSide
+			x1, y1 := min(w, x+bsm4HybridSide), min(h, y+bsm4HybridSide)
+			for yy := y; yy < y1; yy++ {
+				copy(dst[yy*w+x:yy*w+x1], src[yy*w+x:yy*w+x1])
+			}
+		}
+	}
+}
+
 func keepCellChroma(out, cb, cr []byte, cells []uint64, w, h int) {
 	tilesX := (w + bsm3Tile - 1) / bsm3Tile
 	const n = bsm3Tile / bsm4HybridSide
