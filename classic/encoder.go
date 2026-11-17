@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"github.com/svanichkin/Babe/internal/textmap"
 	"image"
 	"io"
 	"sync"
@@ -162,6 +163,13 @@ type Encoder struct {
 	// CellMapOut (-cellmap=FILE): a PNG of the luma cells' kinds and
 	// which coder takes them (bsm4_cellmapimg.go).
 	CellMapOut string
+
+	// TextNN routes learned text/graphics cells through the exact colour coder.
+	// Experimental; the photo tree handles the remaining cells.
+	TextNN bool
+	// TextNNThreshold is the score threshold (1..255); zero uses 160.
+	TextNNThreshold int
+	textDetector    textmap.Detector
 	// Blend (-smooth unless -noblend) fades the means in and out along the
 	// quality scale (bsm4_blend.go).
 	Blend bool

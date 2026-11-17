@@ -1,0 +1,83 @@
+{
+  "epochs": 35,
+  "metrics": [
+    {
+      "false_positive_rate": 0.04809976247030879,
+      "fn": 1082,
+      "fp": 567,
+      "gate": true,
+      "positive": 9221,
+      "precision": 0.9348725017229497,
+      "recall": 0.8826591475978744,
+      "samples": 21009,
+      "skipped_fraction": 0.24660859631586463,
+      "threshold": 128,
+      "tn": 11221,
+      "tp": 8139
+    },
+    {
+      "false_positive_rate": 0.030878859857482184,
+      "fn": 1473,
+      "fp": 364,
+      "gate": true,
+      "positive": 9221,
+      "precision": 0.9551282051282052,
+      "recall": 0.84025593753389,
+      "samples": 21009,
+      "skipped_fraction": 0.24660859631586463,
+      "threshold": 160,
+      "tn": 11424,
+      "tp": 7748
+    },
+    {
+      "false_positive_rate": 0.018663047166610113,
+      "fn": 1948,
+      "fp": 220,
+      "gate": true,
+      "positive": 9221,
+      "precision": 0.9706392633124249,
+      "recall": 0.7887430864331417,
+      "samples": 21009,
+      "skipped_fraction": 0.24660859631586463,
+      "threshold": 192,
+      "tn": 11568,
+      "tp": 7273
+    },
+    {
+      "false_positive_rate": 0.008737699355276553,
+      "fn": 2667,
+      "fp": 103,
+      "gate": true,
+      "positive": 9221,
+      "precision": 0.9845275649692053,
+      "recall": 0.7107688970827459,
+      "samples": 21009,
+      "skipped_fraction": 0.24660859631586463,
+      "threshold": 224,
+      "tn": 11685,
+      "tp": 6554
+    }
+  ],
+  "seed": 20261117,
+  "training_samples": 63261,
+  "validation": "synthetic text/graphics; held-out fonts and Kodak images 17-24; not real-world text annotations",
+  "validation_loss": 0.24938084339028743,
+  "validation_samples": 21009,
+  "date": "2026-11-17",
+  "architecture": "32 integer contrast/shape/context features -> 32 clipped-ReLU units -> 1 sigmoid score; Q5/Q3 INT8 weights",
+  "training_photos": "Kodak 01-16",
+  "validation_photos": "Kodak 17-24",
+  "training_fonts": [
+    "ArialMT",
+    "Helvetica-Bold",
+    "Menlo-Regular",
+    "TimesNewRomanPSMT",
+    "Arial-ItalicMT"
+  ],
+  "validation_fonts": [
+    "Georgia",
+    "CourierNewPS-BoldMT",
+    "TrebuchetMS"
+  ],
+  "note": "Validation selects the best epoch; these are synthetic validation metrics, not independent real-world test accuracy. Flat/planar cells bypass the classifier."
+}

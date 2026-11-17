@@ -86,6 +86,12 @@ To try experimental reconstruction of larger glyphs, use one option:
 ./Babe 1.babe -smooth
 ```
 
+Experimental learned text/graphics routing: add `-textnn` to `-smooth`.
+It sends selected 8×8 cells to the exact colour coder and leaves the rest
+with the photo tree. Inspect the map with
+`go run ./cmd/textmap -input 4.jpg -out /tmp/4-textnn`.
+See [training, limitations and timings](docs/TEXTNN.md).
+
 Lossy `-smooth` images are written as BSM4; quality q100 stays lossless.
 The image is cut into 64×64 tiles, and each tile into one binary tree shared
 by luma and colour: a block is filled with one value per channel (Y, Cb, Cr)

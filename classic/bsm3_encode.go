@@ -623,10 +623,17 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 	// Hybrid: the noisy cells are coded first, by the classic mode itself;
 	// the tree pastes them.
 	var masks []uint64
-	if kind == bsm4Split && ch == e.bsm3Luma && (e.Hybrid || e.CurveCells > 0) {
+	if kind == bsm4Split && ch == e.bsm3Luma && (e.Hybrid || e.CurveCells > 0 || e.TextNN) {
 		var m []uint64
 		screenTol, screenCC := -1, false
-		if e.Hybrid {
+		if e.TextNN {
+			var err error
+			m, err = e.neuralTextCells(plane, w, h)
+			if err != nil {
+				return nil, bands, err
+			}
+			screenTol, screenCC = 0, true
+		} else if e.Hybrid {
 			hq := p.quality
 			if e.hybridQ > 0 {
 				hq = e.hybridQ

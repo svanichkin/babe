@@ -1,0 +1,147 @@
+{
+  "date": "2026-11-17",
+  "cpu": "Apple M3",
+  "timing": "one goroutine, GOMAXPROCS=1, warmed detector; image loading, optional resize and PNG outside timed region",
+  "measurements": [
+    {
+      "arch": "arm64",
+      "cells": 4800,
+      "go": "go1.27.3",
+      "height": 480,
+      "input": "text.png",
+      "iterations": 100,
+      "map_height": 60,
+      "map_width": 80,
+      "procs": 1,
+      "rounds": [
+        {
+          "luma_ms": 2.1896525,
+          "rgbx_ms": 2.63515834
+        },
+        {
+          "luma_ms": 2.08563334,
+          "rgbx_ms": 2.61438708
+        },
+        {
+          "luma_ms": 2.0801025,
+          "rgbx_ms": 2.43292458
+        }
+      ],
+      "selected": 3570,
+      "skipped": 1085,
+      "threshold": 160,
+      "width": 640
+    },
+    {
+      "arch": "arm64",
+      "cells": 4800,
+      "go": "go1.27.3",
+      "height": 480,
+      "input": "4.jpg",
+      "iterations": 100,
+      "map_height": 60,
+      "map_width": 80,
+      "procs": 1,
+      "rounds": [
+        {
+          "luma_ms": 1.5491725,
+          "rgbx_ms": 1.89982
+        },
+        {
+          "luma_ms": 1.55948292,
+          "rgbx_ms": 1.9060066599999999
+        },
+        {
+          "luma_ms": 1.57812084,
+          "rgbx_ms": 1.89793083
+        }
+      ],
+      "selected": 962,
+      "skipped": 2198,
+      "threshold": 160,
+      "width": 640
+    },
+    {
+      "arch": "arm64",
+      "cells": 8544,
+      "go": "go1.27.3",
+      "height": 708,
+      "input": "text.png",
+      "iterations": 100,
+      "map_height": 89,
+      "map_width": 96,
+      "procs": 1,
+      "rounds": [
+        {
+          "luma_ms": 3.21010333,
+          "rgbx_ms": 3.8456766699999996
+        },
+        {
+          "luma_ms": 3.17755875,
+          "rgbx_ms": 3.77448708
+        },
+        {
+          "luma_ms": 3.27436625,
+          "rgbx_ms": 3.79328042
+        }
+      ],
+      "selected": 5318,
+      "skipped": 3031,
+      "threshold": 160,
+      "width": 762
+    },
+    {
+      "arch": "arm64",
+      "cells": 1600,
+      "go": "go1.27.3",
+      "height": 320,
+      "input": "4.jpg",
+      "iterations": 100,
+      "map_height": 40,
+      "map_width": 40,
+      "procs": 1,
+      "rounds": [
+        {
+          "luma_ms": 0.561425,
+          "rgbx_ms": 0.68299958
+        },
+        {
+          "luma_ms": 0.6073758300000001,
+          "rgbx_ms": 0.6807175
+        },
+        {
+          "luma_ms": 0.57367833,
+          "rgbx_ms": 0.68272041
+        }
+      ],
+      "selected": 30,
+      "skipped": 627,
+      "threshold": 160,
+      "width": 320
+    }
+  ],
+  "model_source_sha256": "acbd69bba9c56106e79848289fdc1eb782a2dca750f2892c10ce90efca270e8a",
+  "codec_smoke_q20": [
+    {
+      "input": "text.png",
+      "quality": 20,
+      "baseline_flags": "-smooth",
+      "experimental_flags": "-smooth -textnn",
+      "plain_bytes": 17338,
+      "plain_cli_log": "/tmp/babe-textnn-check/text.png (206.51 KB) \u2192 /tmp/babe-textnn-check/text.babe (16.93 KB)\nquality=20, ratio=0.082, time=45.212583ms\n/tmp/babe-textnn-check/text.babe (16.93 KB) \u2192 /tmp/babe-textnn-check/text.png-plain.png (56.06 KB)\nratio=3.311, time=24.818334ms\n",
+      "textnn_bytes": 45894,
+      "textnn_cli_log": "/tmp/babe-textnn-check/text.png (206.51 KB) \u2192 /tmp/babe-textnn-check/text.babe (44.82 KB)\nquality=20, ratio=0.217, time=38.775542ms\n/tmp/babe-textnn-check/text.babe (44.82 KB) \u2192 /tmp/babe-textnn-check/text.png-textnn.png (207.16 KB)\nratio=4.622, time=21.635042ms\n"
+    },
+    {
+      "input": "4.jpg",
+      "quality": 20,
+      "baseline_flags": "-smooth",
+      "experimental_flags": "-smooth -textnn",
+      "plain_bytes": 1175,
+      "plain_cli_log": "/tmp/babe-textnn-check/4.jpg (33.31 KB) \u2192 /tmp/babe-textnn-check/4.babe (1.15 KB)\nquality=20, ratio=0.034, time=2.826583ms\n/tmp/babe-textnn-check/4.babe (1.15 KB) \u2192 /tmp/babe-textnn-check/4.jpg-plain.png (113.43 KB)\nratio=98.852, time=1.776375ms\n",
+      "textnn_bytes": 4371,
+      "textnn_cli_log": "/tmp/babe-textnn-check/4.jpg (33.31 KB) \u2192 /tmp/babe-textnn-check/4.babe (4.27 KB)\nquality=20, ratio=0.128, time=4.880875ms\n/tmp/babe-textnn-check/4.babe (4.27 KB) \u2192 /tmp/babe-textnn-check/4.jpg-textnn.png (116.63 KB)\nratio=27.323, time=2.334625ms\n"
+    }
+  ],
+  "codec_smoke_note": "CLI -runs=3 reports the MINIMUM, not the median; these logs are smoke checks, not an equal-size or equal-quality speed comparison. Selected neural cells are stored exactly."
+}
