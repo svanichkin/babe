@@ -1165,3 +1165,19 @@ Palette and frequencies for screens (2026-11-17):
   snapped to them within the tolerance before coding): 2 colours +0.1 to
   +0.4 dB at the same size, 3-4 colours worse; 12-25% more encoding time:
   dropped.
+- Two more bits (above the top-left and above the top-right pixels, 1024
+  contexts): GB82-SC q22 0.1141 -> 0.1115, q42 0.1555 -> 0.1531, q75
+  0.2202 -> 0.2180, q99 0.3598 -> 0.3581, the same quality, +1-3% time.
+
+The tree's search order (2026-11-17), exact changes:
+
+- Textures weighed after the splits, skipped when the best split beats
+  the leaf less all its error: the same files, no faster (the bound is
+  too weak: splits rarely beat it, and pruned less without the texture's
+  lower leaf cost).
+- The split directions in the other order: time within noise (±5-10%),
+  sizes in the fourth digit. Exact reordering is worth 5-10% at most.
+- Seeking textures only above m times the least error: m = 2 changes
+  nothing, 4 next to nothing, 8 saves 12% of the time at q40 and 2% at
+  q70 for about 0.1 dB. Textures cost most where the leaf's error is
+  large; skipping them well needs data on which leaves take them.
