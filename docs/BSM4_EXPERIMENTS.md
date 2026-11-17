@@ -1191,3 +1191,8 @@ saved at all (q20 116 -> 112 ms, q40 and q70 within noise over 8 images):
 textures already leave such nodes early by their bounds; their time is
 spent on the middling nodes where they pay. A faster texture fit (code),
 not fewer fits, is what is left.
+- The texture's mask fit without branches (a pixel's bit as the sign of
+  threshold less value; pixel cells against total/nn, the same test):
+  btcFitK 1.66 -> 1.03 s of CPU over 80 encodings of kodim01 at q55, the
+  whole encoding -9% of CPU, 5-7% of time at q55 over 8 Kodak images; the
+  files byte for byte the same.

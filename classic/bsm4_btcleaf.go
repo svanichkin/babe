@@ -154,14 +154,17 @@ func (c *bsm3Coder) btcFitK(x, y, w, h, k int, total int, sat bool, st float64) 
 	var rows [64]uint64 // the mask by rows, column i at bit i
 	ones, sumUp := 0, 0
 	if k == 0 {
+		// v·nn > total exactly when v > total/nn (integer division):
+		// branch-free, as the bits are a texture's (unpredictable).
 		W := c.ch.w
+		thr := total / nn
 		for j := 0; j < h; j++ {
 			var r uint64
 			for i, v := range c.src[(y+j)*W+x : (y+j)*W+x+w] {
-				if int(v)*nn > total {
-					r |= 1 << i
-					ones, sumUp = ones+1, sumUp+int(v)
-				}
+				b := uint64(thr-int(v)) >> 63
+				r |= b << i
+				ones += int(b)
+				sumUp += int(v) & -int(b)
 			}
 			rows[j] = r
 		}
@@ -176,10 +179,11 @@ func (c *bsm3Coder) btcFitK(x, y, w, h, k int, total int, sat bool, st float64) 
 			var r uint64
 			for i, v := range tab.cell2[(j0+j)*32+i0 : (j0+j)*32+i0+gx] {
 				cnt := min(2, w-2*i) * ch
-				if sum := int(v); sum*nn > total*cnt {
-					r |= 1 << i
-					ones, sumUp = ones+cnt, sumUp+sum
-				}
+				sum := int(v)
+				b := uint64(total*cnt-sum*nn) >> 63
+				r |= b << i
+				ones += cnt & -int(b)
+				sumUp += sum & -int(b)
 			}
 			rows[j] = r
 		}
