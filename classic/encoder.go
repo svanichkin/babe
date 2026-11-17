@@ -155,6 +155,13 @@ type Encoder struct {
 	// cell is coded by our cell colour coder; ScreenTol-1 packs the luma
 	// and chroma tolerances (bytes 0 and 1); 0: off.
 	ScreenTol int
+	// Segment (experimental, -segment): on screen content our cell colour
+	// coder takes blocks from 256 down to 16 labelled by their cells
+	// (bsm4_segment.go) instead of whole 64x64 tiles.
+	Segment bool
+	// CellMapOut (-cellmap=FILE): a PNG of the luma cells' kinds and
+	// which coder takes them (bsm4_cellmapimg.go).
+	CellMapOut string
 	// Blend (-smooth unless -noblend) fades the means in and out along the
 	// quality scale (bsm4_blend.go).
 	Blend bool
@@ -228,6 +235,7 @@ type Encoder struct {
 	blendCurves  bool            // the blend set the curves (none on screen content)
 	blendGrain   bool            // the blend set the grain (none on screen content)
 	screen       int8            // screen content: 0 not yet told, 1 no, 2 yes
+	cellMap      *cellMap        // the luma cells' features (Encoder.cells)
 	curveDecoder *Decoder        // reusable base reconstruction for curve colour prediction
 	bsm4Detail   []byte
 	bsm4Hyb      []byte    // the hybrid's classic layer of the current encode

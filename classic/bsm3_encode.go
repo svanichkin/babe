@@ -651,7 +651,11 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 					// Lossless: every cell, photo-like ones too.
 					m = allCells(w, h)
 				} else {
-					m = screenTiles(plane, w, h, screenTileFlat, screenTileFew)
+					if e.Segment {
+						m = e.cells(plane, w, h).segment()
+					} else {
+						m = e.cells(plane, w, h).tiles(screenTileFlat, screenTileFew)
+					}
 				}
 			} else if qs, sp := hf[3], e.HybridShare; sp != 0 && hf[2] > 0 {
 				// The share of the cells, t^|P| on the way from QS to q99;
@@ -678,6 +682,11 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			if v != 0 {
 				masks = m
 				break
+			}
+		}
+		if e.CellMapOut != "" && e.srcImg != nil {
+			if err := writeCellMapPNG(e.CellMapOut, e.srcImg, e.cells(plane, w, h), masks); err != nil {
+				return nil, bands, err
 			}
 		}
 		if masks != nil {

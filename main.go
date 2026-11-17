@@ -96,6 +96,10 @@ func main() {
 	h2ctx := false
 	nohcchroma := false
 	noblend := false
+	segment := false
+	noBTC := false
+	noBTCFine := false
+	cellMapOut := ""
 	hybShare := 0.0
 	palTest := false
 	screenTol := 0
@@ -212,6 +216,10 @@ func main() {
 				hybShare, _ = strconv.ParseFloat(v, 64)
 				continue
 			}
+			if v, ok := strings.CutPrefix(a, "-cellmap="); ok {
+				cellMapOut = v
+				continue
+			}
 			if v, ok := strings.CutPrefix(a, "-screen="); ok {
 				// -screen=T or -screen=TY,TC (luma, chroma).
 				f := strings.Split(v, ",")
@@ -225,6 +233,18 @@ func main() {
 			}
 			if a == "-paltest" {
 				palTest = true
+				continue
+			}
+			if a == "-nobtcfine" {
+				noBTCFine = true
+				continue
+			}
+			if a == "-nobtc" {
+				noBTC = true
+				continue
+			}
+			if a == "-segment" {
+				segment = true
 				continue
 			}
 			if a == "-noblend" {
@@ -306,7 +326,9 @@ func main() {
 		// 4 (one-pixel lines); slower.
 		encoder.TernaryThin = thin
 		// Textured leaves: two-tone masks of one- and two-pixel cells.
-		encoder.BTCLeaves, encoder.BTCFine = true, true
+		// -nobtc (measurements): no textured leaves.
+		// -nobtcfine (measurements): no one-pixel cells.
+		encoder.BTCLeaves, encoder.BTCFine = !noBTC, !noBTC && !noBTCFine
 		// No 1:2:1 splits (but with -thin).
 		encoder.Fast = fast
 		// -minside=N: no luma block side below N (2, 4, 8, 16 or 32).
@@ -363,6 +385,12 @@ func main() {
 		// -smooth blends its means along the quality scale (classic/
 		// bsm4_blend.go); -noblend: the plain modes as before.
 		encoder.Blend = smooth && !noblend
+		// -segment (experimental): blocks 256 to 16 for our coder on
+		// screens instead of 64x64 tiles (classic/bsm4_segment.go).
+		encoder.Segment = segment
+		// -cellmap=FILE: the cells' kinds and coders as a PNG (classic/
+		// bsm4_cellmapimg.go).
+		encoder.CellMapOut = cellMapOut
 		// -hybrid also turns on -hmask (masks of the classic cells' blocks of
 		// 4 and 8 at half resolution), -hcchroma and -hcompact.
 		// -nohmask: full masks even so.
@@ -410,7 +438,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
@@ -570,10 +598,18 @@ var cliRuns = 1
 // -cpuprof=FILE (measurements): a CPU profile of the encoding runs.
 var cliCPUProf string
 
+// -blockmap: the decoded PNG is the image enlarged with its coded blocks
+// framed by coder (classic/bsm4_blockmap.go).
+var cliBlockMap bool
+
 // parseDecodeTuning reads -cblur=N and -seam=N.
 func parseDecodeTuning(a string) bool {
 	if a == "-nograin" {
 		cliNoGrain = true
+		return true
+	}
+	if a == "-blockmap" {
+		cliBlockMap = true
 		return true
 	}
 	if v, ok := strings.CutPrefix(a, "-cpuprof="); ok {
@@ -650,6 +686,7 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 		}
 		defer pprof.StopCPUProfile()
 	}
+	var blockMapImg *image.RGBA
 	for range cliRuns {
 		start := time.Now()
 		decoder := NewDecoder()
@@ -659,13 +696,18 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 		decoder.CurveIter, decoder.CurveBand = cliCurveIter, cliCurveBand
 		decoder.ShowVertices = showVertices
 		decoder.NoGrain = cliNoGrain
+		decoder.BlockMap = cliBlockMap
 		dec, err = decoder.Decode(compData, postfilter)
 		if err != nil {
 			return err
 		}
+		blockMapImg = decoder.BlockMapImg
 		finish = min(finish, time.Since(start))
 	}
 	var outImg image.Image = dec
+	if blockMapImg != nil {
+		outImg = blockMapImg
+	}
 
 	formatSize := func(size int64) string {
 		if size < 1024*1024 {

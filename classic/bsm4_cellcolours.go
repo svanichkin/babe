@@ -953,68 +953,17 @@ func rgbPlanes(img image.Image, w, h int) [3][]byte {
 
 // A 64x64 tile of screen content is coded by our cell colour coder when at
 // least screenTileFlat of its cells are flat or screenTileFew of the rest
-// hold at most four luma values; other tiles (photos in a page, wallpaper)
-// stay with the tree. GB82-SC against every tile: -6.2% bytes at -0.08 dB
-// at q99, -3.6% at -0.02 dB at q55; stricter rules give the tree too much
-// (0.5/0.3: +15% bytes at -4.1 dB at q99), single cells too (8 values:
-// +26% at -4.7 dB).
+// hold at most four luma values or a plain ground (cellMap.tiles); other
+// tiles (photos in a page, wallpaper) stay with the tree. GB82-SC against
+// every tile: -6.2% bytes at -0.08 dB at q99, -3.6% at -0.02 dB at q55;
+// stricter rules give the tree too much (0.5/0.3: +15% bytes at -4.1 dB at
+// q99), single cells too (8 values: +26% at -4.7 dB). The plain ground
+// keeps dense lines of text in a JPEG ours (at q0 the tree drew them as
+// blurred letters on grey squares) for +0.4% on GB82-SC.
 const (
 	screenTileFlat = 0.15
 	screenTileFew  = 0.10
 )
-
-// screenTiles marks the whole cells of the 64x64 tiles of the w x h luma
-// plane y that look like a screen (the rule of screenContent within the
-// tile: flat cells at least flat of all, cells of at most four values at
-// least few of the rest); the other tiles (photo-like) stay with the tree.
-func screenTiles(y []byte, w, h int, flat, few float64) []uint64 {
-	const s, n = bsm4HybridSide, bsm3Tile / bsm4HybridSide
-	tilesX, tilesY := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
-	masks := make([]uint64, tilesX*tilesY)
-	runParallel(len(masks), true, func(t int) {
-		tx, ty := t%tilesX, t/tilesX
-		var m uint64
-		nf, nw, nc := 0, 0, 0
-		for j := 0; j < n; j++ {
-			for i := 0; i < n; i++ {
-				cx, cy := tx*n+i, ty*n+j
-				if (cx+1)*s > w || (cy+1)*s > h {
-					continue
-				}
-				m |= 1 << (j*n + i)
-				nc++
-				var vals [4]byte
-				k := 0
-			cell:
-				for py := cy * s; py < cy*s+s; py++ {
-					for _, v := range y[py*w+cx*s : py*w+cx*s+s] {
-						q := 0
-						for q < k && vals[q] != v {
-							q++
-						}
-						if q == k {
-							if k == 4 {
-								k = 5
-								break cell
-							}
-							vals[k] = v
-							k++
-						}
-					}
-				}
-				if k == 1 {
-					nf++
-				} else if k <= 4 {
-					nw++
-				}
-			}
-		}
-		if nc > 0 && (float64(nf) >= flat*float64(nc) || float64(nw) >= few*float64(max(1, nc-nf))) {
-			masks[t] = m
-		}
-	})
-	return masks
-}
 
 // allCells marks every whole 8x8 cell of a w x h image.
 func allCells(w, h int) []uint64 {

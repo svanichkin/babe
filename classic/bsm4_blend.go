@@ -42,8 +42,8 @@ const (
 	blendGrainFull = 50
 	blendGrainNone = 66
 	blendCurveMin  = 10 // the least curve budget worth the search, bytes
-	blendScreenQS  = 0 // screen content: the classic cells from here
-	blendScreenCC  = 0 // screen content: our colour coder from here
+	blendScreenQS  = 0  // screen content: the classic cells from here
+	blendScreenCC  = 0  // screen content: our colour coder from here
 )
 
 // blendScreenTol is the candidates' tolerance of our cell colour coder on
@@ -79,7 +79,7 @@ func blendScreenTol(q int) int {
 	return 160
 }
 
-// Screen content (screenContent): text, interfaces, diagrams. From
+// Screen content (cellMap.screen): text, interfaces, diagrams. From
 // blendScreenCC on all its cells are coded by our cell colour coder within
 // blendScreenTol (bsm4_cellcolours.go), and it gets no grain (noise over
 // exact text) and no edge curves: their diffusion softens the letters' edges the tree keeps
@@ -92,66 +92,25 @@ func blendScreenTol(q int) int {
 // screenFlat of its 8x8 luma cells are of one value and at least screenFew
 // of the others of at most four: GB82-SC 36-90% and 24-97%; Kodak and the
 // GB82 photos at most 9% flat, or with flat skies and backgrounds (35%)
-// under 5% of few values.
+// under 5% of few values. Cells of a plain ground (at least segEq of their
+// 112 neighbour pairs equal) count with the few: a text page as a JPEG has
+// 34% flat cells but only 7% of few values (the JPEG's noise), 52% with
+// them; the photos have at most 13.5% such cells.
 const (
 	screenFlat = 0.30
 	screenFew  = 0.15
 )
 
 // isScreen tells once per encoding whether the luma plane y is screen
-// content.
+// content (cellMap.screen).
 func (e *Encoder) isScreen(y []byte, w, h int) bool {
 	if e.screen == 0 {
 		e.screen = 1
-		if screenContent(y, w, h, e.Parallel) {
+		if e.cells(y, w, h).screen() {
 			e.screen = 2
 		}
 	}
 	return e.screen == 2
-}
-
-// screenContent reports whether the w x h luma plane is screen content.
-func screenContent(y []byte, w, h int, parallel bool) bool {
-	rows := h / 8
-	if rows == 0 || w < 8 {
-		return false
-	}
-	flat, few := make([]int, rows), make([]int, rows)
-	runParallel(rows, parallel, func(r int) {
-		for cx := 0; cx+8 <= w; cx += 8 {
-			var vals [4]byte
-			n := 0
-		cell:
-			for py := r * 8; py < r*8+8; py++ {
-				for _, v := range y[py*w+cx : py*w+cx+8] {
-					k := 0
-					for k < n && vals[k] != v {
-						k++
-					}
-					if k == n {
-						if n == 4 {
-							n = 5
-							break cell
-						}
-						vals[n] = v
-						n++
-					}
-				}
-			}
-			switch {
-			case n == 1:
-				flat[r]++
-			case n <= 4:
-				few[r]++
-			}
-		}
-	})
-	nf, nw := 0, 0
-	for r := range flat {
-		nf, nw = nf+flat[r], nw+few[r]
-	}
-	cells := rows * (w / 8)
-	return float64(nf) >= screenFlat*float64(cells) && float64(nw) >= screenFew*float64(max(1, cells-nf))
 }
 
 // blendTreeQ is the tree's quality for quality q.

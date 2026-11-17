@@ -1239,3 +1239,117 @@ at q4, 160 at q0. GB82-SC q0 0.061 bits a pixel at 25.0 dB (the tree gave
 0.015 at 22.8), q4 0.063/26.5, q8 0.074/28.2: the smallest files are
 bigger, the text stays legible; a text page q0 10.4 KB at 17.9 dB, q8
 11.0 KB at 20.9. Photos byte for byte as before.
+
+The user's text detector (-textnn) against ours (2026-11-17), per 8x8
+cell, on 40 random screenshots (median 0.9 MP) and 40 random downloaded
+pictures (1.3 MP), the network at threshold 192 (160 much the same). Ours
+calls 29/40 and 20/40 of them screens; on those, 99% and 98% of the
+network's text cells lie in our screen tiles. They differ in kind: ours
+takes whole 64x64 tiles with their backgrounds (72% and 50% of the cells
+on average), the network only the cells with strokes (22-25%), so their
+overlap (IoU 0.15) says little. Where ours sees no screen, the network
+still marks text: on 8 of 11 screenshots (28% of the cells on average, up
+to 80%) and on 9 of 20 downloads (17%, up to 99%); whether these are
+screens we miss or the network's mistakes is to be judged by eye. Time
+(median): the network 1.7-1.9 ms on the screenshots, 4.5 ms on the
+downloads, ours 1.4-1.6 ms. In the codec: the network's cells coded
+exactly at every quality make low qualities huge; with its mask and our
+tolerance ladder GB82-SC is a little smaller at low q but tops out about
+46 dB at q75-97 (ours 57.6: the network leaves the letters' insides to
+the tree), and on photos it picks cells (Kodak q20 0.138 -> 0.210 bits a
+pixel). Caveat: the network was trained on 140 pictures from each folder,
+so the sample may overlap its training set.
+
+Block segmentation of screens (2026-11-17, the user's plan, steps 1-2).
+One map of cell features (values up to five, equal neighbour pairs,
+range) now serves the screen detector and the tile rule: files byte for
+byte as before (91 files). Behind -segment, blocks from 256 down to 16 are
+labelled by their cells: a cell is screen-like with at most four values
+or at least 64 of its 112 neighbour pairs equal (antialiased text on a
+plain ground); a block with at most 12.5% photo-like cells goes to our
+coder, one with at most 6.25% screen-like cells to the tree, the rest
+splits, at 16 the majority decides. GB82-SC BD-rate -0.7% (+0.15 dB); four
+mixed pictures made of GB82-SC screens with Kodak photos pasted in
+(codec_wiki, gui, imac_dark, gmessages): -7.8% (+0.5 dB), -2% to -17% each;
+at q16 the gui one 15.1 -> 10.1 KB with a smoother photo (by eye). Smallest
+block 32: -0.8% / -7.2%; 8: +4.4% on GB82-SC; photo share 6%: +5.6%;
+equal pairs 80: +15%: giving the tree screen cells costs. Encoding time the
+same or less (the photos no longer through our coder). Photos unchanged
+(the image-level detector still gates).
+
+Step 3 (both coders on unclear blocks): the unclear 16x16 blocks are 0% of
+the cells on most of GB82-SC, 1-3% on the mixed pictures, 6% on windows:
+little to gain. The ceiling of a choice by cost, all of a screen to the
+tree: smaller below q12 but 2-5 dB lower; at equal size the tree wins in
+PSNR only on imessage (41 KB at 33.7 dB against our coder's 40.5 KB at
+31.0), yet by eye our coder's text and bubbles are clean and the tree's
+blocky with halos. A choice by error + lambda x bits would pick the worse
+picture there: not done.
+
+The screen detector missed text in a JPEG (2026-11-17): the user's text
+page as a JPEG has 34% flat cells but only 7% of few values (the JPEG's
+noise gives the letters' cells more), 10.6% of the rest against the 15%
+needed, so every quality went to the tree (q20 37 KB at 24.2 dB, q40 71 KB
+at 28.2). Cells of a plain ground (at least 64 of 112 neighbour pairs
+equal) now count with those of few values in the detector: 52% there. The
+photos are not touched (at most 13.5% such cells, and only one photo,
+GB82 girl, passes the 30% of flat cells: 5.8% of the rest); GB82-SC, GB82
+and Kodak byte for byte as before (118 files). The JPEG text page: q0
+10.6 KB at 18.0 dB, q12 11.7/21.4, q20 17.1/24.0, q40 27.6/33.8, q60
+37.3/39.9. -segment is worse there (q20 24.3 KB at 24.4 dB, q40 44.5/32.2):
+the letters' cells with JPEG ringing look photo-like to it, while the tile
+rule takes whole tiles.
+At q0 that page still had a few tiles with the tree (blurred letters on
+grey-blue squares, a bar at a tile's edge: dense lines of text have few
+flat cells): the tile rule now counts the plain-ground cells too. The page
+at q0 10.6 KB at 18.0 dB, all of it our coder's (the tree's streams 120 ->
+41 B), the squares gone; q20 16.8 KB, q40 27.0 KB at 33.8 dB. GB82-SC
+BD-rate +0.4% (-0.1 dB), the mixed pictures +0.8% (more tiles ours),
+photos byte for byte as before.
+
+Textured leaves on and off (2026-11-17, -nobtc, a measurement key), -smooth
+with the blend, without grain, q0-93: Kodak BD-rate -8.2% (+0.28 dB) with
+them, GB82 -3.4% (+0.12 dB); at q0-8 they cost a little (Kodak q8 0.055 vs
+0.047 bits a pixel, +0.2 dB), from q16 they save (q22 0.154 vs 0.165, +0.26
+dB; q56 +0.5 dB for 1% fewer bytes). Encoding 5-60% longer (Kodak q56 7-15
+ms against 7-11; the machine at a load of 12-15), decoding the same. By
+eye: roofs, shutters, bushes keep their texture (kodim08 q20, kodim13 q42),
+where without them they smear; but on kodim04 q20 the eye turns hard and
+two-tone (a white blotch, jagged lashes), softer and more natural without.
+At equal quality the low end is no loss: q0-16 Kodak BD-rate -2.9% with
+the textures, GB82 -0.1% (the larger files at q8 buy their 0.2 dB at the
+curve's own price). One-pixel cells (BTCFine, leaves up to 64 pixels; off
+with -nobtcfine, a measurement key): without them Kodak +5.9% (-0.19 dB),
+GB82 +2.1%: most of the textures' gain on Kodak; the time they cost is
+small (Kodak, 24 pictures, q42 290 ms with, 272 without, 207 with no
+textures; q56 414/393/306): the two-pixel cells' search is the price.
+
+Candidates for the glyph layer's values (2026-11-17, -hcand=T, dropped):
+a block's first value as the left or top neighbour's or one of six recent
+ones, its second as the one last paired with the same first, each a flag
+in context, taken within T level steps (flag 128 of the layer, with the
+context-coded second values). The user's text page all in 4x4 glyphs at
+q20: 54.6 KB -> 51.5 (T 0, the same 23.1 dB), 47.8 (T 1), 43.7 (T 4): the
+values 33 -> 22 KB, still about 1.2 bits each (the JPEG's noise and the
+antialiasing give every block slightly other tones); our cell colour coder
+there 16.8 KB at 24.0 dB, and 4x4 glyphs top out at 23 dB. On photos the
+layer works at q93-99 only, in blocks of 2 and single pixels (raw first
+values, no masks): the candidates never apply (Kodak byte for byte the
+same). No use where glyphs are used; reverted (the patch kept aside).
+
+The glyph layer's values of blocks of 1 and 2 context-coded (2026-11-17,
+-hctx1, flag 128 of the layer): the residuals from the median prediction
+in the context coder (zero flag, sign, magnitude classes) by the block's
+side and nine buckets of how much the neighbours differ, instead of raw
+bytes packed order-0. Decoded pixels the same. Kodak q95/97/99 6.08/7.34/
+8.38 -> 5.92/7.01/7.90 bits a pixel (BD-rate -3.5%), GB82 -3.3% (q99
+-6%); the user's text page in glyphs of 2 and 1: q20 123 -> 117 KB at
+45.4 dB, q99 134 -> 123 KB at 70.3 (our cell colour coder: 42.6 KB at 47.5
+dB, lossless 94 KB). But Kodak q99 encoding 307 -> 641 ms, decoding 300
+-> 621 ms (24 pictures; q97 556 -> 775 and 398 -> 617): about six binary
+decisions a value. Rice codes as JPEG-LS (an adaptive unary part, direct
+bits) to save the time: Kodak only -1.2%, the text page 170 KB (worse than
+raw bytes: the jumps at the letters' edges are long unary codes). Against
+our cell colour coder on the text page the glyphs stay 2.6-3.8 times
+larger at the same quality. Reverted at the user's call (the patch kept
+aside).

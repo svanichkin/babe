@@ -76,6 +76,11 @@ type Decoder struct {
 	ShowVertices bool
 	// NoGrain (measurements): no film grain laid over the image.
 	NoGrain bool
+	// BlockMap (-blockmap): BlockMapImg gets the decoded image enlarged
+	// with every coded block framed in its coder's colour
+	// (bsm4_blockmap.go).
+	BlockMap    bool
+	BlockMapImg *image.RGBA
 
 	payload []byte
 	zdec    *zstd.Decoder

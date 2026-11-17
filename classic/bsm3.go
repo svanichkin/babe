@@ -1369,6 +1369,9 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 			d.drawVertices(pix, stride, w, h)
 		}
 		d.pasteCCRGB(pix, stride, w, h)
+		if d.BlockMap {
+			d.BlockMapImg = d.blockMap(pix, stride, w, h)
+		}
 		return d.dst, nil
 	}
 	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
@@ -1424,6 +1427,9 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		}
 	}
 	d.pasteCCRGB(pix, stride, w, h)
+	if d.BlockMap {
+		d.BlockMapImg = d.blockMap(pix, stride, w, h)
+	}
 	return d.dst, nil
 }
 
