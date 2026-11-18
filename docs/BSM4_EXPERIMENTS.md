@@ -1593,3 +1593,75 @@ tree loses (a line down the neck on 4.jpg, 320x320: 25 tiles, 4 searched)
 is in none of them; a curve is worth the step the tree lost along it,
 which no map before the tree's planning knows. Dropped (the user saw the
 detail lost).
+
+The tree's tile size, 64 against 128 or 256 (2026-11-18, an upper bound
+without changing the format): of the whole 64x64 tiles, those coded as one
+leaf, and the groups of 2x2 (4x4) such tiles a 128 (256) tile could code
+as one leaf instead of four (sixteen). Kodak: one leaf 27% of the tiles at
+q0, 6.5% at q10, 2.6% at q20, 0.5% at q50; 2x2 groups 34 of 576 at q0, 2
+at q20, none from q50 (102 leaves of 17 510 at q0, 6 of 96 746 at q20).
+GB82 alike (q20: 15 groups, 45 leaves of 72 467). GB82-SC: 42% one leaf at
+every q, 2x2 groups 404-418 of 1729 (about 1 250 leaves of 114-294
+thousand), 4x4 42 of 413 (500 more). Such leaves are flat ground, a few
+bits each with their prediction: at most a fraction of a per cent on
+screens, nothing on photos. A larger tile would also take the cell masks
+out of one 64-bit word a tile and leave a 352x288 frame 9 tiles to code in
+parallel instead of 30. Kept at 64.
+
+Where an encoding's time goes (2026-11-18, kodim05, -runs=20, CPU profile,
+the machine at a load of 10): at q20 (21 ms) the tree's planning
+(planSplit, on the source) 34%, the textured leaves' search (btcBest) 18%,
+the coding of the tiles against the decoded pixels (codeTile: the
+prediction from what the decoder has) 11%, the curves' search 9%, the
+goroutines' scheduling about 15%, fresh memory from the system (madvise)
+7%. At q97 (31 ms) planning 24%, coding the tiles 22%, the classic cells
+15% (hybridEncodePlane), the tree's checks against them (cellRel) 6%.
+Drawing the classic cells into the reconstruction is not visible; the
+coding against decoded pixels is needed for the decoder to predict the
+same.
+
+A white wedge on a flat wall over a head (2026-11-18, a camera frame
+352x288, q20-34, local only): the wall's leaf (32x64, 166 everywhere in the
+source) drawn up to +7 (q20) and +14 (q34) lighter, growing towards its
+bottom side. Its bottom junctions sit by small leaves of hair and forehead
+and take their mean; the Coons patch carries the light one up the whole
+leaf. Not the curves (the same without them, and q34 has none). A trial in
+the decoder (format unchanged): a block keeps its own value at a junction
+further than T from it (an edge). Fixed T 24: the wedge gone, but q0-20
+lose (Kodak q0 -0.11 dB, GB82 q20 -0.05). T as k level steps of the tree
+(PSNR luma against no stop, one encoding decoded both ways):
+
+| | k2 | k4 | k8 |
+|---|---|---|---|
+| Kodak q10 / q20 / q34 / q50 / q75 | +0.10 / -0.02 / +0.04 / +0.19 / +0.51 | +0.04 / 0.00 / +0.05 / +0.19 / +0.50 | 0.00 / +0.04 / +0.06 / +0.19 / +0.48 |
+| GB82 q20 / q34 / q50 / q75 | -0.18 / -0.24 / -0.22 / +0.25 | -0.16 / -0.23 / -0.21 / +0.28 | -0.09 / -0.20 / -0.18 / +0.33 |
+| GB82-SC q34 / q50 / q75 | +0.48 / +1.49 / +4.65 | +0.48 / +1.50 / +4.65 | +0.48 / +1.49 / +4.62 |
+| the frame q20 / q34 / q50 | -0.41 / +0.08 / +0.93 | -0.38 / +0.08 / +0.94 | -0.21 / +0.14 / +0.98 |
+
+q0 within ±0.01 from k3 on. BabeCam offers k8 beside the plain decoder for
+the user's eye; not decided.
+Dropped (the user: no crutch; a second frame at q5 kept a light square
+beside the head with it).
+
+The cause (2026-11-18): the Coons patch itself. A 64x64 wall leaf (v 166,
+level step 32 at q5) whose bottom-right corner is a junction among dark
+hair, its bottom and right sides at 166 nearly to that corner: each side
+departs far above the straight line to the dark corner and the patch adds
+both departures, 166 rising to 206-209 near the corner (the same with the
+curves, the bump and Smooth off: it is in the patch). The fix: the patch
+stays within the least and the most of its sides' values (an interpolation
+of the sides should not leave their range; the bump's mean taken over the
+patch as drawn). Files byte for byte the same (the encoder's curves see the
+same base: no change). PSNR luma, the decoder only:
+
+| | q0 | q5 | q10 | q20 | q34 | q50 | q75 | q90 |
+|---|---|---|---|---|---|---|---|---|
+| frame 1 (q5 square) | +0.24 | +0.67 | +0.74 | +0.87 | +0.01 | +0.01 | +0.04 | +0.09 |
+| frame 2 (q34 wedge) | +0.16 | +0.18 | +0.04 | +0.11 | +0.56 | +1.28 | +0.01 | 0.00 |
+| Kodak | +0.011 | +0.015 | +0.020 | +0.017 | +0.021 | +0.025 | +0.005 | +0.002 |
+| GB82 | +0.007 | +0.015 | +0.013 | +0.014 | +0.014 | +0.016 | +0.008 | +0.006 |
+| GB82-SC | 0.000 | 0.000 | +0.001 | +0.001 | +0.010 | +0.033 | +0.051 | +0.059 |
+
+Never lower. The decoding time the same within the noise (Kodak and GB82,
+49 files, best of 7, two rounds in turn at a load of 30-40: q5 242/252 ->
+234/255 ms, q20 364/377 -> 360/406, q50 655/538 -> 573/542).

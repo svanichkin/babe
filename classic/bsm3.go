@@ -117,6 +117,8 @@ type bsm3Channel struct {
 	ccCells    bool          // the cells are coded by our cell colour coder: exact, no seams
 	ccRGB      [3][]byte     // luma: their exact R, G, B (nil: coded in Y, Cb, Cr)
 	ccBorder   bool          // luma: ccRGB also holds the part cells along the border
+	hybData    []byte        // luma: the classic layer as coded (-blockmap reads its blocks)
+	hybPlanes  int           // luma: the planes the layer codes
 	w, h       int
 	zero       byte     // the level nearest 128, a detail layer's zero
 	lv, gl     levelMap // levels and gradient corner levels
@@ -1158,9 +1160,10 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 			recs[k] = chans[k].rec
 		}
 		chans[0].ccRGB = [3][]byte{}
-		if masks, err = decodeHybridLayerRGB(hybData, recs, w, h, parallel, &chans[0].ccRGB); err != nil {
+		if masks, err = decodeHybridLayerRGB(hybData, recs, w, h, parallel, &chans[0].ccRGB, nil); err != nil {
 			return 0, 0, false, err
 		}
+		chans[0].hybData, chans[0].hybPlanes = hybData, len(recs)
 	}
 	cc := len(hybData) >= 3 && hybData[2] == 64
 	if chans[0] != nil {

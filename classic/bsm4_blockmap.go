@@ -8,19 +8,22 @@ import (
 
 // Block map colours (-blockmap): what codes each part of the image.
 var (
-	bmLeaf   = color.RGBA{0, 110, 255, 255} // the tree's smooth leaf
-	bmBTC    = color.RGBA{255, 140, 0, 255} // the tree's textured leaf (two tones)
-	bmCC     = color.RGBA{0, 190, 0, 255}   // our cell colour coder's cell
-	bmGlyph  = color.RGBA{220, 0, 220, 255} // a classic glyph cell (the hybrid layer)
-	bmBorder = color.RGBA{0, 120, 0, 255}   // our coder's part cells along the border
-	bmCurve  = color.RGBA{255, 0, 0, 255}   // an edge curve's path
+	bmLeaf   = color.RGBA{0, 110, 255, 255}   // the tree's smooth leaf
+	bmBTC    = color.RGBA{255, 140, 0, 255}   // the tree's textured leaf (two tones)
+	bmCC     = color.RGBA{0, 190, 0, 255}     // our cell colour coder's cell
+	bmGlyph  = color.RGBA{220, 0, 220, 255}   // a classic glyph cell (the hybrid layer)
+	bmGlyphB = color.RGBA{255, 170, 255, 255} // a block inside a classic cell: of one tone
+	bmGlyphT = color.RGBA{150, 0, 255, 255}   // a block inside a classic cell: of two tones
+	bmBorder = color.RGBA{0, 120, 0, 255}     // our coder's part cells along the border
+	bmCurve  = color.RGBA{255, 0, 0, 255}     // an edge curve's path
 )
 
 // blockMap draws the decoded image pix enlarged (four times, less for
 // large images: at most about 6000 pixels a side, at least twice) with every
 // coded block of the luma framed in the colour of its coder: the tree's
 // leaves (smooth or textured, each its own size) and the 8x8 cells of the
-// hybrid layer (our cell colour coder's or classic glyphs); the edge curves
+// hybrid layer (our cell colour coder's or classic glyphs, these with their
+// blocks inside: light for one tone, violet for two); the edge curves
 // drawn over them in red.
 func (d *Decoder) blockMap(pix []byte, stride, w, h int) *image.RGBA {
 	const s, n = bsm4HybridSide, bsm3Tile / bsm4HybridSide
@@ -66,6 +69,25 @@ func (d *Decoder) blockMap(pix []byte, stride, w, h int) *image.RGBA {
 			frame(x, y, bw, bh, bmBTC)
 		default:
 			frame(x, y, bw, bh, bmLeaf)
+		}
+	}
+	// Inside the classic cells their blocks (the macroblocks, or the small
+	// blocks of a split one): decoded again from the layer, not kept by an
+	// ordinary decode.
+	if l.cells != nil && !l.ccCells && l.hybData != nil && l.hybPlanes > 0 {
+		recs := make([][]byte, l.hybPlanes)
+		for k := range recs {
+			recs[k] = make([]byte, w*h)
+		}
+		var blocks []hybBlock
+		if _, err := decodeHybridLayerRGB(l.hybData, recs, w, h, false, nil, &blocks); err == nil {
+			for _, b := range blocks {
+				c := bmGlyphB
+				if b.two {
+					c = bmGlyphT
+				}
+				frame(int(b.x), int(b.y), int(b.s), int(b.s), c)
+			}
 		}
 	}
 	for t, m := range l.cells {

@@ -536,9 +536,16 @@ func undelta(v []byte) {
 	}
 }
 
+// hybBlock is a block of a classic cell as decoded (for -blockmap): its
+// corner and side; two: of two tones.
+type hybBlock struct {
+	x, y, s int32
+	two     bool
+}
+
 // hybridDecodePlane decodes the classic cells of tiles t0 to t1 of a plane
-// from its streams into rec.
-func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64, t0, t1, macro, small int, halfMask, contrast, ctxMask, ctxSecond bool) error {
+// from its streams into rec; blocks (nil: not kept) gets their blocks.
+func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64, t0, t1, macro, small int, halfMask, contrast, ctxMask, ctxSecond bool, blocks *[]hybBlock) error {
 	sizeR, typeR, patR := newBitReader(st[0]), newBitReader(st[1]), newBitReader(st[2])
 	var maskD *ctxDecoder
 	var maskM *glyphMaskModel
@@ -637,6 +644,9 @@ func hybridDecodePlane(st [hybStreams][]byte, rec []byte, w int, masks []uint64,
 								}
 							}
 							drawHybBlock(rec, w, bx, by, bs, f, b, pat, mask)
+							if blocks != nil {
+								*blocks = append(*blocks, hybBlock{int32(bx), int32(by), int32(bs), pat})
+							}
 						}
 					}
 				}
@@ -772,12 +782,12 @@ func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solid
 // decodeHybridLayer decodes the classic layer data of a w x h image with
 // the given number of planes into recs and returns the tiles' cells.
 func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]uint64, error) {
-	return decodeHybridLayerRGB(data, recs, w, h, parallel, nil)
+	return decodeHybridLayerRGB(data, recs, w, h, parallel, nil, nil)
 }
 
 // decodeHybridLayerRGB is decodeHybridLayer; a layer of our cell colour
 // coder in RGB also leaves its exact colours in rgb.
-func decodeHybridLayerRGB(data []byte, recs [][]byte, w, h int, parallel bool, rgb *[3][]byte) ([]uint64, error) {
+func decodeHybridLayerRGB(data []byte, recs [][]byte, w, h int, parallel bool, rgb *[3][]byte, blocks *[]hybBlock) ([]uint64, error) {
 	if len(data) >= 3 && data[2] == 64 {
 		return decodeCellColours(data, recs, w, h, parallel, rgb)
 	}
@@ -890,6 +900,9 @@ func decodeHybridLayerRGB(data []byte, recs [][]byte, w, h int, parallel bool, r
 		}
 	}
 	ng := len(groups) - 1
+	if blocks != nil {
+		parallel = false // the luma's blocks kept in order, one slice
+	}
 	runParallel(len(recs)*ng, parallel, func(i int) {
 		k, gi := i/ng, i%ng
 		var st [hybStreams][]byte
@@ -897,7 +910,11 @@ func decodeHybridLayerRGB(data []byte, recs [][]byte, w, h int, parallel bool, r
 		if flatChroma && k > 0 {
 			errs[i] = hybridDecodeFlat(st, recs[k], w, masks, groups[gi], groups[gi+1], macro, ctxMask)
 		} else {
-			errs[i] = hybridDecodePlane(st, recs[k], w, masks, groups[gi], groups[gi+1], macro, small, halfMask, contrast, ctxMask, ctxSecond)
+			b := blocks
+			if k > 0 {
+				b = nil
+			}
+			errs[i] = hybridDecodePlane(st, recs[k], w, masks, groups[gi], groups[gi+1], macro, small, halfMask, contrast, ctxMask, ctxSecond, b)
 		}
 	})
 	for _, err := range errs[:len(recs)*ng] {

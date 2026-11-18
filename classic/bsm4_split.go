@@ -1002,23 +1002,37 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 		if den&(den-1) == 0 {
 			invDen = 1 / float64(den)
 		}
+		// The patch stays within the values of its sides. A Coons patch
+		// need not: with a corner far from the sides beside it (a dark
+		// junction among hair at the corner of a flat wall) the two sides'
+		// departures from their straight lines add up, and a wall of 166
+		// rose to 209 there, a light wedge. lo and hi are in num's units
+		// (den/64 a 1/64 unit).
+		lo, hi := top[0], top[0]
+		for k := 0; k <= bw; k++ {
+			lo, hi = min(lo, top[k], bottom[k]), max(hi, top[k], bottom[k])
+		}
+		for k := 0; k <= bh; k++ {
+			lo, hi = min(lo, left[k], right[k]), max(hi, left[k], right[k])
+		}
+		loN, hiN := int64(lo)*W*H*2, int64(hi)*W*H*2
 		bump := strength > 0 && bw*bh <= bumpArea
 		var pu, pv []float64
 		var k float64
 		if bump {
-			// The patch mean in closed form: over pixel centres the weights
-			// (W-U) and U each sum to bw², (H-V) and V to bh².
-			var sl, sr, st, sb int64
+			// The patch's mean, as drawn (within lo and hi).
+			var sum int64
 			for py := 0; py < bh; py++ {
-				sl += int64(left[py] + left[py+1])
-				sr += int64(right[py] + right[py+1])
+				V := int64(2*py + 1)
+				L := int64(left[py] + left[py+1])
+				a := H*W*L - 2*W*((H-V)*c0+V*c2)
+				g := H*(int64(right[py]+right[py+1])-L) - 2*((H-V)*(c1-c0)+V*(c3-c2))
+				for px := 0; px < bw; px++ {
+					U := int64(2*px + 1)
+					num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
+					sum += min(hiN, max(loN, num))
+				}
 			}
-			for px := 0; px < bw; px++ {
-				st += int64(top[px] + top[px+1])
-				sb += int64(bottom[px] + bottom[px+1])
-			}
-			bw2, bh2 := int64(bw*bw), int64(bh*bh)
-			sum := H*bw2*(sl+sr) + W*bh2*(st+sb) - 2*bw2*bh2*(c0+c1+c2+c3)
 			n := float64(bw * bh)
 			delta := (float64(own) - float64(sum)/float64(den)/n) * strength
 			// Restore the block's mean with the separable bump, tabulated
@@ -1046,7 +1060,7 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 				if invDen != 0 {
 					for px := range row {
 						U := int64(2*px + 1)
-						num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
+						num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
 						f := float64(num)*invDen + kvpu[px]
 						row[px] = byte(max(0, min(255, int(f+0.5))))
 					}
@@ -1054,7 +1068,7 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 				}
 				for px := range row {
 					U := int64(2*px + 1)
-					num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
+					num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
 					f := float64(num)/float64(den) + kvpu[px]
 					row[px] = byte(max(0, min(255, int(f+0.5))))
 				}
@@ -1062,8 +1076,7 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 			}
 			for px := range row {
 				U := int64(2*px + 1)
-				num := a + U*g + W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))
-				num = max(0, num)
+				num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
 				row[px] = byte(min(255, (num+den/2)/den))
 			}
 		}

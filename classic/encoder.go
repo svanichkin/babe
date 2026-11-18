@@ -563,6 +563,9 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
 
+	// The cell map is made again for each picture: it is keyed by the plane,
+	// and the planes are reused (an Encoder coding a camera's frames).
+	e.cellMap = nil
 	encodeBW = bwmode
 
 	if err := setBlocksForQuality(quality); err != nil {
