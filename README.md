@@ -86,7 +86,8 @@ To try experimental reconstruction of larger glyphs, use one option:
 ./Babe 1.babe -smooth
 ```
 
-Experimental learned text/graphics routing: add `-textnn` to `-smooth`.
+Learned text/graphics routing is on by default in `-smooth` below q93
+(`-notextnn` turns it off; `-textnn=N` sets its threshold).
 It marks 8×8 cells for the cell colour coder (coded within the quality's
 tolerance, as screens are) and leaves the rest with the photo tree. Inspect the map with
 `go run ./cmd/textmap -input 4.jpg -out /tmp/4-textnn`.

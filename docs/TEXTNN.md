@@ -210,3 +210,10 @@ The detector splits the rows of cells over the CPUs (features, then
 scores; maps under 2048 cells in one): the same map, 4-6 times faster on
 8 CPUs (a 5.6 MP screen 11.5 -> 2.5 ms, a Kodak picture 4.2 -> 0.7 ms).
 `cmd/textmap` times it on one CPU (GOMAXPROCS 1) as before.
+
+Since 2026-11-18 `-smooth` uses the network by default below q93 (the
+blend's top; from there the cell rules and the classic cells, up to
+lossless screens at q99); `-notextnn` turns it off. On 39 held-out local
+pictures it made files a third smaller at q8, a quarter at q20 and a sixth
+at q42 at the same quality; on GB82-SC it stays within a few percent of
+the rules below q36 and loses above (its cells stop at the letters).

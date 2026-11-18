@@ -626,6 +626,15 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 	if kind == bsm4Split && ch == e.bsm3Luma && (e.Hybrid || e.CurveCells > 0 || e.TextNN) {
 		var m []uint64
 		screenTol, screenCC := -1, false
+		// The text network marks the cells below blendTop; from there (the
+		// classic cells on photos, screens up to lossless at q99) our
+		// detector does: its cells stop at the letters, so screens top out
+		// about 46 dB with it (GB82-SC q93) against 57.
+		nq := p.quality
+		if e.hybridQ > 0 {
+			nq = e.hybridQ
+		}
+		useNN := e.TextNN && (!e.Blend || nq < blendTop)
 		if labelForce == 1 {
 			// Labelling (TextNNCellCosts): every cell ours, the quality's
 			// tolerance.
@@ -638,7 +647,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			m = allCells(w, h)
 		} else if labelForce == 2 {
 			// Labelling: no cells.
-		} else if e.TextNN {
+		} else if useNN {
 			var err error
 			m, err = e.neuralTextCells(plane, w, h)
 			if err != nil {

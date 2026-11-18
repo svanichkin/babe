@@ -1542,3 +1542,8 @@ but one-sided and two-sided thresholds take only 5-14% (e from 64, edge
 density under 1/8: Kodak +0.20%, GB82 +0.12%), and the tables cost more
 than that saves: Kodak q42 330 -> 362 ms, q75 577 -> 624. After rule A
 what is left of the search is too little to pay for any features. Dropped.
+
+The text network on by default below q93 (2026-11-18, the user's call;
+-notextnn for the rules alone): q99 stays lossless on screens (windows95,
+terminal byte for byte as with the rules), photos at q93-99 keep the
+classic cells.
