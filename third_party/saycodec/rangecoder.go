@@ -45,31 +45,79 @@ func (e *rcEncoder) shiftLow() {
 	e.low = (e.low & 0xffffff) << 8
 }
 
-func (e *rcEncoder) bit(p *uint16, b int) {
-	bound := (e.rng >> rcProbBits) * uint32(*p)
+// encStep codes bit b at probability *p on the coder's range and low,
+// adapting *p, and returns them (normalize follows when rng < rcTop): no
+// call in it, so it inlines into the loops below, which keep rng and low
+// in registers over a symbol's bits.
+func encStep(rng uint32, low uint64, p *uint16, b int) (uint32, uint64) {
+	v := uint32(*p)
+	bound := (rng >> rcProbBits) * v
 	if b == 0 {
-		e.rng = bound
-		*p += (rcProbOne - *p) >> rcMoveBits
+		rng = bound
+		v += (rcProbOne - v) >> rcMoveBits
 	} else {
-		e.low += uint64(bound)
-		e.rng -= bound
-		*p -= *p >> rcMoveBits
+		low += uint64(bound)
+		rng -= bound
+		v -= v >> rcMoveBits
 	}
+	*p = uint16(v)
+	return rng, low
+}
+
+// normalize brings the range back to rcTop or above.
+func (e *rcEncoder) normalize() {
 	for e.rng < rcTop {
 		e.rng <<= 8
 		e.shiftLow()
 	}
 }
 
+func (e *rcEncoder) bit(p *uint16, b int) {
+	e.rng, e.low = encStep(e.rng, e.low, p, b)
+	if e.rng < rcTop {
+		e.normalize()
+	}
+}
+
 // tree codes the low n bits of v, most significant first; probs has 1<<n
 // entries (index 0 unused).
 func (e *rcEncoder) tree(probs []uint16, n int, v int) {
+	rng, low := e.rng, e.low
 	m := 1
 	for i := n - 1; i >= 0; i-- {
 		b := v >> i & 1
-		e.bit(&probs[m], b)
+		if rng, low = encStep(rng, low, &probs[m], b); rng < rcTop {
+			e.rng, e.low = rng, low
+			e.normalize()
+			rng, low = e.rng, e.low
+		}
 		m = m<<1 | b
 	}
+	e.rng, e.low = rng, low
+}
+
+// colour codes palette index v against ref (-1: none), as rcCoder.colour
+// describes.
+func (e *rcEncoder) colour(pred *[3][256]uint16, v, ref int) {
+	rng, low := e.rng, e.low
+	m, on := 1, ref >= 0
+	for i := 7; i >= 0; i-- {
+		s := 0
+		if on {
+			s = 1 + ref>>i&1
+		}
+		b := v >> i & 1
+		if rng, low = encStep(rng, low, &pred[s][m], b); rng < rcTop {
+			e.rng, e.low = rng, low
+			e.normalize()
+			rng, low = e.rng, e.low
+		}
+		if on && b != ref>>i&1 {
+			on = false
+		}
+		m = m<<1 | b
+	}
+	e.rng, e.low = rng, low
 }
 
 // finish flushes the coder. Trailing zero bytes are dropped: the decoder
@@ -110,31 +158,81 @@ func (d *rcDecoder) reset(in []byte) {
 	}
 }
 
-func (d *rcDecoder) bit(p *uint16) int {
-	bound := (d.rng >> rcProbBits) * uint32(*p)
-	var b int
-	if d.code < bound {
-		d.rng = bound
-		*p += (rcProbOne - *p) >> rcMoveBits
+// decStep decodes a bit at probability *p from the coder's range and code,
+// adapting *p (as encStep).
+func decStep(rng, code uint32, p *uint16) (uint32, uint32, int) {
+	v := uint32(*p)
+	bound := (rng >> rcProbBits) * v
+	b := 0
+	if code < bound {
+		rng = bound
+		v += (rcProbOne - v) >> rcMoveBits
 	} else {
-		d.code -= bound
-		d.rng -= bound
-		*p -= *p >> rcMoveBits
+		code -= bound
+		rng -= bound
+		v -= v >> rcMoveBits
 		b = 1
 	}
+	*p = uint16(v)
+	return rng, code, b
+}
+
+// normalize brings the range back to rcTop or above.
+func (d *rcDecoder) normalize() {
 	for d.rng < rcTop {
 		d.rng <<= 8
 		d.code = d.code<<8 | uint32(d.next())
+	}
+}
+
+func (d *rcDecoder) bit(p *uint16) int {
+	var b int
+	d.rng, d.code, b = decStep(d.rng, d.code, p)
+	if d.rng < rcTop {
+		d.normalize()
 	}
 	return b
 }
 
 func (d *rcDecoder) tree(probs []uint16, n int) int {
+	rng, code := d.rng, d.code
 	m := 1
-	for i := 0; i < n; i++ {
-		m = m<<1 | d.bit(&probs[m])
+	for range n {
+		var b int
+		if rng, code, b = decStep(rng, code, &probs[m]); rng < rcTop {
+			d.rng, d.code = rng, code
+			d.normalize()
+			rng, code = d.rng, d.code
+		}
+		m = m<<1 | b
 	}
+	d.rng, d.code = rng, code
 	return m - 1<<n
+}
+
+// colour decodes a palette index against ref (-1: none), as rcCoder.colour
+// describes.
+func (d *rcDecoder) colour(pred *[3][256]uint16, ref int) int {
+	rng, code := d.rng, d.code
+	m, on := 1, ref >= 0
+	for i := 7; i >= 0; i-- {
+		s := 0
+		if on {
+			s = 1 + ref>>i&1
+		}
+		var b int
+		if rng, code, b = decStep(rng, code, &pred[s][m]); rng < rcTop {
+			d.rng, d.code = rng, code
+			d.normalize()
+			rng, code = d.rng, d.code
+		}
+		if on && b != ref>>i&1 {
+			on = false
+		}
+		m = m<<1 | b
+	}
+	d.rng, d.code = rng, code
+	return m - 256
 }
 
 // changedContext is the context of cell i's changed bit: which of its

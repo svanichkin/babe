@@ -53,12 +53,11 @@ func (c rcCoder) bit(p *uint16, b int) int {
 }
 
 func (c rcCoder) tree(probs []uint16, n, v int) int {
-	m := 1
-	for i := n - 1; i >= 0; i-- {
-		b := c.bit(&probs[m], v>>i&1)
-		m = m<<1 | b
+	if c.e != nil {
+		c.e.tree(probs, n, v)
+		return v & (1<<n - 1)
 	}
-	return m - 1<<n
+	return c.d.tree(probs, n)
 }
 
 // expGolomb codes v ≥ 1: its length (lens: 32 entries), then the bits
@@ -72,21 +71,15 @@ func (c rcCoder) expGolomb(lens []uint16, bitsP *[18][17]uint16, v int) int {
 	return r
 }
 
-// colour codes palette index v against ref (-1: none).
+// colour codes palette index v against ref (-1: none): its 8 bits, most
+// significant first, each in the context of the bits before it and, while
+// they follow ref's, of ref's bit.
 func (c rcCoder) colour(pred *[3][256]uint16, v, ref int) int {
-	m, on := 1, ref >= 0
-	for i := 7; i >= 0; i-- {
-		s := 0
-		if on {
-			s = 1 + ref>>i&1
-		}
-		b := c.bit(&pred[s][m], v>>i&1)
-		if on && b != ref>>i&1 {
-			on = false
-		}
-		m = m<<1 | b
+	if c.e != nil {
+		c.e.colour(pred, v, ref)
+		return v & 255
 	}
-	return m - 256
+	return c.d.colour(pred, ref)
 }
 
 func halve(p []uint16) {
@@ -159,15 +152,24 @@ func (m *rcFrame) palette(c rcCoder, codes []uint16) []uint16 {
 	return codes
 }
 
-// cells codes every cell: the glyph, then the background, then the
-// foreground (none for the empty glyph: it takes the background).
-func (m *rcFrame) cells(c rcCoder, glyphs, fg, bg []byte, cols int) {
+// The cells of a key or full frame: every cell's glyph, then its
+// background, then its foreground (none for the empty glyph: it takes the
+// background). Each field first says whether it repeats the cell to the
+// left (in the context of left == above and of the field before
+// repeating), else whether it repeats the cell above (where it differs
+// from the left one), else codes its value: the glyph by its 6 bits, a
+// colour against the one above (or to the left). encodeCells and
+// decodeCells are this one model, the coder's state in registers; they
+// must stay mirror images.
+
+// encodeCells codes the cells.
+func (m *rcFrame) encodeCells(e *rcEncoder, glyphs, fg, bg []byte, cols int) {
 	planes := [3][]byte{glyphs, bg, fg}
+	rng, low := e.rng, e.low
 	for i := range glyphs {
 		matched := false // the previous field of this cell repeated a neighbour
 		for f, plane := range planes {
 			if f == 2 && glyphs[i] == 0 {
-				fg[i] = bg[i]
 				continue
 			}
 			left, above, hasLeft, hasAbove := spatialCell(plane, i, cols)
@@ -180,19 +182,26 @@ func (m *rcFrame) cells(c rcCoder, glyphs, fg, bg []byte, cols int) {
 				if matched {
 					ctx |= 2
 				}
-				if eq = c.bit(&m.eqLeft[f][ctx], b2i(v == left)) == 1; eq {
-					v = left
+				eq = v == left
+				if rng, low = encStep(rng, low, &m.eqLeft[f][ctx], b2i(eq)); rng < rcTop {
+					e.rng, e.low = rng, low
+					e.normalize()
+					rng, low = e.rng, e.low
 				}
 			}
 			if !eq && hasAbove && (!hasLeft || above != left) {
-				if eq = c.bit(&m.eqAbove[f][b2i(matched)], b2i(v == above)) == 1; eq {
-					v = above
+				eq = v == above
+				if rng, low = encStep(rng, low, &m.eqAbove[f][b2i(matched)], b2i(eq)); rng < rcTop {
+					e.rng, e.low = rng, low
+					e.normalize()
+					rng, low = e.rng, e.low
 				}
 			}
 			matched = eq
 			if !eq {
+				e.rng, e.low = rng, low
 				if f == 0 {
-					v = c.tree(m.glyph[:], 6, v)
+					e.tree(m.glyph[:], 6, v)
 				} else {
 					ref := -1
 					if hasAbove {
@@ -200,12 +209,77 @@ func (m *rcFrame) cells(c rcCoder, glyphs, fg, bg []byte, cols int) {
 					} else if hasLeft {
 						ref = left
 					}
-					v = c.colour(&m.pred[2-f], v, ref)
+					e.colour(&m.pred[2-f], v, ref)
 				}
+				rng, low = e.rng, e.low
+			}
+		}
+	}
+	e.rng, e.low = rng, low
+}
+
+// decodeCells decodes the cells into glyphs, fg and bg.
+func (m *rcFrame) decodeCells(d *rcDecoder, glyphs, fg, bg []byte, cols int) {
+	planes := [3][]byte{glyphs, bg, fg}
+	rng, code := d.rng, d.code
+	for i := range glyphs {
+		matched := false
+		for f, plane := range planes {
+			if f == 2 && glyphs[i] == 0 {
+				fg[i] = bg[i]
+				continue
+			}
+			left, above, hasLeft, hasAbove := spatialCell(plane, i, cols)
+			v, eq := 0, false
+			if hasLeft {
+				ctx := 0
+				if hasAbove && left == above {
+					ctx |= 1
+				}
+				if matched {
+					ctx |= 2
+				}
+				var b int
+				if rng, code, b = decStep(rng, code, &m.eqLeft[f][ctx]); rng < rcTop {
+					d.rng, d.code = rng, code
+					d.normalize()
+					rng, code = d.rng, d.code
+				}
+				if eq = b == 1; eq {
+					v = left
+				}
+			}
+			if !eq && hasAbove && (!hasLeft || above != left) {
+				var b int
+				if rng, code, b = decStep(rng, code, &m.eqAbove[f][b2i(matched)]); rng < rcTop {
+					d.rng, d.code = rng, code
+					d.normalize()
+					rng, code = d.rng, d.code
+				}
+				if eq = b == 1; eq {
+					v = above
+				}
+			}
+			matched = eq
+			if !eq {
+				d.rng, d.code = rng, code
+				if f == 0 {
+					v = d.tree(m.glyph[:], 6)
+				} else {
+					ref := -1
+					if hasAbove {
+						ref = above
+					} else if hasLeft {
+						ref = left
+					}
+					v = d.colour(&m.pred[2-f], ref)
+				}
+				rng, code = d.rng, d.code
 			}
 			plane[i] = byte(v)
 		}
 	}
+	d.rng, d.code = rng, code
 }
 
 // rcChange is the model of the change frames.
