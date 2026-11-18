@@ -93,6 +93,28 @@ tolerance, as screens are) and leaves the rest with the photo tree. Inspect the 
 `go run ./cmd/textmap -input 4.jpg -out /tmp/4-textnn`.
 See [training, limitations and timings](docs/TEXTNN.md).
 
+To view a live camera through Babe on macOS, build and open the native
+viewer (Go with cgo and Xcode command-line tools required):
+
+```sh
+./scripts/build-babecam.sh
+open dist/BabeCam.app
+```
+
+The window shows the camera through the codec picked in its menu: Babe
+(smooth, smooth without the text network, classic), JPEG, WebP, AVIF, HEIC,
+JPEG XL (their command-line tools, from Homebrew), Say's terminal cells (as
+pictures, or as video sent the way Say sends it), QOI, and video codecs
+through ffmpeg (x264, x265, VP8, VP9, SVT-AV1, VideoToolbox H.264 and HEVC,
+set up as for a call: no B-frames, a keyframe every 300 frames). Below the
+picture: the frames shown a second, the average coded frame, the bytes the
+codec sends a second, and SSIM and PSNR of the picture shown against the
+camera's frame (luma). The slider selects q0–q100 (q100 is lossless for
+Babe). "Глифы Say" draws the decoded picture again as Say's glyphs, its
+slider setting the cells' size. `github.com/svanichkin/gocam` selects the
+default camera and captures up to 352×288; macOS will ask for camera
+permission. The first build downloads the Go module dependencies.
+
 Lossy `-smooth` images are written as BSM4; quality q100 stays lossless.
 The image is cut into 64×64 tiles, and each tile into one binary tree shared
 by luma and colour: a block is filled with one value per channel (Y, Cb, Cr)
