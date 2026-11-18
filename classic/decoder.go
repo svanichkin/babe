@@ -936,6 +936,14 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 		}
 		d.payload = payload
 	}
+	if smoothPlanes == nil && len(payload) >= payloadHeaderSize && string(payload[:len(codec)]) == codec && payload[9]&channelFlagPredict != 0 {
+		// Predicted values (Encoder.ClassicPredict): back to the plain
+		// streams the decoding below reads.
+		var err error
+		if payload, err = predictPayload(payload, false, d.Parallel); err != nil {
+			return nil, fmt.Errorf("decode payload: %w", err)
+		}
+	}
 	if smoothPlanes == nil {
 		if err := validatePayload(payload); err != nil {
 			return nil, err

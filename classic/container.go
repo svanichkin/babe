@@ -44,7 +44,7 @@ func parsePayloadHeader(data []byte) (payloadHeader, error) {
 		return h, fmt.Errorf("invalid block sizes %d/%d", h.small, h.macro)
 	}
 	mask := data[9]
-	if mask&channelFlagY == 0 || mask & ^byte(channelFlagY|channelFlagCb|channelFlagCr|channelFlagLossless) != 0 {
+	if mask&channelFlagY == 0 || mask & ^byte(channelFlagY|channelFlagCb|channelFlagCr|channelFlagLossless|channelFlagPredict) != 0 {
 		return h, fmt.Errorf("invalid channel mask %d", mask)
 	}
 	if mask&channelFlagLossless != 0 {
