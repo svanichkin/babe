@@ -287,6 +287,13 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 				test = test || bsm4JointChromaTest && cst[k].exceeds(area, j.splitT*ft, j.splitD*fd)
 			}
 		}
+		if btcOK && lam > 0 {
+			// Where the plain leaf's error is under bsm4BTCTryLo or at least
+			// bsm4BTCTryHi times lambda a pixel a texture (almost) never wins:
+			// no search.
+			e := lumaSSE / (lam * float64(area))
+			btcOK = e >= bsm4BTCTryLo && e < bsm4BTCTryHi
+		}
 		if btcOK {
 			if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam/wt, c.rects != nil); ok {
 				lumaLeaf, node.btc = lumaLeaf+cost*wt, true
@@ -484,6 +491,20 @@ func (c *bsm3Coder) planChroma(x, y, w, h, depth int) float64 {
 
 // bsm4LeafBits is the plan's estimate of a leaf's luma bits.
 var bsm4LeafBits = 4.0
+
+// The textured leaves' search is tried only where the plain leaf's error
+// per pixel is from bsm4BTCTryLo to under bsm4BTCTryHi times lambda: over
+// Kodak, GB82, GB82-SC and 200 of the user's pictures (8-24 million nodes a
+// quality) the textured ones sit at 1/2 to 16; under 1/4 the plain leaf is
+// good enough, from 128 on splitting wins, while the search spent a third
+// of its time there at q75. 0.1% of the textured leaves lost, Kodak BD-rate
+// +0.04%, GB82 0.00%; encoding -3% at q56, -7% at q75, the same below.
+// Cheap features of two levels, the mask's length or halving cost as much
+// as the search they would save (docs/BSM4_EXPERIMENTS.md).
+const (
+	bsm4BTCTryLo = 0.25
+	bsm4BTCTryHi = 128
+)
 
 // Aligned rectangles of a tile, densely: bsm4AlignedBase[a][b] is the
 // first of the 64>>a by 64>>b ones, row-major.

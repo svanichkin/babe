@@ -1361,7 +1361,7 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 			}
 		})
 		if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
-			if err := drawCurves(c, pix, stride, w, h, crvRef, d.CurveIter, d.CurveBand, d.Parallel); err != nil {
+			if err := drawCurves(c, pix, stride, w, h, crvRef, d.CurveIter, d.CurveBand, d.Parallel, d.curvePathsFor()); err != nil {
 				return nil, err
 			}
 		}
@@ -1422,7 +1422,7 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		})
 	}
 	if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
-		if err := drawCurves(c, pix, stride, w, h, crvRef, d.CurveIter, d.CurveBand, d.Parallel); err != nil {
+		if err := drawCurves(c, pix, stride, w, h, crvRef, d.CurveIter, d.CurveBand, d.Parallel, d.curvePathsFor()); err != nil {
 			return nil, err
 		}
 	}
@@ -1431,6 +1431,16 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 		d.BlockMapImg = d.blockMap(pix, stride, w, h)
 	}
 	return d.dst, nil
+}
+
+// curvePathsFor is where drawCurves leaves the curves' paths: the block
+// map's (-blockmap), else nowhere.
+func (d *Decoder) curvePathsFor() *[][][2]float64 {
+	if !d.BlockMap {
+		return nil
+	}
+	d.curvePaths = d.curvePaths[:0]
+	return &d.curvePaths
 }
 
 // pasteCCRGB writes our cell colour coder's exact RGB cells over the image.

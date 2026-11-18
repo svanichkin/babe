@@ -81,6 +81,7 @@ type Decoder struct {
 	// (bsm4_blockmap.go).
 	BlockMap    bool
 	BlockMapImg *image.RGBA
+	curvePaths  [][][2]float64 // the curves' paths for the block map
 
 	payload []byte
 	zdec    *zstd.Decoder

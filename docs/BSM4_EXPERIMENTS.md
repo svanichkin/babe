@@ -1469,3 +1469,76 @@ not change the chosen weights. Reverted; instead a flat cell (range at most
 button whole and the lens body clean, q20 8.3 KB at 30.6 dB; Kodak q8/q20/
 q42 0.065/0.148/0.548 bits a pixel (with the ring of the halo 0.067/0.150/
 0.550), GB82-SC and the mixed screens as with the halo, q93 46.3 dB (47.1).
+
+The network with no rules (2026-11-18, the user's aim: it alone marks
+what the codec needs). Every cell scored (flat ones too), no hole filling,
+no tile labels and no synthetic text: trained only on the codec's labels,
+now with the tree's bits counted to the cells of the node each symbol
+belongs to (screens: ours better nearly everywhere, graph 5143 cells
+against 150; Kodak the tree, 5097 against 168), flat cells included, all
+18 642 pictures in four versions (a thousand million cells, 0.3% used).
+Held-out cells: the tree's cells marked 14.7%, ours found 97%: a flat
+cell of a page's ground and a flat patch of a photo look alike to it.
+In the codec against the committed network with its rules: the user's 39
+held-out pictures BD-rate -0.1% (a tie: +19%/+12%/+6% bytes for
++0.5/+0.8/+0.8 dB), the mixed screens -1.1%, GB82-SC +11% (windows95 no
+longer lossless at q22, imessage twice the bytes: its flat bubbles
+marked), Kodak q8 0.072 against 0.065 bits a pixel. Not installed; the
+precise tree labelling kept in the tools.
+
+The text network's detector in parallel (2026-11-18): the cells' rows in
+bands, one a CPU (features, then scores), maps under 2048 cells in one.
+The same map bit for bit (seven pictures), the files byte for byte. The
+detector on 8 CPUs: kodim05 4.2 -> 0.7 ms, a 1.7 MP terminal 2.5 -> 0.6,
+a 5.6 MP screen 11.5 -> 2.5, the text pages 2.6 -> 0.6 and 1.8 -> 0.5.
+Whole encodings with -textnn (24 Kodak, 10 GB82-SC, best of five): Kodak
+q20 308 -> 316 ms, q56 508 -> 471, GB82-SC q20 384 -> 350, q56 412 ->
+388: part of the detector's time was already hidden behind the curve
+search running beside it. (The network itself is 7% of the detector,
+the features 80%: a smaller network would save nothing.)
+
+Would a network deciding where textured leaves go be faster than the
+search (2026-11-18)? The search's CPU time by node, Kodak (24 pictures):
+q20 316 ms over a million nodes, of it 7 ms (1.3% of the nodes) on nodes
+that end textured; q42 648/15 ms (2.3%), q56 727/21 (3.8%), q75 836/28
+(5.5%); GB82 q42 443/12. Nearly all of it is spent where no texture is
+kept, but a map of cells cannot skip it: a node touching any cell of a
+kept textured leaf must still be searched, and the perfect map of those
+cells skips only 39% of the search at q20, 28% at q42, 24% at q56-75 (GB82
+27%): at most about a tenth of the encoding at q42 (the textures add 40%),
+a twentieth at q75, before the network's own 0.5-1 ms and its misses.
+Not done.
+
+Where textured leaves win, by simple statistics (2026-11-18): every node
+the texture search tried, over Kodak, GB82, GB82-SC and 200 of the user's
+pictures, at q20/42/56/75 (8-24 million nodes each; 1.2-4.6% end
+textured), binned by the plain leaf's error per pixel over lambda (e),
+log2 area and range. The textured ones sit at e from 1/2 to 16; below
+1/4 none, and above 64-128 none while the search spends most there at
+higher qualities (q75: 33% of its time at e >= 128). A rule for every
+quality, A: no search where e < 1/4 or e >= 128 (search -11/-7/-15/-33% at
+q20/42/56/75, 0.1% of the textured lost); B: e < 1/4 or e >= 64 or 1024
+pixels (-21/-22/-26/-44%, 0.3-1.7% lost). In the codec: A Kodak BD-rate
++0.04%, GB82 0.00%; B +0.27%, +0.05%. Encoding (24 Kodak, best of five,
+the machine at a load of 7-9): q20 334/330/325 ms (none/A/B), q42
+293/295/288, q56 432/417/407, q75 646/604/588; GB82 q20 260/257/262, q42
+238/242/236, q56 333/335/325, q75 499/465/454: A 7% faster at q75, 3% at
+q56, nothing below; B 9% and 6%.
+Then by the shape of the choice (2026-11-18): the gain of two levels split
+at the mean, the length of their mask on 2x2 cells (transitions), the net
+gain (less 2 bits a transition), and how much a halving into two plain
+leaves beats the leaf. The ceiling with them at 1% of the textured lost:
+51/53/60/67% of the search at q20/42/56/75 (before 40/48/54/65); a simple
+rule (e under 1/4, net under 1/16 or from 64, halving better by 32):
+17/18/23/39% of the search, Kodak +0.11%, GB82 -0.01%. But computed pixel
+by pixel on every node they cost more than they save: Kodak q42 293 ->
+440 ms, q75 656 -> 811. Rule A installed (bsm4BTCTryLo/Hi): the same
+files as with it under the switch.
+The same features from summed-area tables (Σv to Σv⁴, Σ|dx|, Σ|dy| a
+tile, O(1) a node): kurtosis for two-tone-ness, total variation over twice
+the deviation for the mask's length, the halves from the tables. Over
+the nodes rule A leaves, the ceiling is 48-52% of the search at 1% lost,
+but one-sided and two-sided thresholds take only 5-14% (e from 64, edge
+density under 1/8: Kodak +0.20%, GB82 +0.12%), and the tables cost more
+than that saves: Kodak q42 330 -> 362 ms, q75 577 -> 624. After rule A
+what is left of the search is too little to pay for any features. Dropped.

@@ -965,7 +965,9 @@ func crvShrink(pix []byte, stride, w, h, f, n int) []byte {
 // image pix beside them.
 //
 // The side colours are predicted from ref, the planes as unpacked.
-func drawCurves(data []byte, pix []byte, stride, W, H int, ref *crvPlanes, iters, band int, parallel bool) error {
+// With paths set, drawCurves also adds each curve's path in the full
+// image's pixels (-blockmap).
+func drawCurves(data []byte, pix []byte, stride, W, H int, ref *crvPlanes, iters, band int, parallel bool, paths *[][][2]float64) error {
 	d := newCtxDecoder(data)
 	sc := &symCoder{d: d}
 	f := int(sc.direct(0, 4)) + 1
@@ -982,6 +984,15 @@ func drawCurves(data []byte, pix []byte, stride, W, H int, ref *crvPlanes, iters
 	p.luma = luma
 	p.iters, p.band = iters, band
 	crvCorrect(&p, cs, small, sstride, sw, sh, pix, stride, W, H, f, parallel)
+	if paths != nil {
+		for i := range cs {
+			var path [][2]float64
+			crvWalk(&p, &cs[i], func(q crvQ, _, _ int64, _, _ [3]int) {
+				path = append(path, [2]float64{float64(q.x) / 16 * float64(f), float64(q.y) / 16 * float64(f)})
+			})
+			*paths = append(*paths, path)
+		}
+	}
 	return nil
 }
 

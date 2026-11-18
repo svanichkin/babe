@@ -3,6 +3,7 @@ package classic
 import (
 	"image"
 	"image/color"
+	"math"
 )
 
 // Block map colours (-blockmap): what codes each part of the image.
@@ -12,13 +13,15 @@ var (
 	bmCC     = color.RGBA{0, 190, 0, 255}   // our cell colour coder's cell
 	bmGlyph  = color.RGBA{220, 0, 220, 255} // a classic glyph cell (the hybrid layer)
 	bmBorder = color.RGBA{0, 120, 0, 255}   // our coder's part cells along the border
+	bmCurve  = color.RGBA{255, 0, 0, 255}   // an edge curve's path
 )
 
 // blockMap draws the decoded image pix enlarged (four times, less for
 // large images: at most about 6000 pixels a side, at least twice) with every
 // coded block of the luma framed in the colour of its coder: the tree's
 // leaves (smooth or textured, each its own size) and the 8x8 cells of the
-// hybrid layer (our cell colour coder's or classic glyphs).
+// hybrid layer (our cell colour coder's or classic glyphs); the edge curves
+// drawn over them in red.
 func (d *Decoder) blockMap(pix []byte, stride, w, h int) *image.RGBA {
 	const s, n = bsm4HybridSide, bsm3Tile / bsm4HybridSide
 	z := max(2, min(4, 6000/max(w, h, 1)))
@@ -86,6 +89,26 @@ func (d *Decoder) blockMap(pix []byte, stride, w, h int) *image.RGBA {
 				if x >= wx || y >= wy {
 					frame(x, y, s, s, bmBorder)
 				}
+			}
+		}
+	}
+	// The edge curves over everything, red, two pixels wide.
+	dot := func(x, y int) {
+		for dy := 0; dy < 2; dy++ {
+			for dx := 0; dx < 2; dx++ {
+				if xx, yy := x+dx, y+dy; xx >= 0 && yy >= 0 && xx < w*z && yy < h*z {
+					out.SetRGBA(xx, yy, bmCurve)
+				}
+			}
+		}
+	}
+	for _, path := range d.curvePaths {
+		for i := 0; i+1 < len(path); i++ {
+			a, b := path[i], path[i+1]
+			n := int(max(math.Abs(b[0]-a[0]), math.Abs(b[1]-a[1]))*float64(z)) + 1
+			for k := 0; k <= n; k++ {
+				t := float64(k) / float64(n)
+				dot(int((a[0]+(b[0]-a[0])*t)*float64(z)), int((a[1]+(b[1]-a[1])*t)*float64(z)))
 			}
 		}
 	}

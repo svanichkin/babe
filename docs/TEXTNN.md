@@ -205,3 +205,8 @@ problem: the cell features hardly change). False positives on photo cells
 against our detector -0.3% (original), -1.4%, -3.2% (installed); GB82-SC
 and the mixed screens as before; Kodak q8 0.074 bits a pixel (0.072
 without the turned and inverted screens).
+
+The detector splits the rows of cells over the CPUs (features, then
+scores; maps under 2048 cells in one): the same map, 4-6 times faster on
+8 CPUs (a 5.6 MP screen 11.5 -> 2.5 ms, a Kodak picture 4.2 -> 0.7 ms).
+`cmd/textmap` times it on one CPU (GOMAXPROCS 1) as before.
