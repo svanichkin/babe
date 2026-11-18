@@ -95,6 +95,11 @@ func main() {
 	cctx := false
 	cmask := false
 	cpred := false
+	cglyph := false
+	cdown := 0
+	csay := 0.0
+	cchromaq := 0
+	csaydirect := false
 	h2ctx := false
 	nohcchroma := false
 	noblend := false
@@ -285,6 +290,26 @@ func main() {
 				cpred = true
 				continue
 			}
+			if a == "-cglyph" {
+				cglyph = true
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-csay="); ok {
+				csay, _ = strconv.ParseFloat(v, 64)
+				continue
+			}
+			if a == "-csaydirect" {
+				csaydirect = true
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-cchromaq="); ok {
+				cchromaq, _ = strconv.Atoi(v)
+				continue
+			}
+			if v, ok := strings.CutPrefix(a, "-cdown="); ok {
+				cdown, _ = strconv.Atoi(v)
+				continue
+			}
 			if a == "-cmask" {
 				cmask = true
 				continue
@@ -409,6 +434,21 @@ func main() {
 		// -cpred (experimental, classic mode): block values predicted from
 		// the decoded pixels around them.
 		encoder.ClassicPredict = cpred
+		// -cglyph (experimental, classic mode): two-tone 8x8 blocks as two
+		// tiles of Say's glyphs.
+		encoder.ClassicGlyphs = cglyph
+		// -cdown=f (experimental, classic mode): coded at 1/f of the size,
+		// enlarged back: cells f times larger.
+		encoder.ClassicDown = cdown
+		// -csay=s (experimental, classic mode): one frame of Say's cells
+		// of about 4s x 8s pixels.
+		encoder.ClassicSay = csay
+		// -csaydirect (experimental): Say reads the cells from the picture,
+		// nothing resampled.
+		encoder.ClassicSayDirect = csaydirect
+		// -cchromaq=N (experimental, classic mode): the chroma's step and
+		// solid threshold of quality N when below the quality.
+		encoder.ClassicChromaQ = cchromaq
 		// -h2ctx (experimental): the hybrid's second values context coded.
 		encoder.HybridCtxSecond = h2ctx
 		// -hybhf=A,B[,P] (experimental): the hybrid's noise threshold from A
@@ -484,7 +524,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || arg == "-curves" || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || arg == "-saynearest" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-cglyph" || strings.HasPrefix(arg, "-cdown=") || strings.HasPrefix(arg, "-csay=") || strings.HasPrefix(arg, "-cchromaq=") || arg == "-csaydirect" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || arg == "-curves" || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
@@ -639,6 +679,9 @@ var cliChromaBlur, cliSeam, cliCurveIter, cliCurveBand int
 // same. -runs=N (measurements): encode and decode N times in the process,
 // timing the fastest (the first run pays the cold start).
 var cliNoGrain bool
+
+// -saynearest (experimental): Say's cells drawn by the nearest cell pixel.
+var cliSayNearest bool
 var cliRuns = 1
 
 // -cpuprof=FILE (measurements): a CPU profile of the encoding runs.
@@ -652,6 +695,10 @@ var cliBlockMap bool
 func parseDecodeTuning(a string) bool {
 	if a == "-nograin" {
 		cliNoGrain = true
+		return true
+	}
+	if a == "-saynearest" {
+		cliSayNearest = true
 		return true
 	}
 	if a == "-blockmap" {
@@ -742,6 +789,7 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 		decoder.CurveIter, decoder.CurveBand = cliCurveIter, cliCurveBand
 		decoder.ShowVertices = showVertices
 		decoder.NoGrain = cliNoGrain
+		decoder.SayNearest = cliSayNearest
 		decoder.BlockMap = cliBlockMap
 		dec, err = decoder.Decode(compData, postfilter)
 		if err != nil {

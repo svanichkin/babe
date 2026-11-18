@@ -1,9 +1,6 @@
 package classic
 
-import (
-	"encoding/binary"
-	"fmt"
-)
+import "fmt"
 
 // Predicted values of the classic payload (channel mask flag 16,
 // Encoder.ClassicPredict, -cpred, experimental). The first value of each
@@ -28,60 +25,23 @@ const channelFlagPredict = 1 << 4
 // predicted differences (forward, setting the flag) or back to the plain
 // ones (clearing it). The channels go in parallel when parallel is set.
 func predictPayload(raw []byte, forward, parallel bool) ([]byte, error) {
-	h, err := parsePayloadHeader(raw)
+	h, chans, err := splitPayload(raw, channelFlagPredict, forward)
 	if err != nil {
 		return nil, err
 	}
-	if has := raw[9]&channelFlagPredict != 0; has == forward {
-		return nil, fmt.Errorf("classic: predicted values flag %v already", has)
-	}
 	// The pattern layouts read by readPatternComposite follow the globals.
 	smallBlock, macroBlock = h.small, h.macro
-	type chanStreams struct {
-		blocks int
-		st     [5][]byte
-		fg, bg []byte
-		err    error
-	}
-	chans := make([]chanStreams, h.channels)
-	r := payloadReader{data: raw, pos: payloadHeaderSize}
-	for c := range chans {
-		if chans[c].blocks, err = r.u32(); err != nil {
-			return nil, err
-		}
-		for s := range chans[c].st {
-			n, err := r.u32()
-			if err != nil {
-				return nil, err
-			}
-			if n < 0 || n > len(raw)-r.pos {
-				return nil, fmt.Errorf("classic: truncated stream")
-			}
-			chans[c].st[s] = raw[r.pos : r.pos+n]
-			r.pos += n
-		}
-	}
-	if r.pos != len(raw) {
-		return nil, fmt.Errorf("classic: trailing payload")
-	}
+	errs := make([]error, len(chans))
 	runParallel(len(chans), parallel, func(c int) {
 		ch := &chans[c]
-		ch.fg, ch.bg, ch.err = predictChannel(&h, ch.blocks, ch.st[0], ch.st[1], ch.st[2], ch.st[3], ch.st[4], forward)
+		ch.st[3], ch.st[4], errs[c] = predictChannel(&h, ch.blocks, ch.st[0], ch.st[1], ch.st[2], ch.st[3], ch.st[4], forward)
 	})
-	out := make([]byte, 0, len(raw))
-	out = append(out, raw[:payloadHeaderSize]...)
-	out[9] ^= channelFlagPredict
-	for _, ch := range chans {
-		if ch.err != nil {
-			return nil, ch.err
-		}
-		out = binary.BigEndian.AppendUint32(out, uint32(ch.blocks))
-		for _, b := range [5][]byte{ch.st[0], ch.st[1], ch.st[2], ch.fg, ch.bg} {
-			out = binary.BigEndian.AppendUint32(out, uint32(len(b)))
-			out = append(out, b...)
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
 		}
 	}
-	return out, nil
+	return joinPayload(raw, channelFlagPredict, chans), nil
 }
 
 // predictor walks one channel's blocks, rewriting their values and drawing

@@ -1173,6 +1173,9 @@ func encodeChannelBlock(plane []uint8, stride, height, x0, y0, bw, bh, step int,
 // kept only when its error saving pays for its second value and its mask.
 func (s *encoderChannelScratch) block(plane []uint8, stride, height, x0, y0, bw, bh int, pw *bitWriter) (uint8, uint8, bool, error) {
 	fg, bg, pattern, bits, err := encodeChannelBlockBits(plane, stride, height, x0, y0, bw, bh, s.quantStep, s.solidThreshold)
+	if pattern && s.glyph && bw == 8 && bh == 8 {
+		fg, bg, pattern, bits = fitGlyphBlock(plane, stride, x0, y0, fg, bg, s.quantStep)
+	}
 	if pattern && s.lambda > 0 {
 		if v, solid := rdSolid(plane, stride, x0, y0, bw, bh, fg, bg, bits, s.quantStep, s.lambda); solid {
 			fg, bg, pattern = v, v, false
@@ -1252,6 +1255,7 @@ type encoderChannelScratch struct {
 	solidThreshold int
 	wholeMacro     bool    // every macroblock whole (Encoder.ClassicChroma)
 	lambda         float64 // two-tone blocks must pay this per bit (Encoder.ClassicSolidLuma)
+	glyph          bool    // two-tone 8x8 blocks drawn by glyph tiles (Encoder.ClassicGlyphs)
 	sizeBuf        bytes.Buffer
 	typeBuf        bytes.Buffer
 	patternBuf     bytes.Buffer

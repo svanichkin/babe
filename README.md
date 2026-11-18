@@ -170,7 +170,16 @@ context-coded streams, `-cmask` context-coded masks, `-cpred` block values
 predicted from the decoded pixels around them (the JPEG-LS median at the
 block's corner; a two-tone block's second value from its first): the same
 pixels, files 1-14% smaller on photos and 3-25% on screens (most from q70
-up), encoding and decoding 30-65% slower.
+up), encoding and decoding 30-65% slower; `-cglyph` draws two-tone 8x8
+blocks with two 4x8 tiles from Say's 64 glyph shapes (and their inverses),
+storing only the tiles' numbers (files 16-25% smaller at q0, better than
+the plain mode at the same size from q0 to q10 by PSNR); `-cdown=f` codes
+the picture at 1/f of its size and enlarges it back, cells f times larger,
+for sizes below the mode's lowest quality; `-csay=s` codes the picture as
+one frame of Say's cells of about 4s x 8s pixels (BabeCam's scale below
+q20); `-cchromaq=N` holds the chroma at quality N below the quality (from
+q15 to q40 the mode's bytes otherwise go to the chroma while the luma
+stays: at q30 on camera frames 39% smaller for the same luma).
 
 Edge curves are off by default: at the same bytes they lost to the tree at
 every quality measured (PSNR, SSIM and GMSD on Kodak and a portrait), and

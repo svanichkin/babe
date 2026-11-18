@@ -21,6 +21,13 @@ type decoderChannelScratch struct {
 // It is not safe for concurrent use. The returned *image.RGBA is reused and will
 // be overwritten on the next Decode call.
 type Decoder struct {
+	say sayScratch // Say's buffers (-csay)
+
+	// SayNearest (-saynearest, experimental): a picture of Say's cells
+	// (-csay) drawn with each pixel the cell pixel under it, finer cells not
+	// averaged.
+	SayNearest bool
+
 	// Parallel enables entropy workers, per-channel decoding and RGB conversion.
 	// Set to false to reduce goroutine overhead and allocations.
 	Parallel bool
@@ -866,6 +873,12 @@ func (d *Decoder) decodeChannelInto(data []byte, imgW, imgH int, scratch *decode
 }
 
 func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) {
+	if len(compData) >= 4 && string(compData[:4]) == classicSayMagic {
+		return d.say.decode(compData, d.SayNearest)
+	}
+	if len(compData) >= 4 && string(compData[:4]) == classicDownMagic {
+		return d.decodeDown(compData, postfilter)
+	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
 	d.gradientMask = nil
@@ -935,6 +948,13 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 			return nil, fmt.Errorf("decode payload: %w", err)
 		}
 		d.payload = payload
+	}
+	if smoothPlanes == nil && len(payload) >= payloadHeaderSize && string(payload[:len(codec)]) == codec && payload[9]&channelFlagGlyph != 0 {
+		// Glyph tiles (Encoder.ClassicGlyphs): back to the masks.
+		var err error
+		if payload, err = glyphPayload(payload, false, d.Parallel); err != nil {
+			return nil, fmt.Errorf("decode payload: %w", err)
+		}
 	}
 	if smoothPlanes == nil && len(payload) >= payloadHeaderSize && string(payload[:len(codec)]) == codec && payload[9]&channelFlagPredict != 0 {
 		// Predicted values (Encoder.ClassicPredict): back to the plain
