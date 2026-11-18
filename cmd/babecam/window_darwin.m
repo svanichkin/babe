@@ -120,7 +120,7 @@ static atomic_int publishing = 0;
 // uiPublish shows a frame: copied here, drawn on the main thread without
 // waiting for it. While the window has not drawn the frame before, this one
 // is dropped (frames never pile up, the camera's loop never waits).
-void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frameB,double rateB,double ssim,double psnr,int q,const char *name) {
+void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frameB,double rateB,double ssim,double psnr,double cpu,int q,const char *name) {
     if (atomic_exchange(&publishing,1)) return;
     NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4
@@ -129,8 +129,8 @@ void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frame
     if (!bitmap) { atomic_store(&publishing,0); return; }
     uint8_t *dst = bitmap.bitmapData;
     for (int y=0;y<h;y++) memcpy(dst+y*w*4,pix+y*stride,(size_t)w*4);
-    NSString *text = [NSString stringWithFormat:@"%@  ·  %.1f FPS  |  кадр в среднем %@  |  передаётся %@/с\nSSIM %.1f%%  |  PSNR %.1f дБ  ·  %d × %d  ·  q%d",
-        [NSString stringWithUTF8String:name],fps,bytesText(frameB),bytesText(rateB),100*ssim,psnr,w,h,q];
+    NSString *text = [NSString stringWithFormat:@"%@  ·  %.1f FPS  |  кадр в среднем %@  |  передаётся %@/с\nSSIM %.1f%%  |  PSNR %.1f дБ  |  CPU %.0f%% из %ld%%  ·  %d × %d  ·  q%d",
+        [NSString stringWithUTF8String:name],fps,bytesText(frameB),bytesText(rateB),100*ssim,psnr,cpu,(long)(100*NSProcessInfo.processInfo.activeProcessorCount),w,h,q];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (view) {
             NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];

@@ -7,12 +7,23 @@ package main
 #cgo LDFLAGS: -framework AppKit -framework Foundation
 #include <stdint.h>
 #include <stdlib.h>
+#include <libproc.h>
+#include <mach/mach_time.h>
+// procCPU is the CPU time of process pid (user and system, all threads)
+// in seconds; -1 when it is gone.
+static double procCPU(int pid) {
+	struct rusage_info_v2 ri;
+	if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&ri) != 0) return -1;
+	static mach_timebase_info_data_t tb;
+	if (tb.denom == 0) mach_timebase_info(&tb);
+	return (double)(ri.ri_user_time + ri.ri_system_time) * tb.numer / tb.denom / 1e9;
+}
 void uiRun(void);
 int uiQuality(void);
 int uiCodec(void);
 int uiGlyphs(void);
 void uiAddCodec(const char*);
-void uiPublish(const uint8_t*,int,int,int,double,double,double,double,double,int,const char*);
+void uiPublish(const uint8_t*,int,int,int,double,double,double,double,double,double,int,const char*);
 void uiError(const char*);
 */
 import "C"
@@ -20,10 +31,47 @@ import (
 	"context"
 	"fmt"
 	"github.com/svanichkin/gocam"
+	"os"
 	"runtime"
+	"syscall"
 	"time"
 	"unsafe"
 )
+
+// cpuMeter is the CPU load of BabeCam with its helper programs, in % of
+// one core (as Activity Monitor; 100% a core), over about a second: this
+// process, the helpers that have ended (rusage of the children) and the
+// ones running (the video codecs' ffmpegs).
+type cpuMeter struct {
+	at   time.Time
+	used float64
+	load float64
+}
+
+func cpuSeconds(pids []int) float64 {
+	t := float64(C.procCPU(C.int(os.Getpid())))
+	var ru syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_CHILDREN, &ru) == nil {
+		t += float64(ru.Utime.Nano()+ru.Stime.Nano()) / 1e9
+	}
+	for _, pid := range pids {
+		if v := float64(C.procCPU(C.int(pid))); v > 0 {
+			t += v
+		}
+	}
+	return t
+}
+
+func (c *cpuMeter) update(now time.Time, pids []int) {
+	if !c.at.IsZero() && now.Sub(c.at) < time.Second {
+		return
+	}
+	u := cpuSeconds(pids)
+	if !c.at.IsZero() {
+		c.load = max(0, 100*(u-c.used)/now.Sub(c.at).Seconds())
+	}
+	c.at, c.used = now, u
+}
 
 func main() {
 	runtime.LockOSThread()
@@ -47,6 +95,7 @@ func capture(ctx context.Context, p *processor) {
 	var m meter
 	cur := -1
 	glyphsWas := false
+	var cpu cpuMeter
 	for {
 		select {
 		case <-ctx.Done():
@@ -91,9 +140,11 @@ func capture(ctx context.Context, p *processor) {
 				label += fmt.Sprintf(" → глифы Say %d", gq)
 			}
 			ssim, mse, measured := p.measure(im)
-			m.add(time.Now(), size, ssim, mse, measured)
+			now := time.Now()
+			m.add(now, size, ssim, mse, measured)
+			cpu.update(now, p.childPIDs())
 			name := C.CString(label)
-			C.uiPublish((*C.uint8_t)(unsafe.Pointer(&im.Pix[0])), C.int(im.Rect.Dx()), C.int(im.Rect.Dy()), C.int(im.Stride), C.double(m.fps), C.double(m.frameB), C.double(m.rateB), C.double(m.ssim), C.double(m.psnr), C.int(q), name)
+			C.uiPublish((*C.uint8_t)(unsafe.Pointer(&im.Pix[0])), C.int(im.Rect.Dx()), C.int(im.Rect.Dy()), C.int(im.Stride), C.double(m.fps), C.double(m.frameB), C.double(m.rateB), C.double(m.ssim), C.double(m.psnr), C.double(cpu.load), C.int(q), name)
 			C.free(unsafe.Pointer(name))
 		}
 	}

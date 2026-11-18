@@ -135,6 +135,31 @@ type Encoder struct {
 	// block's corner, the second value of a two-tone block from its first
 	// (classic_predict.go).
 	ClassicPredict bool
+	// ClassicGlyphs (-cglyph, experimental) draws the classic mode's
+	// two-tone 8x8 blocks with two tiles of Say's glyphs, the file holding
+	// only their numbers (classic_glyphs.go).
+	ClassicGlyphs bool
+	// ClassicDown (-cdown=f, experimental, 2 or more): the classic mode
+	// codes the picture at 1/f of its size, the decoder enlarging it back:
+	// cells f times larger, as Say's below its finest (classic_down.go).
+	ClassicDown int
+	// ClassicSay (-csay=s, experimental, s > 0): the picture as one frame
+	// of Say's cells of about 4s x 8s pixels (classic_say.go).
+	ClassicSay float64
+	// ClassicSayDirect (-csaydirect, experimental): with ClassicSay, the
+	// picture not resampled to the cells' pixels: Say reads each from the
+	// picture's pixel under it.
+	ClassicSayDirect bool
+	// ClassicStepMax (experimental, 0: none) caps the classic mode's
+	// luma and chroma quantization steps (the steps are the encoder's
+	// alone: the values go into the file as they are).
+	ClassicStepMax [2]int
+	// ClassicChromaQ (experimental, 0: none) holds the chroma back: below
+	// the quality, the chroma's quantization step and its solid blocks'
+	// threshold are this quality's (the encoder's alone, as the steps). From
+	// the classic q15 to q21 the bytes go to the chroma alone while the
+	// luma stays at the 4x4 blocks' (docs/BSM4_EXPERIMENTS.md).
+	ClassicChromaQ int
 	// HybridHalfMask stores the masks of the hybrid's classic blocks of 4
 	// and 8 pixels at half resolution (a bit per 2x2 square). The command
 	// line's -hybrid turns it on, with HybridFlatChroma and HybridCompact.
@@ -253,6 +278,7 @@ type Encoder struct {
 	blendGrain   bool            // the blend set the grain (none on screen content)
 	screen       int8            // screen content: 0 not yet told, 1 no, 2 yes
 	cellMap      *cellMap        // the luma cells' features (Encoder.cells)
+	say          sayScratch      // Say's buffers (-csay)
 	curveDecoder *Decoder        // reusable base reconstruction for curve colour prediction
 	bsm4Detail   []byte
 	bsm4Hyb      []byte    // the hybrid's classic layer of the current encode
@@ -569,6 +595,12 @@ func channelMacroSpread(stride, height int) int32 {
 }
 
 func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, error) {
+	if e.ClassicSay > 0 && !e.SparseCorners && !e.LargeGradients && quality < 100 {
+		return e.say.encode(img, e.ClassicSay, e.ClassicSayDirect)
+	}
+	if e.ClassicDown > 1 && !e.SparseCorners && !e.LargeGradients && quality < 100 {
+		return e.encodeDown(img, quality, bwmode, e.ClassicDown)
+	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
 
@@ -594,11 +626,25 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	}
 
 	yStep, cStep := quantStepsForQuality(encQuality)
+	chromaFP := qualityProfileFP
+	if cq := e.ClassicChromaQ; cq > 0 && cq < encQuality && encQuality != 100 {
+		_, cStep = quantStepsForQuality(cq)
+		chromaFP = profileForQuality(cq)
+	}
+	if m := e.ClassicStepMax[0]; m > 0 {
+		yStep = min(yStep, m)
+	}
+	if m := e.ClassicStepMax[1]; m > 0 {
+		cStep = min(cStep, m)
+	}
 	e.ch[chY].quantStep = yStep
 	e.ch[chCb].quantStep = cStep
 	e.ch[chCr].quantStep = cStep
 	e.ch[chY].solidThreshold = 0
-	e.ch[chCb].solidThreshold = max(0, (40*256-qualityProfileFP)/40)
+	for c := range e.ch {
+		e.ch[c].glyph = e.ClassicGlyphs && encQuality != 100
+	}
+	e.ch[chCb].solidThreshold = max(0, (40*256-chromaFP)/40)
 	e.ch[chCr].solidThreshold = e.ch[chCb].solidThreshold
 	// ClassicSolidLuma: two-tone luma blocks must pay c·step² per bit.
 	e.ch[chY].lambda = 0
@@ -865,6 +911,14 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		// Predicted values (classic_predict.go).
 		var err error
 		if raw, err = predictPayload(raw, true, e.Parallel); err != nil {
+			return nil, err
+		}
+	}
+	if e.ClassicGlyphs && encQuality != 100 {
+		// Glyph tiles (classic_glyphs.go), after the values' pass: that
+		// one reads the masks as they are.
+		var err error
+		if raw, err = glyphPayload(raw, true, e.Parallel); err != nil {
 			return nil, err
 		}
 	}

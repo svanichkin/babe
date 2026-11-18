@@ -32,6 +32,16 @@ type processor struct {
 	gframe *image.YCbCr // glyphs: the decoded picture as Say's input
 }
 
+// childPIDs are the running helper processes of the current codec (a
+// video codec's ffmpegs), for the CPU load.
+func (p *processor) childPIDs() []int {
+	v, ok := p.codecs[p.cur].(*videoCodec)
+	if !ok || v.s == nil {
+		return nil
+	}
+	return []int{v.s.enc.Process.Pid, v.s.dec.Process.Pid}
+}
+
 // glyphs draws the decoded picture im again as Say's cells (each frame a
 // picture of its own) at quality q (the cells' size, as Say's codec).
 func (p *processor) glyphs(im *image.RGBA, q int) (*image.RGBA, error) {

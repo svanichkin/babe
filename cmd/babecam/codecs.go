@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +34,8 @@ func codecs() []codec {
 		newBabe("Babe smooth", true, true),
 		newBabe("Babe smooth, no text network", true, false),
 		newBabe("Babe classic", false, false),
+		&glyphClassic{label: "Babe classic + Say"},
+		&glyphClassic{label: "Babe classic + Say, без скейла", direct: true},
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
 			enc: func(q int, src, dst string) []string {
@@ -92,6 +95,73 @@ func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, 
 	}
 	im, err := c.dec.Decode(b, false)
 	return im, len(b), err
+}
+
+// glyphClassic is Say's cells below and the classic mode above: Say's own
+// cell coder (-csay) from 16x32 pixel cells at q0, 4x8 at q11, finer to
+// Say's limit of 160 cells across (2.2x4.4 on a 352x288 frame) at q19;
+// from q20 the classic mode from its q15, the chroma held back
+// (chromaQuality). On camera frames Say goes from 330 B a frame to 7994 B,
+// classic picks up at 9278 B. (From about 1.8 KB classic is better at the
+// same size by PSNR, from about 5 KB by SSIM too; the user keeps Say up to
+// q20 for its colours.) Glyph tiles and predicted values (-cglyph -cpred)
+// were dropped from the classic part: from its q15 they saved 3-8% for
+// twice the time. The scale is this window's; the codec has the keys.
+var sayScales = [...]float64{4, 3.5, 3, 2.75, 2.5, 2.25, 2, 1.75, 1.5, 1.25, 1.125, 1, 0.9, 0.8, 0.75, 0.7, 0.65, 0.6, 0.575, 0.55}
+
+// classicFrom is the classic quality the scale takes up after Say's cells.
+const classicFrom = 15
+
+// chromaQuality is the chroma's quality under the classic quality q
+// (Encoder.ClassicChromaQ): from classicFrom to q40 the classic mode's
+// bytes went to the chroma alone (to 52 dB on camera frames, the luma at
+// 36-37), so the chroma stays at classicFrom's (41 dB) while the luma
+// climbs to 41 dB at q40, then catches up by q70 (the chroma's step is
+// the finest from its q24 on: above, the classic mode as it is). At q30
+// on camera frames 13.3 KB instead of 21.7, the luma the same.
+func chromaQuality(q int) int {
+	return min(q, classicFrom+max(0, (q-40)*(24-classicFrom)/30))
+}
+
+type glyphClassic struct {
+	label string
+	// direct: Say's cells read from the frame and drawn back by the nearest
+	// pixel, nothing resampled (-csaydirect, -saynearest).
+	direct bool
+	mode   string // the last frame's: the size and the codec's quality
+	enc    *classic.Encoder
+	dec    *classic.Decoder
+}
+
+func (c *glyphClassic) name() string { return c.label + c.mode }
+
+func (c *glyphClassic) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+	if c.enc == nil {
+		c.enc, c.dec = classic.NewEncoder(), classic.NewDecoder()
+		c.enc.ClassicSayDirect, c.dec.SayNearest = c.direct, c.direct
+	}
+	e := c.enc
+	inner := 0
+	e.ClassicSay, e.ClassicChromaQ = 0, 0
+	if q >= len(sayScales) {
+		n := len(sayScales)
+		inner = classicFrom + int(math.Round(float64(q-n)*float64(100-classicFrom)/float64(100-n)))
+		e.ClassicChromaQ = chromaQuality(inner)
+		c.mode = fmt.Sprintf(" (q%d, цвет q%d)", inner, e.ClassicChromaQ)
+	} else {
+		s := sayScales[max(0, q)]
+		e.ClassicSay = s
+		c.mode = fmt.Sprintf(" (Say, клетки %.0f×%.0f)", 4*s, 8*s)
+	}
+	b, err := e.Encode(frame, inner, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	im, err := c.dec.Decode(b, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	return toRGBA(im), len(b), nil
 }
 
 type jpegCodec struct{ buf bytes.Buffer }

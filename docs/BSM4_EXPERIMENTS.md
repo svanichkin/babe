@@ -1796,3 +1796,402 @@ classic decoder's own 2x2 path is very fast and runs the channels in
 parallel); with the channels in parallel, a short path for 1x1 blocks and
 a branchless median, encoding +27 to +66%, decoding +28 to +64% (best of
 5, load 5-9).
+
+### A learned decoder filter, first trials (2026-11-18)
+
+A small residual CNN over the decoded luma (the smooth mode), the luma
+level step as a second input, its output added to the decoded luma; trained
+in PyTorch (MPS) on 4512 patches of 128x128 from 376 local pictures shrunk
+to 256-768 px a side, each coded at a random quality 0-40 (L1 loss, flips
+and quarter turns, 40 epochs); Kodak and 4.jpg held out. The file is the
+same: the gain is the filter's alone.
+
+Speed first (random weights, pure Go float32, 8 cores): net A (1-8-8-1,
+720 multiply-adds a pixel) 12 ms at 320x320, 43 ms on a Kodak picture; net
+B (1-16-16-16-1, 4896) 41 ms and 152 ms; 1.4-2.1 GMAC/s a core (Go does not
+vectorize). The smooth decoder itself takes about 1.5 ms at 320x320: a
+filter needs NEON (an estimate of 8-15x) to be affordable. Untrained, B
+made 4.jpg q10 lighter and smeared (29.28 -> 22.05 dB).
+
+- Plain ReLU died within a few steps (the last layer's gradient went to
+  zero; the same on CPU and MPS): PReLU and the input centred on 0 fixed it.
+- Net B, luma PSNR before -> after: 4.jpg q0 +0.02, q5 +0.04, q10 +0.10,
+  q20 +0.22, q30 +0.25, q40 +0.19 dB; Kodak +0.08, +0.12, +0.17, +0.23,
+  +0.26, +0.22 dB. The loss was still falling. By eye on 4.jpg q10: the
+  staircase edges of beard and hair a little softer, no detail added.
+- The same net with dilated convolutions (1, 2, 4, 1: a 17x17 window for
+  the large leaves at q0): worse, +0.00 to +0.07 dB.
+- Least gain at q0, where leaves of 64x64 exceed the 9x9 window.
+- Narrowed to q9-15, where the user wants the gain (elsewhere the picture
+  is fine): 5910 patches from 394 pictures (local and GB82, each at three
+  random qualities 9-15), 60 epochs. Net B on luma and step: 4.jpg q9
+  +0.08, q12 +0.15, q15 +0.25 dB; Kodak +0.22, +0.21, +0.22 (the general
+  net gave +0.10 and +0.17 at q10).
+- The same with the leaf maps as inputs (Decoder.LumaLeafMap: each pixel's
+  leaf size code and 1 on leaf borders): Kodak +0.24, +0.25, +0.23; 4.jpg
+  q9 +0.13, q15 +0.31 but q12 -0.05 dB: the net prints the leaves' borders,
+  a grid of faint boxes over the flat background. Not taken.
+- Shown live in BabeCam (the q9-15 net, pure Go, ~60 ms a 352x288 frame):
+  dropped by the user's eye, the change too small for the cost. The
+  filter, its weights and the decoder's leaf map removed.
+
+### Classic masks as Say's fixed glyphs (2026-11-18, estimate)
+
+The user's idea: at the classic mode's low end take Say's algorithm,
+cells of 4x8 drawn by a fixed set of glyphs (the shapes live in the
+decoder; the file holds only each cell's glyph number), and below that
+fewer, larger cells. Measured on the classic mode's own blocks (a
+temporary hook): each two-tone block's mask replaced by Say's glyph (or
+its inverse) that leaves the least error with the block's two values,
+then the best two values for that shape; the blocks drawn plainly for both
+(no decoder smoothing), so the comparison is of the shapes alone. Mask bits
+estimated by bitwise contexts (the classic mode packs them more weakly, so
+the real saving is larger); glyph numbers by an adaptive model.
+
+| | file | luma PSNR | SSIM |
+|---|---|---|---|
+| 4.jpg q0, 8x8 as two 4x8 glyphs | -15.5% | -0.01 dB | -0.002 |
+| Kodak q0, the same | -19.7% | +0.30 dB | -0.001 |
+| 4.jpg q5 | -23.2% | -1.02 dB | -0.012 |
+| Kodak q5 | -31.7% | -1.47 dB | -0.034 |
+| Kodak q10 / q15 | -44.5% / -41.7% | -2.07 / -2.07 dB | -0.060 / -0.047 |
+| one glyph stretched over 8x8, Kodak q0 | -37.8% | -0.57 dB | -0.039 |
+
+At q0 (only 8x8 blocks, two-tone ones a pair of 4x8 cells: Say's cell
+exactly) the glyphs cost a fifth less at the same quality, the same by eye
+on 4.jpg; from q5 the shapes lose more than the bytes save (Kodak q5 with
+glyphs, about 470 KB at 27.3 dB, against the plain coder's ~27.2 dB at that
+size: even), and at q10-15 they lose (the 4x4 blocks squeezed from 4x8
+glyphs fit badly). One glyph stretched over 8x8 loses already at q0.
+
+Built behind keys (2026-11-18): -cglyph (Encoder.ClassicGlyphs, channel
+mask flag 32): the encoder picks two tiles a two-tone 8x8 block (Say's 64
+glyphs and their inverses, the shapes in the decoder, classic/
+glyph_tiles_data.go) and refits the block's values; a pass over the
+payload (as -cpred's; the two now share classic_passes.go) stores each 8x8
+mask as its two tile numbers, a byte each; the decoder undoes it first.
+-cdown=f (Encoder.ClassicDown, the wrapper BCDN): the picture coded at 1/f
+of its size and enlarged back by repeating pixels, cells f times larger,
+as Say's below its finest. Without the keys every file byte for byte as
+before (also with -cpred). Through the real decoder:
+
+| | plain | -cglyph | at the same size, plain (interpolated) |
+|---|---|---|---|
+| Kodak q0 | 214849 B 23.88 dB | 161246 B 23.62 dB | (below plain's floor) |
+| Kodak q2 | 357806 B 26.18 | 272575 B 25.67 | about 24.95: +0.7 dB |
+| Kodak q5 | 687569 B 28.68 | 527858 B 27.96 | about 27.67: +0.3 dB (SSIM -0.006) |
+| Kodak q10 | 1361399 B 30.24 | 1012285 B 29.88 | about 29.56: +0.3 dB (SSIM -0.004) |
+| 4.jpg q0 / q10 | 2031 / 10343 B | 1696 / 7780 B (-0.07 / -0.38 dB) | |
+| GB82 q0 | 166167 B 24.77 | 124581 B 24.61 | |
+
+With -cpred too 1-2% less. Below the floor, -cglyph -cpred and -cdown,
+against Say's own cells: 4.jpg -cdown=2 q2 973 B 26.54 dB (Say 8x16 cells
+1565 B 26.93), -cdown=2 q0 763 B 24.49 (Say 12x24 760 B 24.01), -cdown=4 q0
+519 B 22.41 (Say 16x32 488 B 23.67: Say better there); Kodak -cdown=2 q2
+80558 B 23.05 dB (Say 8x16 138364 B 22.51), -cdown=3 q0 34138 B 21.01
+(Say 16x32 42182 B 20.49). -cdown=3 on 4.jpg (107 px a side, not a
+multiple of 4: the classic mode then takes 1x1 small blocks) no smaller
+than -cdown=2.
+
+Say's other two parts, estimated on -cglyph's own blocks (2026-11-18; the
+same adaptive models for all; the values of each channel against the
+corner median, the second against the first). At the bottom the classic
+mode has few levels (q0: luma step 32, chroma 16; 36-66 colours a picture
+in its blocks, 53-147 in the decoded picture after the decoder's smoothing;
+q2 99-181).
+
+| | 4.jpg q0 / q2 | Kodak q0 / q2 | GB82 q0 / q2 |
+|---|---|---|---|
+| one luma shape for all channels (chroma refitted to it) | +18 / +23% | +16 / +15% | +16 / +15% |
+| that, the colours as numbers in the picture's palette | +6 / +12% | +27 / +27% | +23 / +26% |
+
+One shape for all saves little (chroma is mostly flat there, its shapes
+few) and spends more on chroma's values (two-tone now: Cb and Cr +0.6 to
++2.2 dB), so more bits for colour, not fewer. A palette number (a seen
+colour by its count, a new one by an escape and its levels) loses to the
+channels' values predicted from their neighbours: the palette has no
+neighbourhood. Neither taken.
+
+Say's whole cell coder at the bottom (2026-11-18, -csay=s,
+Encoder.ClassicSay, the wrapper BSAY): Say codes a frame as cells (a glyph
+and two palette colours for all channels), each field as the cell to the
+left or above or its value, a colour's number bit by bit against the cell
+above's (the palette, Y 6 bits and Cb, Cr 5, sorted by brightness, costs
+about 140 bytes for 256 colours): the user saw it give 500 bytes where the
+classic bottom gave 900 with poorer colours. Say samples single pixels and
+crops to its grid's aspect, so the picture is first averaged to exactly the
+cells' pixels (4.jpg at 16x32 cells 23.67 -> 24.43 dB). Against classic
+with glyph tiles and predicted values (full size, -cdown=2 and 4), sorted
+by size:
+
+| 4.jpg | | | Kodak | | |
+|---|---|---|---|---|---|
+| Say 16x32 | 515 B | 24.43 dB / 0.728 | classic 1/4 q4 | 44462 B | 21.90 / 0.517 |
+| classic 1/4 q0 | 519 B | 22.41 / 0.688 | Say 16x32 | 41979 B | 21.34 / 0.518 |
+| classic 1/2 q0 | 763 B | 24.49 / 0.730 | classic 1/2 q0 | 50928 B | 21.83 / 0.535 |
+| Say 12x24 | 809 B | 25.42 / 0.757 | Say 12x24 | 67268 B | 21.90 / 0.557 |
+| classic 1/2 q2 | 973 B | 26.54 / 0.772 | classic 1/2 q2 | 80558 B | 23.05 / 0.581 |
+| Say 10x20 | 1103 B | 26.39 / 0.786 | Say 10x20 | 93297 B | 22.36 / 0.584 |
+| classic 1/2 q4 | 1363 B | 27.35 / 0.793 | classic 1/2 q4 | 129979 B | 23.98 / 0.626 |
+| Say 8x16 | 1582 B | 27.18 / 0.804 | Say 8x16 | 137146 B | 23.04 / 0.622 |
+| classic q0 | 1668 B | 26.04 / 0.788 | classic q0 | 159347 B | 23.62 / 0.648 |
+
+On 4.jpg Say wins below about 1 KB (+2 dB at 515 B, +0.9 at 800) and the
+two meet there; on Kodak classic with -cdown wins by PSNR at every size,
+SSIM about even. By eye on 4.jpg at 800 B Say's colours are smoother and
+truer (classic's flat background breaks into green and grey patches),
+classic's beard edge sharper. BabeCam's glyph entry puts Say's cells at its
+q0-9 (16x32 to 8x16), classic with glyphs from q10, for the user's eye
+(on a 352x288 frame Say's 6x12 and 5x10 cells took 3.3-4.6 KB against
+classic q0's 3.2 KB, and were worse).
+
+The seam between Say and classic (2026-11-18, the user: the colours jump
+there). Say's palette is fine (Y 6 bits, Cb and Cr 5); classic at q0 steps
+luma by 32 and chroma by 16, so its flat ground breaks into grey and green
+patches right after Say's smooth colours. The steps are the encoder's
+alone (the values go into the file as they are): capped by
+Encoder.ClassicStepMax, classic with glyphs and predicted values at q0:
+
+| | as now | Y <= 16, C <= 8 | Y <= 8, C <= 8 | Y <= 4, C <= 8 |
+|---|---|---|---|---|
+| 4.jpg | 1668 B 26.04 dB | 2123 B 28.78 | 2588 B 29.59 | 3164 B 29.85 |
+| Kodak | 159347 B 23.62 | 222314 B 24.66 | 271785 B 24.94 | 316952 B 25.02 |
+
+At the same size against the uncapped curve: 4.jpg 16/8 even (+0.07 dB),
+8/8 -0.2; Kodak 16/8 -0.27, 8/8 -0.7. By eye on 4.jpg 16/8 removes the
+patches and carries Say's colours on. BabeCam's glyph entry uses 16/8.
+
+The ladder's sizes on camera frames (2026-11-18; four saved frames and the
+test frame, 352x288, the mean a frame; the user: the jump in traffic from
+Say to classic too sharp): Say 16x32 330 B 22.19 dB, 14x28 387, 12x24 493,
+11x22 554, 10x20 624, 9x18 744, 8x16 892 24.29 dB, 7x14 1117, 6x12 1424
+25.03 dB, 5x10 1905 25.38 dB, 4x8 2810 26.96 dB; classic (glyphs, predicted
+values, steps <= 16/8) q0 1767 B 25.74 dB, q1 1996, q2 2226 27.39 dB, q3
+2599, q4 3271, q5 3964 29.65 dB. Say to 6x12, then classic q0: each step
+12-27% more; Say's finer cells cost more than classic q0 for less. BabeCam:
+q0-8 Say 16x32 to 6x12, q9-100 classic q0-100.
+Then raised (the user): Say to its finest 4x8 cells at q11 (2810 B a frame),
+classic from its q4 (3271 B) at q12: by PSNR classic is better from about
+1.8 KB (Say 4x8 26.96 dB against classic q3 27.70 at 2599 B), by SSIM even
+(0.900 / 0.899); kept for Say's colours, to judge by eye.
+Raised again to q20 (the user): Say's cells finer than 4x8 of the picture
+(the picture enlarged by area before Say, the cells averaged back by the
+decoder), to Say's limit of 160 cells across: on the camera frames s 0.9
+3380 B 27.95 dB / 0.918, 0.8 4162 B 28.48 / 0.927, 0.7 5242 B 29.24 / 0.939,
+0.6 6926 B 30.09 / 0.950, 0.55 7994 B 30.57 / 0.956; classic q6 4590 B 30.28
+/ 0.934, q8 5558 B 31.16 / 0.949, q12 7431 B 31.90 / 0.965, q15 8576 B
+32.02 / 0.971 (from about 5 KB classic is better by SSIM too). BabeCam:
+q0-19 Say (16x32 to 2.2x4.4), classic from its q15 at q20.
+
+Curves of the ladder (2026-11-18, the user: "now ideal"; BabeCam's ladder
+as the codec "Babe classic + Say" against Babe classic without the keys,
+Babe smooth and JPEG; the five camera frames, 352x288, the mean a frame,
+q0-30 and every 5 to 100, best of 5 runs, the machine loaded 8-9):
+
+| q | classic + Say | Babe classic | Babe smooth | JPEG |
+|---|---|---|---|---|
+| 0 | 330 B 22.19 dB, enc 0.80 / dec 0.17 ms | 1733 B 25.61, 0.28 / 0.29 | 281 B 23.40, 1.33 / 0.75 | 2516 B 24.70, 0.78 / 0.59 |
+| 10 | 2287 B 25.79, 2.59 / 0.62 | 7844 B 31.89, 0.49 / 0.35 | 902 B 27.34, 2.43 / 1.20 | 3761 B 29.58, 0.80 / 0.62 |
+| 19 | 7994 B 30.57, 6.39 / 3.97 | 12528 B 32.04, 0.42 / 0.37 | 1436 B 28.90, 2.51 / 1.29 | 4898 B 31.65, 0.87 / 0.66 |
+| 20 | 8576 B 32.02, 0.87 / 0.50 | 14240 B 32.04, 0.42 / 0.38 | 1521 B 29.06, 2.14 / 1.13 | 5001 B 31.61, 0.85 / 0.65 |
+| 30 | 20388 B 33.65, 0.83 / 0.70 | 22085 B 34.74, 0.53 / 0.48 | 2897 B 31.16, 2.56 / 1.37 | 6048 B 33.09, 0.89 / 0.68 |
+| 50 | 28474 B 37.64, 1.03 / 0.94 | 31196 B 37.73, 0.63 / 0.60 | 7353 B 35.71, 3.45 / 1.84 | 7718 B 34.98, 0.88 / 0.69 |
+| 80 | 49576 B 55.17, 1.33 / 1.46 | 58890 B 55.38, 0.74 / 0.79 | 23487 B 45.60, 5.31 / 3.88 | 12062 B 39.06, 0.98 / 0.77 |
+
+The ladder's sizes run smoothly from 330 B to 8 KB over q0-19 and join
+classic without a jump (7994 -> 8576 B). Below 8 KB it is under plain
+classic and JPEG by PSNR and SSIM at the same size (Say's look, chosen by
+eye); from q20 it is 8-40% smaller than plain classic for about the same
+quality (glyphs, predicted values, steps <= 16/8), at 1.5-2x its time.
+Smooth stays the best by the numbers below 10 KB. The cost: Say's fine
+cells, q12-19 (s under 1, the picture enlarged by area and averaged back),
+take 3.4-6.4 ms to encode and 1.9-4.0 ms to decode, 5-15x classic's.
+
+Why the ladder's curves bend (2026-11-18, cif.png, -runs=200, load 7-8):
+- Say's fine cells (q12-19): at s 0.55 the frame Say codes is 640x520 from
+  352x288, 10400 cells. CPU profile of the encoding: areaResize (float64,
+  a 4.4 MB temporary each frame) 55% of encodeSay, Say's coder 45% (range
+  coder 28%, buildCellData's goroutines); on top the runtime: waking
+  goroutines and the GC of the large buffers. The dips at q6 and q11 are
+  the whole scales s 2 and 1; the decoding jumps at q12, where cells get
+  finer than the picture and decodeSay averages in floats.
+- The plateau q20-26 (inner classic q15-21): 8.6 -> 15.1 KB, PSNR flat
+  32.03. Per channel on cif.png (-cglyph -cpred): q10 Y 25.80 / Cb 35.01 /
+  Cr 33.56 dB 19297 B, q15 25.95 / 36.73 / 36.71 23445 B, q18 25.96 /
+  39.18 / 39.31 28543 B, q21 25.96 / 40.97 / 41.01 37932 B, q24 27.34 /
+  41.22 / 41.05 52283 B: the bytes go to chroma alone, the luma held by
+  the 4/8 block tier (setBlocksForQuality, profile < 40) until q24.
+- Classic + Say slower than plain classic from q20: at classic q15 plain
+  509 us 24388 B, -cpred 699 us 23814 B (-2.4%), -cglyph 862 us 24020 B
+  (-1.5%), both 1046 us 23445 B (-3.9%): twice the time for 4%. Glyphs pay
+  at q0-4 (8x8 blocks), the ladder enters classic at q15.
+
+The three fixes (2026-11-18, the user: "делаем", not committed):
+- Say's wrapper in integers (classic_say.go): the picture to Y, Cb, Cr
+  once at its size, then resampled by area with weights made once per
+  size (8.8 fixed point; enlarging, two neighbours a pixel), buffers kept
+  in the Encoder and Decoder; the decoder turns each cell's two colours to
+  RGB once and repeats the pixels straight into the RGBA. cif.png, encode /
+  decode before -> after: s 4 0.75 / 0.17 -> 0.34 / 0.11 ms, s 1 2.37 /
+  1.00 -> 1.33 / 0.70, s 0.55 8.40 / 4.88 -> 4.95 / 3.27; the files and
+  pictures as the float version's but for rounding (s 0.55 -0.05 dB). Say's
+  own coder is the rest: 0.39 us a cell to encode, 0.16 to decode (160x65
+  cells 4.07 / 1.71 ms), its palette search and range coder.
+- A bug in Say's decoder: the glyphs' range was checked against tables
+  filled only by the encoder (or GlyphCodepoints), so a .babe of Say's
+  cells decoded in a fresh process failed ("glyph 12 ... out of range");
+  BabeCam always encoded first. Decoder.Decode now fills them.
+- BabeCam's scale: -cglyph and -cpred dropped from the classic part (at
+  its q15 -7.5% for 2.3x the encoding, at q30 -2.6%); the chroma held
+  (Encoder.ClassicChromaQ, -cchromaq=N, encoder-only, 0 by default): on the
+  camera frames (4:4:4 here) classic q15-34 with the chroma at q15:
+  q15 9278 B Y 35.88 / Cb 40.37 / Cr 39.43, q20 10815 B 35.94 / 41.20 /
+  40.35 (plain 14186 B, chroma 48.9 / 48.0), q30 13278 B 37.40 / 41.34 /
+  40.47 (plain 21710 B, 52.1 / 49.6), q34 14683 B 38.62; q40 17979 B
+  (plain 26691), q60 34437 (45166), q90 45620 (61176), the luma the same.
+  The chroma's quality acts from 15 to 23 (from 24 its step is 1). Scale:
+  the chroma at q15 to classic q40, then up to q24 by q70 (from there the
+  classic mode as it is; q100 untouched). Plain classic and smooth files
+  byte for byte as before.
+- New curves (curves2, the five frames as 4:2:0, the four codecs in one
+  run, load 7-8): the scale q19 8057 B encode 3.07 / decode 2.32 ms (was
+  6.39 / 3.97), q20 8922 B 0.38 / 0.33 ms (was 0.87 / 0.50), plain
+  classic's time from q20 up; above plain classic by PSNR from 9 KB to
+  40 KB (q50 19.5 KB 41.96 dB; plain classic q35 19.7 KB 38.97 dB).
+
+Say's speed, second pass (2026-11-18 evening, the user: the hump in the
+speed curves stayed). Timing by the clock only: Go's CPU profiler on macOS
+under-reports user code (it gave Say's Encode 1.3 ms of a 4 ms frame).
+- Where the time goes, 160x65 cells (q19), Say's encoder by stages: the
+  cells' glyphs and colours 1.2 ms (two workers; 2.2 in one), the colours'
+  palette numbers 1.87 ms (13,000 nearest searches a frame, 36 entries
+  scanned each), the range coder 1.66, the palette 0.04; the decoder 1.8.
+  Our wrapper: resampling about 1 ns a byte (Go does not vectorise), 0.75
+  ms to enlarge 352x288 to 640x520.
+- Kept (bit-exact, files compared byte for byte at ten scales and over
+  sequences of frames): the resampler with a fixed number of taps per axis
+  (1, 2, 3 unrolled), the decoder drawing the cells row by row into it;
+  Say's nearest search over a packed copy of the Y-sorted palette (1.80 ->
+  1.28 ms); Encoder.Restart (the next frame as a new Encoder's, the
+  buffers and the cells' memo kept: -15% on changing frames, more on a
+  still camera), the wrapper restarting one encoder.
+- Tried and dropped: Say's cells in one goroutine (SetSerial): the same CPU
+  (9.24 against 9.43 s), slower by the clock (3.79 against 3.2 ms); the
+  range coder's bit made inlinable (cost 109 against the budget of 80).
+- cif.png, before (this morning) -> now, encode / decode, interleaved runs
+  under load 35-80 (the ratios hold, not the absolute times): s 4 1.15 /
+  0.27 -> 0.50 / 0.16 ms, s 1 3.98 / 1.57 -> 1.52 / 1.04, s 0.9 6.30 /
+  3.50 -> 2.43 / 1.88, s 0.55 12.6 / 6.70 -> 5.25 / 3.97: encoding 2.4-2.6x
+  faster, decoding 1.5-1.85x. The hump stays: Say's cost follows its cells
+  (198 at q0, 3,168 at 4x8, 10,400 at q19): Say alone about 0.18 us a cell to encode
+  and 0.16 to decode (load about 5).
+- Curves again on a quiet machine (load 6-7; curves2, the frames now
+  coded in turn: best of five per frame with no frame twice in a row,
+  else Say's memo finds every cell): the scale's Say part, encode /
+  decode, this morning -> the afternoon -> now: q0 0.80 / 0.17 -> 0.40 /
+  0.13 -> 0.32 / 0.11 ms, q11 1.91 / 0.76 -> 0.79 / 0.46 -> 0.69 / 0.43,
+  q12 3.34 / 1.89 -> 1.29 / 1.19 -> 1.19 / 0.92, q19 6.39 / 3.97 -> 3.07 /
+  2.32 -> 2.65 / 1.84; classic from q20 0.38 / 0.33. (This morning's
+  column from the first curves, a 4:4:4 harness under load 8-9.)
+
+Say's range coder rewritten (2026-11-18, the user chose it over limiting
+Say to 4x8 cells or leaving it): the same bits, faster. A bit's step
+(encStep / decStep: the bound, the probability's update, no call) inlines;
+the glyph's 6 bits and a colour's 8 are coded by one call per symbol with
+the coder's state in locals, normalising by a call only when the range
+falls under 2^24; a key or full frame's cells by encodeCells and
+decodeCells, one model in two mirror loops (the palette and the change
+frames keep the shared rcCoder, its tree and colour now one call a
+symbol). Making bit itself inline failed: any call inside costs 57 of the
+inliner's 80. Checked byte for byte against git HEAD's Say: 240 files (six
+grids from 22x9 to 160x80, the five frames twice, each as a picture and as
+a video sequence with change frames and palette patches, payloads and
+decoded cells). Say alone at 160x65 (224,000 bits a frame, 7 ns a bit
+before): range coding 1.60 -> 1.09 ms, decoding 1.80 -> 1.40. The scale,
+curves (load 8): q11 0.69 / 0.43 -> 0.65 / 0.38 ms, q15 1.82 / 1.35 ->
+1.65 / 1.21, q19 2.65 / 1.84 -> 2.50 / 1.69 (the range coder a third of
+Say's time, Say most of the scale's): the files the same.
+
+Say's palette indices by code (2026-11-18, the user: form the palette
+once, round once, map the indices once). The palette is built from the
+colours' codes (Y 6 bits, Cb and Cr 5); a keyframe's colour now takes its
+code's entry from a table (65,536 codes, kept between frames, cleared by a
+generation), and a code the palette lacks (a frame of more than 256 codes)
+the entry nearest the code's colour, searched once per code. Before, each
+of the frame's ~20,000 colours searched for the entry nearest itself. The
+bits change (an exact colour sometimes nearer a neighbour's entry), the
+format not. Say alone, camera frames, 160x65 cells: indices 0.50 -> 0.11
+ms, encoding 1.69 -> 1.25; 7937 -> 7886 B, Y 29.41 -> 29.33 dB, Cb 34.98
+-> 35.03, Cr 33.70 -> 33.58; 88x36 2797 -> 2807 B, 26.96 -> 26.95 dB; cif
+2.45 -> 1.42 ms. The scale (curves, load 6): q11 encode 0.65 -> 0.52 ms,
+q15 1.65 -> 1.46, q19 2.50 -> 2.02, decoding the same; q19 8057 -> 8009
+B, 34.81 -> 34.79 dB, SSIM 0.9557 -> 0.9551; q12 3363 -> 3378 B, 32.28
+-> 32.31 dB. All 240 dump files (pictures and video sequences) decode.
+
+Say's glyph fitting (2026-11-18, the user: the glyphs are fixed, look
+them up instead of searching). A cell's 32 pixels split at the middle of
+its widest channel give a 32-bit mask; the glyph is the nearest of 64
+shapes (either way round) by differing pixels. A table made beforehand
+would hold 2^32 masks (4 GB), and halves of 16 bits do not separate (the
+nearest depends on both halves' sum: 64 sums, the work it saves). Kept: a
+table filled as the masks come (glyphCache, 4096 masks direct-mapped per
+worker, kept between frames): 73-76% of a camera frame's masks found, the
+search 0.27 -> 0.11 ms a frame of 160x65 cells in one thread; the output
+byte for byte the same (240 dump files). The stage in one thread, 160x65:
+reading the cells 0.42 ms, the masks 0.55, the glyphs 0.27 (0.11 with the
+table), the colours 0.43: the work is per pixel (640x520 of them at q19),
+the search 15% of it. The colours from the cell's totals and the smaller
+side of the glyph: no faster (0.31 against 0.32-0.38 ms), dropped. The
+scale (load 17-21, within noise): q15 encode 1.46 -> 1.35 ms, q19 2.02 ->
+2.04.
+
+Say's cells without resampling (2026-11-18, the user: no scaling, only to
+the size). By the clock, q19 spent 0.81 ms of 2.19 resampling the picture
+to the cells' pixels and 1.04 of 1.71 drawing them back with averaging;
+q0 0.26 of 0.38. Keys (experimental): -csaydirect (Encoder.ClassicSayDirect:
+Say reads each cell pixel from the picture's pixel under its centre, its
+grid stretched over the picture: say.Encoder.SetStretch, added) and
+-saynearest (Decoder.SayNearest: every picture pixel the cell pixel under
+its centre, finer cells too); BabeCam: "Babe classic + Say, без скейла".
+Camera frames (five, 4:2:0), now -> both keys (bytes, PSNR, SSIM, encode
+/ decode ms): q0 331 24.85 0.7442 0.30/0.09 -> 328 24.66 0.7415 0.15/0.10;
+q6 894 27.84 0.8121 0.36/0.16 -> 891 27.48 0.8048 0.23/0.15; q10 2288
+29.77 0.8765 0.73/0.32 -> 2316 30.10 0.8854 0.44/0.32; q11 the same; q12
+3378 32.31 0.9182 0.94/0.83 -> 3420 31.34 0.9122 0.59/0.44; q15 5233 33.54
+0.9397 1.34/1.20 -> 5246 32.18 0.9283 0.91/0.63; q19 8009 34.79 0.9551
+2.01/1.65 -> 7913 33.23 0.9436 1.24/0.89. Direct encoding with the
+averaging decoder: q12 31.93, q15 33.09, q19 34.29 dB (encoding alone
+costs 0.4-0.5 dB above q11, the nearest drawing another 1 dB). At q10 the
+nearest drawing from the cell pixels' centres gave +0.33 dB over the left
+edges the averaging mode uses. By eye (cif.png, q3/q8/q13/q19 crops):
+sharper and more jagged above q11, at q8 the red duller.
+
+Say's hump removed by stripes (2026-11-18, the user: remove the hump). Say
+codes a frame in one thread: a picture of many cells is now cut across
+into stripes (sayStripes: cells/2600 rounded, at most 4 and 8 rows each,
+by the grid alone), each its own Say frame and palette, coded and decoded
+at once; the resampling, the direct sampling and the drawing run in four
+row bands. Format of BSAY: after w, h a byte of stripes and the lengths of
+all but the last (experimental, not committed). Say.Encoder.SetStretch,
+added for -csaydirect, dropped again: the wrapper samples the cells' pixels
+itself (the vendored Say equals the main project again). Camera frames
+(load 8-9), before -> now, bytes and encode / decode ms: with scaling q0
+331 0.30/0.09 -> 332 0.19/0.07, q10 2288 0.73/0.32 -> 2289 0.50/0.24, q12
+3378 0.94/0.83 -> 3517 (+4.1%) 0.51/0.45, q15 5233 1.34/1.20 -> 5308
+(+1.4%) 0.75/0.62, q16 5881 -> 6345 (+7.9%), q19 8009 2.01/1.65 -> 8649
+(+8.0%) 0.86/0.64, PSNR the same or +0.1 dB (a palette per stripe);
+without scaling q0 0.15/0.10 -> 0.06/0.07, q12 0.59/0.44 -> 0.40/0.28,
+q19 7913 1.24/0.89 -> 8530 (+7.8%) 0.68/0.38. JPEG 0.8-0.85 / 0.6-0.65,
+classic from q20 0.38-0.41 / 0.34. The CPU is the same, the time spread
+over cores.
+
+NEON for Say's resampling (2026-11-18, the user: asm). The rows' mixing of
+the resampling (areaTaps.vpass, two or three rows, 8.8 fixed point to
+bytes) in arm64 NEON, 16 bytes at a time (say_kernels_arm64.s: VUMULL,
+VSHRN, VXTN; Go for the tail, for other machines and with purego). Files
+and pictures byte for byte as the Go version's at six scales. Camera
+frames, encode / decode ms, before -> after: q12 0.51/0.45 -> 0.46/0.39,
+q15 0.75/0.62 -> 0.68/0.56, q19 0.86/0.64 -> 0.77/0.58 (about 10%). Left
+in Go: the horizontal pass (each target pixel from two or three source
+pixels at its own place: a gather) and Say itself (its range coder bit by
+bit; the cells' fitting per pixel inside the vendored Say).
