@@ -176,8 +176,8 @@ storing only the tiles' numbers (files 16-25% smaller at q0, better than
 the plain mode at the same size from q0 to q10 by PSNR); `-cdown=f` codes
 the picture at 1/f of its size and enlarges it back, cells f times larger,
 for sizes below the mode's lowest quality; `-csay=s` codes the picture as
-one frame of Say's cells of about 4s x 8s pixels (BabeCam's scale below
-q20); `-cchromaq=N` holds the chroma at quality N below the quality (from
+one frame of Say's cells of about 4s x 8s pixels, never finer than 4x8
+(BabeCam's scale below q12); `-cchromaq=N` holds the chroma at quality N below the quality (from
 q15 to q40 the mode's bytes otherwise go to the chroma while the luma
 stays: at q30 on camera frames 39% smaller for the same luma).
 

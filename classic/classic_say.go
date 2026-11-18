@@ -21,10 +21,11 @@ import (
 //
 // The picture is first resampled by area to exactly the cells' pixels
 // (cols·4 x rows·8: Say samples single pixels and crops to its aspect),
-// the decoder draws the cells and brings them back to the picture's size:
-// repeating pixels when the cells are coarser than the picture, averaging
-// when finer (s below 1: cells under 4x8 of the picture's pixels, up to
-// Say's 160 x 80 cells).
+// the decoder draws the cells and brings them back to the picture's size,
+// repeating pixels. Cells are never finer than the picture: at most w/4 x
+// h/8 of them (s below 1 is s 1), more would only be averaged back to the
+// same pixels, slower and, past s 0.7, worse than the classic mode at the
+// same size.
 //
 // Say codes a frame in one thread, its time following its cells: a picture
 // of many cells is cut across into stripes (sayStripes, at most 4, by the
@@ -35,10 +36,15 @@ import (
 // (uint32 big-endian), the stripes' frames, top to bottom.
 const classicSayMagic = "BSAY"
 
-// sayGrid is the cells of a w x h picture at scale s (Say's limits kept).
+// SayGrid is the cells across and down of a w x h picture as Say's cells
+// at scale s (Encoder.ClassicSay): no more than the picture's 4x8 blocks
+// (rounded down) and Say's limits.
+func SayGrid(w, h int, s float64) (cols, rows int) { return sayGrid(w, h, s) }
+
+// sayGrid is SayGrid.
 func sayGrid(w, h int, s float64) (cols, rows int) {
-	cols = max(1, min(say.MaxFrameCols, int(math.Round(float64(w)/(4*s)))))
-	rows = max(1, min(say.MaxFrameRows, int(math.Round(float64(h)/(8*s)))))
+	cols = max(1, min(say.MaxFrameCols, w/4, int(math.Round(float64(w)/(4*s)))))
+	rows = max(1, min(say.MaxFrameRows, h/8, int(math.Round(float64(h)/(8*s)))))
 	return cols, rows
 }
 
@@ -321,11 +327,12 @@ var sayPatterns = func() (p [256]uint32) {
 	return p
 }()
 
-// decode draws Say's cells and brings them to the picture's size.
+// decode draws Say's cells and brings them to the picture's size, each
+// pixel the cell pixel at its corner (a file with cells finer than the
+// picture, which the encoder no longer makes, is drawn the same way).
 //
-// nearest (Decoder.SayNearest, -saynearest, experimental): every picture
-// pixel takes the cell pixel under its centre, finer cells too (no
-// averaging).
+// nearest (Decoder.SayNearest, -saynearest, experimental): the cell pixel
+// under each pixel's centre.
 func (z *sayScratch) decode(data []byte, nearest bool) (*image.RGBA, error) {
 	if len(data) < 13 {
 		return nil, fmt.Errorf("classic: truncated %s", classicSayMagic)
@@ -398,49 +405,35 @@ func (z *sayScratch) decode(data []byte, nearest bool) (*image.RGBA, error) {
 		return buf
 	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	if nearest || cw <= w && ch <= h {
-		// Cells as large as the picture's pixels or larger: each pixel
-		// repeated (the cells' look), a row of cells' pixels drawn once.
-		xs := make([]int, w)
-		for x := range w {
-			xs[x] = 3 * (x * cw / w)
-			if nearest {
-				xs[x] = 3 * ((2*x + 1) * cw / (2 * w))
-			}
+	// Each pixel repeated (the cells' look), a row of cells' pixels drawn
+	// once.
+	xs := make([]int, w)
+	for x := range w {
+		xs[x] = 3 * (x * cw / w)
+		if nearest {
+			xs[x] = 3 * ((2*x + 1) * cw / (2 * w))
 		}
-		for b := range z.rows {
-			z.rows[b] = grow(z.rows[b], 3*cw)
-		}
-		runParallel(sayBands, true, func(b int) {
-			lo, hi := band(b, sayBands, h)
-			row, last := z.rows[b], -1
-			for y := lo; y < hi; y++ {
-				sy := y * ch / h
-				if nearest {
-					sy = (2*y + 1) * ch / (2 * h)
-				}
-				if sy != last {
-					cellRow(sy, row)
-					last = sy
-				}
-				o := out.Pix[y*out.Stride : y*out.Stride+4*w]
-				for x, sx := range xs {
-					p, q := row[sx:sx+3:sx+3], o[4*x:4*x+4:4*x+4]
-					q[0], q[1], q[2], q[3] = p[0], p[1], p[2], 255
-				}
-			}
-		})
-		return out, nil
 	}
-	// Cells finer than the picture's pixels: each pixel the mean of the
-	// cells' pixels it covers.
-	pix := z.resample(cw, ch, w, h, cellRow)
+	for b := range z.rows {
+		z.rows[b] = grow(z.rows[b], 3*cw)
+	}
 	runParallel(sayBands, true, func(b int) {
 		lo, hi := band(b, sayBands, h)
-		for i := lo * w; i < hi*w; i++ {
-			o := out.Pix[4*i : 4*i+4 : 4*i+4]
-			p := pix[3*i : 3*i+3 : 3*i+3]
-			o[0], o[1], o[2], o[3] = p[0], p[1], p[2], 255
+		row, last := z.rows[b], -1
+		for y := lo; y < hi; y++ {
+			sy := y * ch / h
+			if nearest {
+				sy = (2*y + 1) * ch / (2 * h)
+			}
+			if sy != last {
+				cellRow(sy, row)
+				last = sy
+			}
+			o := out.Pix[y*out.Stride : y*out.Stride+4*w]
+			for x, sx := range xs {
+				p, q := row[sx:sx+3:sx+3], o[4*x:4*x+4:4*x+4]
+				q[0], q[1], q[2], q[3] = p[0], p[1], p[2], 255
+			}
 		}
 	})
 	return out, nil

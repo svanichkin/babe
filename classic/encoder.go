@@ -144,7 +144,8 @@ type Encoder struct {
 	// cells f times larger, as Say's below its finest (classic_down.go).
 	ClassicDown int
 	// ClassicSay (-csay=s, experimental, s > 0): the picture as one frame
-	// of Say's cells of about 4s x 8s pixels (classic_say.go).
+	// of Say's cells of about 4s x 8s pixels, never finer than 4x8 (s
+	// below 1 is 1; classic_say.go).
 	ClassicSay float64
 	// ClassicSayDirect (-csaydirect, experimental): with ClassicSay, the
 	// picture not resampled to the cells' pixels: Say reads each from the
