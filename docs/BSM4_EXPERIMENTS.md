@@ -2249,3 +2249,30 @@ ladder's own seam q11 -> q12 (2.8 -> 4.0 KB); JPEG below q10 zigzags (Go's
 quantization tables clipped at 255). Say's vendored codec checked against
 the main Say project: codec.go, frames.go, rangecoder.go identical (doc.go
 and zz_check.go are Babe's); the main project's codec and its tests build.
+
+Say's path in assembly (2026-11-18, the user: NEON, asm, everywhere it
+can be). Stages before (temporary timers, removed; camera frames, us):
+q0 encode 199 = resampling 134 + Say 49, decode 78 = Say 19 + drawing 58;
+q5 encode 362 = 220 + 122; q11 encode 511 = packing 56 + Say 431 (cells
+151, coding 279), decode 368 = Say 214 + drawing 127. The resampling went
+through packed rows at the picture's size (a pixel at a time), then the
+rows. Now: the planes summed down first, each target row the weighted sum
+of its source rows (vsumNEON: 16 pixels a step, any number of rows), then
+along the fewer rows into Say's packed bytes (Go); both passes exact in
+integers, so the same bytes. At 4x8 cells the planes are packed by VST3
+(interleave3NEON). The decoder draws cells as RGBA words, copies a row
+that repeats the one above, writes 4x8 cells' rows straight. Inside Say
+(the main project too): a cell's mask (ranges of the three channels, the
+widest split at its middle, the bits packed) and its colour sums under the
+glyph in NEON (cellMaskNEON, cellSumsNEON), the divisions in Go. Go
+versions for other machines and with purego. Same results: 3 million cells
+NEON against Go (random, two colours, equal spans, flat, 0 and 255,
+narrow noise); 720 files and pictures (5 sizes from 161x121 to 1280x720,
+16 scales, plain, -csaydirect, -saynearest) the same as before, arm64
+and purego. Camera frames, encode / decode ms, before -> after (runs
+interleaved): q0 0.148/0.057 -> 0.080/0.040, q3 0.238/0.084 ->
+0.124/0.061, q5 0.295/0.107 -> 0.175/0.082, q6 0.251/0.120 -> 0.187/0.098
+(the dip at q6 gone: the coarse cells no longer take the slow loop), q8
+0.341/0.165 -> 0.265/0.146, q11 0.472/0.291 -> 0.370/0.263; from q12
+(classic) the same. Left: Say's range coder (bit by bit, serial) and its
+decoder.
