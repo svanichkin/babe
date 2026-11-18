@@ -130,6 +130,11 @@ type Encoder struct {
 	// context coded (method 22: the place in the mask and the neighbouring
 	// pixels' mask bits), keeping the smaller packing.
 	ClassicMask bool
+	// ClassicPredict (-cpred, experimental) stores the classic mode's block
+	// values as differences from the median of the decoded pixels at each
+	// block's corner, the second value of a two-tone block from its first
+	// (classic_predict.go).
+	ClassicPredict bool
 	// HybridHalfMask stores the masks of the hybrid's classic blocks of 4
 	// and 8 pixels at half resolution (a bit per 2x2 square). The command
 	// line's -hybrid turns it on, with HybridFlatChroma and HybridCompact.
@@ -855,7 +860,15 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	}
 	e.packer.ctx = e.ClassicCtx
 	e.packer.mask = e.ClassicMask
-	comp, err := e.packer.compress(e.raw.Bytes(), e.comp[:0], e.Parallel)
+	raw := e.raw.Bytes()
+	if e.ClassicPredict {
+		// Predicted values (classic_predict.go).
+		var err error
+		if raw, err = predictPayload(raw, true, e.Parallel); err != nil {
+			return nil, err
+		}
+	}
+	comp, err := e.packer.compress(raw, e.comp[:0], e.Parallel)
 	if err != nil {
 		return nil, err
 	}

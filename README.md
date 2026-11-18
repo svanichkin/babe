@@ -166,7 +166,11 @@ photos the files are larger than `-smooth` at the same PSNR, but the edges
 of hair and beards stay crisper at low sizes. Classic-mode experiments
 (each off by default): `-csolid=c` keeps a two-tone luma block only when it
 pays (c = 1 is best), `-cchroma` one chroma value per macroblock, `-cctx`
-context-coded streams.
+context-coded streams, `-cmask` context-coded masks, `-cpred` block values
+predicted from the decoded pixels around them (the JPEG-LS median at the
+block's corner; a two-tone block's second value from its first): the same
+pixels, files 1-14% smaller on photos and 3-25% on screens (most from q70
+up), encoding and decoding 30-65% slower.
 
 Edge curves are off by default: at the same bytes they lost to the tree at
 every quality measured (PSNR, SSIM and GMSD on Kodak and a portrait), and

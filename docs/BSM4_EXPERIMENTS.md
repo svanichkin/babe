@@ -1705,3 +1705,94 @@ q15, -grain with -smooth (Encoder.BlendGrain) its grain fading out by q66.
 4.jpg by default: q0 265 -> 145 B, q10 723 -> 615, q20 1075 -> 1052, q40
 3453 -> 3431; with -curves -grain the same sizes as the default before.
 BabeCam has neither.
+
+### Masks of two-tone blocks: three ideas measured (2026-11-18)
+
+The user's ideas: (1) Cb and Cr sharing a mask, with a palette of masks
+chosen for the picture; (2) the pregenerated mask palette collapsed, masks
+at a lower scale with their two tones restored; (3) groups of similar
+masks: the bits they share as one base pattern, the others as differences.
+Measured on the masks of every two-tone block (a temporary hook; Kodak and
+GB82-SC), each coded in order by models fitted as they go.
+
+- The smooth mode has no masks: at q93-99 the classic cells split into
+  1x1 pixels (no block is two-tone; below q93 there are no classic cells
+  on photos). The pregenerated palette (256 half masks) serves only
+  -hybrid's 8x8 half masks. So the ideas concern the classic mode, q10-80
+  (at q90 its blocks are 1x1 too).
+- Classic masks, raw: 4x4 32-67% of the file at q10-50 on Kodak, 8x8 51%
+  at q10; 2x2 14-16% at q50-70; screens 4-38%.
+- (1) Cr as Cb's mask or its inverse plus the differing bits: photos
+  worse (4x4: the same 1.8%, inverted 0.6%, within a bit 6%; 356 -> 524
+  KiB at q30); screens better (chroma masks often inverted: 44-86%;
+  q10 4x4 17.8 -> 13.7 KiB, q50 2x2 31.8 -> 15.5) but under 1% of the
+  files. Not worth a format change.
+- A palette of masks chosen as the picture goes (a seen mask by its
+  count, a new one by an escape and bitwise contexts) against bitwise
+  contexts alone: Kodak 4x4 -4%, 2x2 -14 to -16%, 8x8 +1.5%; screens 4x4
+  -18%, 8x8 -21%, 2x2 -16%.
+- (3) The nearest of the 256 commonest masks plus the differing bits:
+  no better than the palette (within 1%).
+- The classic mode already has context-coded masks (-cmask, 4x4 and
+  larger) and context-coded streams (-cctx), both off by default:
+  -cmask -3.9 to -5.2% on Kodak q10-50 (0 at q70: 2x2 masks only), -4.8
+  to -8.9% on screens; with -cctx -4.2 to -6.9% and -15.6 to -19.5%. Time
+  (best of 3, load 5-6): -cmask encoding +15-63%, decoding +23-83%
+  (Kodak q30 57 -> 105 ms); with -cctx encoding 2-3x, decoding 1.5-2.6x.
+- (2) at a lower scale is a lossy format change for the classic mode
+  (the hybrid has half masks): not measured yet.
+
+The same ideas on the smooth mode's masks, those of the textured leaves
+(2026-11-18): they are its heaviest part at the low end (-stats: kodim05
+44% of the file at q10, 22% at q30, 7% at q60; 4.jpg 32/21/12%). Each mask
+with its exact coded bits (the statistics' -log2 p) against, coded in
+order: a palette of masks chosen as the picture goes (a mask of the same
+shape seen before by its count, else an escape and its bits as now), the
+same with inverted masks as hits for a flag, and a new mask as the nearest
+of the shape's 256 commonest plus the differing bits. All worse than now:
+
+| | masks now (of the files) | bits a cell | repeats | palette | with inverses | + nearest |
+|---|---|---|---|---|---|---|
+| Kodak q10-50 | 16-34% | 0.59-0.81 | 5-16% | +2.0 to +3.3% | +1.9 to +2.8% | +2.8 to +4.7% |
+| GB82 q10-50 | 13-37% | 0.62-0.78 | 4-25% | +2.3 to +3.4% | +2.2 to +2.7% | +3.0 to +4.9% |
+| 4.jpg q10-50 | 14-30% | 0.59-0.83 | 0-15% | +2.2 to +3.9% | +2.2 to +3.0% | +3.6 to +6.3% |
+
+The masks' contexts (four neighbours, the decoded pixels at the leaf's
+border) already code them at 0.4-0.8 bits a cell; exact repeats are few
+and a palette's index costs as much as the contexts charge a repeat. The
+palette pays only where masks are coded raw (the classic mode).
+
+### Classic block values predicted (-cpred, 2026-11-18)
+
+The classic mode stores each block's first value as its difference from
+the first value before it in the stream, the second value of a two-tone
+block from the second before. The value streams are 35-90% of its files
+(Kodak, GB82, GB82-SC at q10-70). Measured first on the values as coded
+(an adaptive byte model): the first value from the JPEG-LS median of the
+decoded pixels at the block's corner -1.0 to -23% of the values; from the
+median of the edges' means (the column left of and the row above the
+block) better on photos at q30-70, worse at q10 and on screens; the second
+value from the first (the contrast) much better on photos (Kodak q50 second
+values 1597 -> 1327 KiB), worse on screens at q10-50. Corner median with
+the contrast: -1.7 to -21.5% of the files on every set and quality, kept.
+
+Behind -cpred (Encoder.ClassicPredict, channel mask flag 16): the blocks'
+layout comes from the size and type streams alone, so the encoder writes
+the payload as ever and rewrites the two value streams of each channel in
+one pass over the blocks (drawing them for the next medians); the decoder
+undoes that pass before its usual decoding, nothing else changed. The same
+pixels at every quality; without the flag the files byte for byte as
+before.
+
+| | q10 | q30 | q50 | q70 | q90 |
+|---|---|---|---|---|---|
+| Kodak | -0.9% | -0.9% | -2.5% | -12.6% | -14.4% |
+| GB82 | -1.4% | -1.3% | -3.2% | -14.3% | -18.9% |
+| GB82-SC | -3.2% | -3.8% | -5.7% | -19.9% | -25.2% |
+
+(q100 Kodak -12.9%, GB82 -18.1%.) The real byte coder gains less than the
+estimate at q10-50. Time: the pass first cost 2.3-4x the decoding (the
+classic decoder's own 2x2 path is very fast and runs the channels in
+parallel); with the channels in parallel, a short path for 1x1 blocks and
+a branchless median, encoding +27 to +66%, decoding +28 to +64% (best of
+5, load 5-9).
