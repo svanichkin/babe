@@ -107,6 +107,10 @@ type Encoder struct {
 	// CurveBudget (experimental, -curvebudget=B) keeps the most valuable
 	// edge curves (the luma step the tree lost along them) within B bytes.
 	CurveBudget int
+	// BlendCurves and BlendGrain (-curves, -grain with -smooth): the blend
+	// adds its edge curves (below q15) and its film grain (fading out by
+	// q66); by default neither.
+	BlendCurves, BlendGrain bool
 	// HybridBlocks (-hblock=M[:S]) sets the classic layer's macroblock and
 	// small block sides (zero: by quality; see ValidHybridBlocks).
 	HybridBlocks [2]int

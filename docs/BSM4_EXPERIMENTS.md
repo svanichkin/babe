@@ -1665,3 +1665,43 @@ same base: no change). PSNR luma, the decoder only:
 Never lower. The decoding time the same within the noise (Kodak and GB82,
 49 files, best of 7, two rounds in turn at a load of 30-40: q5 242/252 ->
 234/255 ms, q20 364/377 -> 360/406, q50 655/538 -> 573/542).
+
+The edge curves at equal bytes (2026-11-18, the user: the curves help only
+small pictures, hurt video, should grow as the quality falls and vanish
+near q15, decided by a measure of quality, and not make files bigger).
+Today the blend adds them on top of the tree within a budget of bytes
+fixed by q (100 B to q23, none from q28): 4.jpg (320x320, local) q0 144
+-> 228 B (+58%), q10 +12.5%, q20 +8%; Kodak +5.6% at q0, +1% at q20. Each
+point with curves against the curve without them at the same bytes
+(interpolated on log bytes; grain off; luma): SSIM, PSNR and GMSD (the
+gradient similarity deviation, Xue et al., sensitive to edges) all worse
+with the curves at every q on Kodak (-0.10 to -0.19 dB, GMSD +0.001 to
++0.002) and at q0-8 and q12-26 on 4.jpg (q0 -1.28 dB, SSIM -0.020); q10
+and q16 on 4.jpg within the noise for GMSD. 1.jpg takes almost no curves,
+5.jpg (a screen) none. The bytes the curves take buy more in the tree. By
+eye at equal size (4.jpg q0 with curves 250 B against q3 without 243 B,
+q12 790 B against q14 798 B): the curves draw the ear's outline, the tree
+without them keeps more of the face. For the user to judge.
+For the user's eye: -curvefade=N (Encoder.CurveFade) draws every curve
+found at q0 (no length, turning or byte limits; level 4's own shortest
+chain still applies) and then the most valuable share of them, falling
+straight to none at qN. 4.jpg with N=15: q0 1860 B (the default 265),
+q6 1594 (461), q12 1299 (781), q14 1067 (877), from q15 none (822 against
+908 with the default's budget). Without the flag every file is byte for
+byte as before.
+Dropped by eye (the user: all the curves at q0 are rubbish).
+
+The curves cut back to q0-14 (2026-11-18): the blend's budget full to q10
+(100 B), falling to none at q15 (was 23 and 28). 4.jpg: q14 877 -> 793 B,
+q16 963 -> 862, q20 1175 -> 1075, q24 1618 -> 1546; q0-10 unchanged. What
+the curves cost in time where they stay (best of 5 a picture, the load
+9-17): 4.jpg 0.4-0.6 ms of 2.1-2.7 (16-24%); Kodak 87-99 ms of 244-320 for
+the 24 pictures (30-39%), at q14 30% of the time for +0.2% bytes (the
+search runs whole, the budget keeps few).
+
+Curves and grain only when asked for (2026-11-18, the user): the blend adds
+neither by default; -curves (Encoder.BlendCurves) adds its curves below
+q15, -grain with -smooth (Encoder.BlendGrain) its grain fading out by q66.
+4.jpg by default: q0 265 -> 145 B, q10 723 -> 615, q20 1075 -> 1052, q40
+3453 -> 3431; with -curves -grain the same sizes as the default before.
+BabeCam has neither.
