@@ -24,8 +24,7 @@ type Decoder struct {
 	say sayScratch // Say's buffers (-csay)
 
 	// SayNearest (-saynearest, experimental): a picture of Say's cells
-	// (-csay) drawn with each pixel the cell pixel under it, finer cells not
-	// averaged.
+	// (-csay) drawn with each pixel the cell pixel under its centre.
 	SayNearest bool
 
 	// Parallel enables entropy workers, per-channel decoding and RGB conversion.

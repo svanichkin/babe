@@ -2195,3 +2195,57 @@ q15 0.75/0.62 -> 0.68/0.56, q19 0.86/0.64 -> 0.77/0.58 (about 10%). Left
 in Go: the horizontal pass (each target pixel from two or three source
 pixels at its own place: a gather) and Say itself (its range coder bit by
 bit; the cells' fitting per pixel inside the vendored Say).
+
+Where Say's hump goes, and what it buys (2026-11-18, the user: the hump is
+still there). The charts redrawn on one ladder (classic + Say, classic,
+smooth, JPEG), the harness run five times on a quiet machine (load 8-9),
+the best time of the 25 per point; the runs' times spread about 30%
+(classic up to 3x at q17 and q26-35: its earlier peak at q26 was noise).
+Stages of the ladder's Say zone, camera frames, microseconds (temporary
+timers, removed): at q19 (s 0.55, 160x65 cells, 10400, 640x520 cell
+pixels: 3.3 times the picture's) encode 734 = planes 8 + resampling up 181
++ Say 540, decode 566 = Say 244 + colours 25 + drawing and averaging down
+248 + copy to RGBA 36; at q15 (s 0.7) encode 640 (150 + 479), decode 535
+(268 + 185 + 40); at q11 (s 1, the picture's own pixels, nothing
+resampled) encode 468 (Say 409), decode 300 (Say 198). Say's time follows
+its cells: four stripes of two workers each already fill the eight cores.
+Against classic at the same bytes (log-interpolated): q9-15 PSNR +1.4 to
++0.2 dB for Say, SSIM lower by 0.005-0.015; q16 -0.42 dB, q17 -0.81, q18
+-1.01, q19 -0.96, SSIM lower by 0.013-0.015. Cells finer than the
+picture's pixels past s 0.7 cost time and lose to classic. By eye (crops
+side by side, scratchpad eyecmp): at q19 classic keeps the beard and the
+eyes, Say's averaged cells are soft and its grey shifted by the palette;
+at q15 open.
+
+Say's cells never finer than the picture (2026-11-18, the user: no more
+cells than the resolution; the first q from the fewest cells to the most;
+640x480 has more, never more than its pixels). The codec: sayGrid takes at
+most w/4 x h/8 cells (s below 1 is 1), the decoder's averaging of finer
+cells is gone (any cells drawn by repeating pixels). BabeCam's ladder: Say
+over q0-q11, from 200 cells at q0 (the smallest file the same at any size)
+to the picture's 4x8 blocks at q11, the cells growing by one ratio a step
+(352x288: 22x9 .. 88x36, 16x32 to 4x8 pixels, about the old scales;
+640x480: 23x9 .. 160x60; 1280x720 stops at Say's 160 across, 160x60 at
+s 1.5); from q12 classic from its q4 (q3, 3147 B 30.0 dB, is below Say's
+4x8, 2825 B 31.1 dB; q4 3986 B 31.9 dB), the chroma hold kept from q15
+(chromaFrom, apart from the ladder's classicFrom). Camera frames, five
+runs, the best of 25, encode / decode ms: q0 332 B 0.15/0.06, q5 810 B
+0.29/0.10, q9 1821 B 0.39/0.20, q11 2825 B 0.47/0.29, q12 3986 B
+0.41/0.31, q15 6017 B 0.43/0.32, q20 8395 B 0.43/0.31, q50 18895 B
+0.56/0.48; classic alone 0.26-0.44 / 0.28-0.36 to q20, JPEG 0.77-0.83 /
+0.58-0.64. The hump is gone: the ladder's slowest point below q30 is
+Say's 4x8 at q11, 0.47 ms, as classic's 0.43.
+
+Charts at every q (2026-11-18, the user: why so broken). The harness now
+measures q0-q100 one by one (was every q to 30, then every 5: straight
+segments), markers on every tenth. What stays bent is the codecs': the
+ladder's encode dips at q6 (Say's resampling takes 4-5 source pixels a
+target below q6 on 352x288, s above 2, the generic loop; from q6 two or
+three, the NEON kernels); classic's encode drops at its q14 and rises at
+q21-22, its size jumps at q23, q55 and q60 and stands at 42 KB from q75 to
+q99 (its quality table), its PSNR stands at 36 dB from 8 to 17 KB (the
+bytes go to the chroma: what chromaQuality holds back in the ladder); the
+ladder's own seam q11 -> q12 (2.8 -> 4.0 KB); JPEG below q10 zigzags (Go's
+quantization tables clipped at 255). Say's vendored codec checked against
+the main Say project: codec.go, frames.go, rangecoder.go identical (doc.go
+and zz_check.go are Babe's); the main project's codec and its tests build.
