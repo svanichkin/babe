@@ -9,11 +9,11 @@ import "math"
 //   - The tree takes the qualities 0 to blendTop, stretched to its whole
 //     scale: it reaches its finest at blendTop, where it stops gaining
 //     (about 41 dB on Kodak).
-//   - Edge curves at the low end: their budget full up to blendCurveFull,
-//     fading to none at blendCurveNone. Without a budget the curve search is
-//     skipped.
-//   - Film grain: full up to blendGrainFull, fading softly (smoothstep) to
-//     none at blendGrainNone.
+//   - Edge curves at the low end, when asked for (BlendCurves, -curves):
+//     their budget full up to blendCurveFull, fading to none at
+//     blendCurveNone. Without a budget the curve search is skipped.
+//   - Film grain, when asked for (BlendGrain, -grain): full up to
+//     blendGrainFull, fading softly (smoothstep) to none at blendGrainNone.
 //   - Classic glyph cells (the hybrid layer) above blendTop: none below it
 //     (not even the mask search), then the share of cells grows to all of
 //     them at q99, at full precision (no flat chroma, full masks): past the
@@ -32,13 +32,18 @@ import "math"
 // blend's scale (the tree's q times blendTop/99) that is curves to 23,
 // gone at 28; grain winning to 52, no better at 56. The grain fades over a
 // longer stretch, 50 to 66 (two thirds left at 56, a third at 60), so it
-// leaves the picture gradually.
+// leaves the picture gradually. The curves were cut back to the low end
+// (full to 10, gone at 15): at the same bytes they lost to the tree at
+// every quality on Kodak and on 4.jpg (PSNR, SSIM and GMSD), and in video
+// they only disturb; the user kept them where small pictures need an
+// outline (an ear). Since then both curves and grain come only when asked
+// for: neither paid at the same bytes by PSNR, SSIM or GMSD.
 //
 // A means the caller set (Curves, FilmGrain, Hybrid) is left as set.
 const (
 	blendTop       = 93
-	blendCurveFull = 23
-	blendCurveNone = 28
+	blendCurveFull = 10
+	blendCurveNone = 15
 	blendGrainFull = 50
 	blendGrainNone = 66
 	blendCurveMin  = 10 // the least curve budget worth the search, bytes
@@ -145,13 +150,13 @@ func (e *Encoder) applyBlend(q int) func() {
 		e.FilmGrain, e.grainScale = grain, gscale
 		e.Hybrid, e.HybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen = hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr
 	}
-	if e.Curves == 0 && e.CurveCells == 0 {
+	if e.Curves == 0 && e.CurveCells == 0 && e.BlendCurves {
 		if b := int(math.Round(100 * blendRamp(q, blendCurveFull, blendCurveNone))); b >= blendCurveMin {
 			e.Curves, e.CurveMin, e.CurveCalm, e.CurveBudget = 4, 32, 60, b
 			e.blendCurves = true
 		}
 	}
-	if !e.FilmGrain {
+	if !e.FilmGrain && e.BlendGrain {
 		if f := blendSmooth(q, blendGrainFull, blendGrainNone); f > 0 {
 			e.FilmGrain, e.grainScale, e.blendGrain = true, f, true
 		}

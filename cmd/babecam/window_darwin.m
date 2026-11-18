@@ -58,7 +58,7 @@ static BabeDelegate *appDelegate;
     [root addSubview:qualitySlider];
     // The decoded picture drawn again as Say's glyphs (display only).
     NSButton *glyphs = [NSButton checkboxWithTitle:@"Глифы Say" target:self action:@selector(glyphsToggled:)];
-    glyphs.frame = NSMakeRect(18,12,270,22);
+    glyphs.frame = NSMakeRect(16,12,270,22);
     glyphs.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:glyphs];
     glyphLabel = [NSTextField labelWithString:@"Клетки: 50"];

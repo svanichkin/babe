@@ -29,9 +29,6 @@ type codec interface {
 
 // codecs is the list the window offers, in its order.
 func codecs() []codec {
-	// No film grain in Babe's frames: the encoder codes no grain model,
-	// the decoder lays none.
-	classic.SetFilmGrain(0)
 	return append([]codec{
 		newBabe("Babe smooth", true, true),
 		newBabe("Babe smooth, no text network", true, false),

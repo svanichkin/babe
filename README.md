@@ -133,8 +133,9 @@ chooses about one band per 8 KB of expected stream (from a sample of the
 planned tiles), at least one per half megapixel and at most 16, so large
 files at high qualities decode up to about 40% faster for about 0.6% more
 bytes. Hot loops run as NEON (arm64) or SSE2 (amd64) assembly with the
-same results as the Go code; other architectures and `-tags purego` use Go. Film grain synthesis is off by default (it lowers PSNR and SSIM):
-`-grain` codes a model of the source's grain, `-grain=X` also sets its
+same results as the Go code; other architectures and `-tags purego` use Go. Film grain is off by default (it lowers PSNR and SSIM): with `-smooth`,
+`-grain` codes a model of the source's grain, full up to q50 and fading out
+by q66 (without `-smooth` at every quality); `-grain=X` also sets its
 strength. `-minside=N` (2 to 32, experimental) keeps luma blocks from
 splitting below N pixels: faster, but the quality stops growing above
 about q60.
@@ -166,6 +167,12 @@ of hair and beards stay crisper at low sizes. Classic-mode experiments
 (each off by default): `-csolid=c` keeps a two-tone luma block only when it
 pays (c = 1 is best), `-cchroma` one chroma value per macroblock, `-cctx`
 context-coded streams.
+
+Edge curves are off by default: at the same bytes they lost to the tree at
+every quality measured (PSNR, SSIM and GMSD on Kodak and a portrait), and
+in video they only disturb. With `-smooth`, `-curves` adds them below q15
+(100 bytes of curves up to q10, falling to none at q15), where they keep
+the outline of an ear or a nose in the smallest pictures.
 
 Edge curves (experimental, `-smooth`): `-curves=N` (1 main to 4 detailed)
 finds the luma edges, codes them as curves with the colours on both sides
