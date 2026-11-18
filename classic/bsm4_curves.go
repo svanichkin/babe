@@ -240,8 +240,12 @@ func findCurves(p *crvParams, yp, cb, cr []byte, W, H int) []crvCurve {
 	if p.lost > 0 && p.dec != nil {
 		crvKeepLost(p, edges, Y, W, H)
 	}
-	for _, c := range crvLink(edges, W, H) {
-		if len(c) < p.minLen {
+	links := crvLink(edges, W, H)
+	// A chain of n pixels is at most n·√2 long: shorter than minPx/√2 it
+	// cannot pass crvKeepShape, so it is not simplified.
+	minLen := max(p.minLen, int(p.minPx/math.Sqrt2))
+	for _, c := range links {
+		if len(c) < minLen {
 			continue
 		}
 		if p.step > 0 {
@@ -250,6 +254,9 @@ func findCurves(p *crvParams, yp, cb, cr []byte, W, H int) []crvCurve {
 				continue
 			}
 			cv := crvCurve{p: pts, dirs: dirs}
+			if !crvKeepShape(p, &cv) {
+				continue
+			}
 			crvSides(p, &cv, Y, cb, cr, W, H)
 			if crvKeep(p, &cv) {
 				out = append(out, cv)
@@ -269,6 +276,9 @@ func findCurves(p *crvParams, yp, cb, cr []byte, W, H int) []crvCurve {
 			continue
 		}
 		cv := crvCurve{p: pts}
+		if !crvKeepShape(p, &cv) {
+			continue
+		}
 		crvSides(p, &cv, Y, cb, cr, W, H)
 		if crvKeep(p, &cv) {
 			out = append(out, cv)
@@ -345,6 +355,18 @@ func crvKeep(p *crvParams, c *crvCurve) bool {
 	l, d, ct := crvStats(p, c)
 	return (p.maxDensity == 0 || d <= p.maxDensity) && ct >= p.minContrast &&
 		l >= p.minPx && (p.maxTurn == 0 || crvTurn(c, l) <= p.maxTurn)
+}
+
+// crvKeepShape is the part of crvKeep that needs no colours (length,
+// density, turning): the side colours are sampled only for the curves that
+// pass it (most chains are short).
+func crvKeepShape(p *crvParams, c *crvCurve) bool {
+	var l float64
+	for j := 1; j < len(c.p); j++ {
+		l += float64(crvLen(c.p[j-1], c.p[j])) / 16
+	}
+	d := 10 * float64(len(c.p)) / max(l, 1)
+	return (p.maxDensity == 0 || d <= p.maxDensity) && l >= p.minPx && (p.maxTurn == 0 || crvTurn(c, l) <= p.maxTurn)
 }
 
 // crvTurn is how much curve c (length l) turns: the sum of the angles
@@ -1291,7 +1313,7 @@ func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 				l, rr := max(0, x-1), min(W-1, x+1)
 				gx := b[um+rr] + 2*b[r+rr] + b[dm+rr] - b[um+l] - 2*b[r+l] - b[dm+l]
 				gy := b[dm+l] + 2*b[dm+x] + b[dm+rr] - b[um+l] - 2*b[um+x] - b[um+rr]
-				mag[r+x] = math.Sqrt(gx*gx + gy*gy)
+				mag[r+x] = gx*gx + gy*gy // squared: the order is the same, no root
 				ax, ay := gx, gy
 				if ay < 0 {
 					ax, ay = -ax, -ay
@@ -1314,8 +1336,10 @@ func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 	clear(nms)
 	defer crvPutF64(nms)
 	bandVals := make([][]float64, n)
+	bandIdx := make([][]int32, n) // where the candidates are: hysteresis visits only them
 	runParallel(n, n > 1, func(k int) {
 		var vals []float64
+		var idx []int32
 		for y := rows(k, 1, H-1); y < rows(k+1, 1, H-1); y++ {
 			for x := 1; x < W-1; x++ {
 				m := mag[y*W+x]
@@ -1330,13 +1354,14 @@ func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 				default:
 					a, c = mag[(y-1)*W+x+1], mag[(y+1)*W+x-1]
 				}
-				if m >= a && m >= c && m > 4 {
+				if m >= a && m >= c && m > 16 {
 					nms[y*W+x] = m
 					vals = append(vals, m)
+					idx = append(idx, int32(y*W+x))
 				}
 			}
 		}
-		bandVals[k] = vals
+		bandVals[k], bandIdx[k] = vals, idx
 	})
 	var vals []float64
 	for _, v := range bandVals {
@@ -1346,13 +1371,15 @@ func crvCanny(p *crvParams, Y []float64, W, H int) []bool {
 	if len(vals) > 0 {
 		hi = crvSelect(vals, min(len(vals)-1, int(p.hi*float64(len(vals)))))
 	}
-	lo := hi * p.lo
+	lo := hi * p.lo * p.lo // squared magnitudes
 	e := make([]bool, W*H)
-	var stack []int
-	for i, m := range nms {
-		if m >= hi {
-			e[i] = true
-			stack = append(stack, i)
+	stack := make([]int, 0, len(vals))
+	for _, idx := range bandIdx {
+		for _, i32 := range idx {
+			if i := int(i32); nms[i] >= hi {
+				e[i] = true
+				stack = append(stack, i)
+			}
 		}
 	}
 	for len(stack) > 0 {
@@ -1399,8 +1426,10 @@ func crvBlur(Y []float64, W, H int, s float64, n int, rows func(k, y0, y1 int) i
 				v := 0.0
 				if x >= r && x+r < W {
 					s := row[x-r : x+r+1]
-					for i, w := range k {
-						v += w * s[i]
+					// The kernel is symmetric: pairs share a weight.
+					v = k[r] * s[r]
+					for i := 0; i < r; i++ {
+						v += k[i] * (s[i] + s[2*r-i])
 					}
 				} else {
 					for i, w := range k {
@@ -1415,10 +1444,16 @@ func crvBlur(Y []float64, W, H int, s float64, n int, rows func(k, y0, y1 int) i
 	runParallel(n, n > 1, func(b int) {
 		for y := rows(b, 0, H); y < rows(b+1, 0, H); y++ {
 			out := o[y*W : y*W+W]
-			for i, w := range k {
-				src := t[min(H-1, max(0, y+i-r))*W:][:W]
-				for x, v := range src {
-					out[x] += w * v
+			mid := t[y*W:][:W]
+			for x, v := range mid {
+				out[x] = k[r] * v
+			}
+			for i := 0; i < r; i++ {
+				a := t[min(H-1, max(0, y+i-r))*W:][:W]
+				b := t[min(H-1, max(0, y+r-i))*W:][:W]
+				w := k[i]
+				for x := range out {
+					out[x] += w * (a[x] + b[x])
 				}
 			}
 		}
@@ -1439,7 +1474,7 @@ func crvBands(parallel bool, W, H int) (int, func(k, y0, y1 int) int) {
 }
 
 // crvSearchBands is the most row bands of the edge search.
-const crvSearchBands = 4
+const crvSearchBands = 8
 
 // crvSelect is the k-th smallest of v (reordering v): what v[k] would be
 // after sorting it.

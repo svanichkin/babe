@@ -1547,3 +1547,49 @@ The text network on by default below q93 (2026-11-18, the user's call;
 -notextnn for the rules alone): q99 stays lossless on screens (windows95,
 terminal byte for byte as with the rules), photos at q93-99 keep the
 classic cells.
+
+The edge curves' cost (2026-11-18). Encoding Kodak with them and without
+(-curves=-1): q0 275/62 ms (24 pictures), q20 323/142: the curves were half
+to three quarters of the encoding at q0-26 (GB82 likewise) for a budget
+of 100 bytes (kodim05 q20: one curve, 35 bytes). Their search runs beside
+the tree's planning, but takes its CPUs and at low qualities the coder
+waits for it. Wall times a Kodak picture: the search 11-12 ms (edges 6-7,
+chains 2.3, the rest 2.3; ~2000 chains found for one kept).
+- The shape filters (length, density, turning) before the side colours,
+  and chains too short to reach minPx (n·√2 < minPx) dropped before
+  simplifying: the rest 2.3 -> 1.0 ms, files byte for byte the same.
+- The edge search: squared gradient magnitudes (no root; the same order),
+  the symmetric Gaussian kernel summed in pairs, 8 row bands (were 4),
+  hysteresis seeded from the candidates: edges 6.9 -> 5.4 ms at q0, files
+  byte for byte the same.
+- Level 4's strong edges the top 20% instead of 30% (hi 0.8): chains 2.8 ->
+  2.0 ms, the rest 1.1 -> 0.85; Kodak q0 21.658 -> 21.654 dB, q20 26.538 ->
+  26.540 at the same bytes (0.9 and lo 0.6: faster still, -0.013 dB at q20).
+  Reverted: on 4.jpg at q11 the faint end of the line down the neck was no
+  longer an edge, and the budget took a curve along the hair instead (the
+  user saw it). With 0.7 every file is byte for byte as before the work
+  (56 files and 4.jpg at q0-26): Kodak q0 -21%, q8 -17%, q20 -17%, q26 -9%;
+  GB82 -17/-13/-16/-7% (the machine at a load of 8-11).
+- The search on a copy halved in size: the search 9.5 -> 6.2 ms but the
+  selection 0.7 -> 2.5 and q20 -0.2 dB; the encoding no faster: dropped.
+Altogether Kodak q0 327 -> 237 ms (-27%), q8 -23%, q20 300 -> 246 (-18%),
+q26 -12%; GB82 -28/-25/-19/-10%; the curves' share 171 -> 81 ms at q0, 112
+-> 58 at q20.
+
+The text detector on a copy halved in size (2026-11-18; each of its cells
+standing for four): the encoding slower, not faster, GB82-SC +7-8% at
+q8-42 (the coarser map hands our coder more cells), Kodak -4% to +2%
+(noise); files +2-4% bigger, GB82-SC q42 43.3 -> 39.4 dB. The detector
+itself is 0.5-2.5 ms of an encoding. Dropped.
+
+The edge search only in the tiles of the strongest gradients (2026-11-18):
+each tile 64x64 searched with margins (the same edges as the whole search
+within it: with every tile byte for byte the same), the tiles chosen on a
+copy shrunk four times, then at full size by each tile's 64th sharpest
+pixel. With 15% of the tiles: Kodak q0 195 -> 133 ms (-32%), q20 257 ->
+218 (-15%), GB82 -35%/-15%, PSNR within 0.07 dB. But other curves are kept:
+the threshold comes from the strongest tiles, and a long faint edge the
+tree loses (a line down the neck on 4.jpg, 320x320: 25 tiles, 4 searched)
+is in none of them; a curve is worth the step the tree lost along it,
+which no map before the tree's planning knows. Dropped (the user saw the
+detail lost).
