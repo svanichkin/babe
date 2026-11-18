@@ -41,3 +41,7 @@ go.work.sum
 
 # Local codec size comparison page (large images)
 /compare/
+*.heic
+
+# Built GUI application
+/dist/
