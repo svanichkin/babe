@@ -12,6 +12,21 @@ type cellFeat struct {
 	rng uint8 // the range, max - min
 }
 
+// screenLike reports whether a cell of more than one value looks like a
+// screen: at most four values or a plain ground (segEq).
+func (f cellFeat) screenLike() bool {
+	return f.nv <= 4 || int(f.eq) >= segEq
+}
+
+// segTilePhoto: a tile with at least this share of photo-like cells (more
+// than four values, no plain ground) stays with the tree whatever its flat
+// and few cells. A page with photos from a JPEG passes the tile rule in its
+// photos (smooth parts of few values or equal neighbours): at q20 30 KB
+// where the tree takes them in 15 at the same 30.5 dB. Text in a JPEG has
+// at most 52% such cells a tile, photos up to 89%. GB82-SC BD-rate -1.5%,
+// the mixed pictures -7.1% (0.7: -1.0%, -6.6%; 0.5 loses text tiles).
+const segTilePhoto = 0.6
+
 // cellMap is the features of the whole cells of a w x h luma plane.
 type cellMap struct {
 	cw, ch int
@@ -87,7 +102,7 @@ func (m *cellMap) screen() bool {
 		switch {
 		case f.nv == 1:
 			nf++
-		case f.nv <= 4 || int(f.eq) >= segEq:
+		case f.screenLike():
 			// Few values, or a plain ground (text in a JPEG: its noise
 			// gives the letters' cells more values).
 			nw++
@@ -108,7 +123,7 @@ func (m *cellMap) tiles(flat, few float64) []uint64 {
 	for t := range masks {
 		tx, ty := t%tilesX, t/tilesX
 		var bits uint64
-		nf, nw, nc := 0, 0, 0
+		nf, nw, nc, np := 0, 0, 0, 0
 		for j := 0; j < n; j++ {
 			cy := ty*n + j
 			if cy >= m.ch {
@@ -124,12 +139,14 @@ func (m *cellMap) tiles(flat, few float64) []uint64 {
 				switch f := m.f[cy*m.cw+cx]; {
 				case f.nv == 1:
 					nf++
-				case f.nv <= 4 || int(f.eq) >= segEq:
+				case f.screenLike():
 					nw++
+				default:
+					np++
 				}
 			}
 		}
-		if nc > 0 && (float64(nf) >= flat*float64(nc) || float64(nw) >= few*float64(max(1, nc-nf))) {
+		if nc > 0 && (float64(nf) >= flat*float64(nc) || float64(nw) >= few*float64(max(1, nc-nf))) && float64(np) < segTilePhoto*float64(nc) {
 			masks[t] = bits
 		}
 	}
@@ -161,7 +178,7 @@ func (m *cellMap) segment() []uint64 {
 		var run int32
 		for cx := 0; cx < m.cw; cx++ {
 			f := m.f[cy*m.cw+cx]
-			if f.nv <= 4 || int(f.eq) >= segEq {
+			if f.nv == 1 || f.screenLike() {
 				run++
 			}
 			ps[(cy+1)*pw+cx+1] = ps[cy*pw+cx+1] + run

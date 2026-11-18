@@ -94,6 +94,9 @@ func (e *ctxEncoder) encode(m *bitModel, bit uint32) {
 			p = 1 - p
 		}
 		statsBits[statsCat] -= math.Log2(max(p, 1e-9))
+		if labelCellBits != nil && labelCurCell >= 0 {
+			labelCellBits[labelCurCell] -= math.Log2(max(p, 1e-9))
+		}
 	}
 	bound := (e.rng >> 16) * m.p()
 	if bit != 0 {
@@ -113,6 +116,9 @@ func (e *ctxEncoder) encode(m *bitModel, bit uint32) {
 func (e *ctxEncoder) encodeDirect(v uint32, n int) {
 	if statsOn {
 		statsBits[statsCat] += float64(n)
+		if labelCellBits != nil && labelCurCell >= 0 {
+			labelCellBits[labelCurCell] += float64(n)
+		}
 	}
 	for i := n - 1; i >= 0; i-- {
 		e.rng >>= 1

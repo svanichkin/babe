@@ -274,6 +274,7 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 			}
 		}
 	}
+	defer func() { labelCurCell = -1 }()
 	m := newCCModels()
 	var cache [1 << ccCacheBits]uint32
 	var cacheOK [1 << ccCacheBits]bool
@@ -314,6 +315,9 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 	for i := 0; i < len(pos); i++ {
 		o := pos[i]
 		x, y := int(o)%w, int(o)/w
+		if labelCellBits != nil {
+			labelCurCell = (y>>3)*((w+7)>>3) + x>>3
+		}
 		// Run mode: where the left, top and top-left colours agree, how
 		// many pixels on along the row are that colour (within tol).
 		if left == 0 && cs.in(x-1, y) && cs.in(x, y-1) && cs.in(x-1, y-1) {

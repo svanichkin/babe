@@ -626,13 +626,40 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 	if kind == bsm4Split && ch == e.bsm3Luma && (e.Hybrid || e.CurveCells > 0 || e.TextNN) {
 		var m []uint64
 		screenTol, screenCC := -1, false
-		if e.TextNN {
+		if labelForce == 1 {
+			// Labelling (TextNNCellCosts): every cell ours, the quality's
+			// tolerance.
+			hq := p.quality
+			if e.hybridQ > 0 {
+				hq = e.hybridQ
+			}
+			t := blendScreenTol(hq)
+			screenTol, screenCC = t|t<<8, true
+			m = allCells(w, h)
+		} else if labelForce == 2 {
+			// Labelling: no cells.
+		} else if e.TextNN {
 			var err error
 			m, err = e.neuralTextCells(plane, w, h)
 			if err != nil {
 				return nil, bands, err
 			}
-			screenTol, screenCC = 0, true
+			// The network only marks the cells; our cell colour coder codes
+			// them within the tolerance of the quality, as it does the
+			// screen tiles (-screen=T sets it; without the blend exact).
+			screenCC = true
+			screenTol = e.ScreenTol - 1
+			if screenTol < 0 {
+				screenTol = 0
+				if e.Blend {
+					hq := p.quality
+					if e.hybridQ > 0 {
+						hq = e.hybridQ
+					}
+					t := blendScreenTol(hq)
+					screenTol = t | t<<8
+				}
+			}
 		} else if e.Hybrid {
 			hq := p.quality
 			if e.hybridQ > 0 {

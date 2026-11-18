@@ -1353,3 +1353,119 @@ raw bytes: the jumps at the letters' edges are long unary codes). Against
 our cell colour coder on the text page the glyphs stay 2.6-3.8 times
 larger at the same quality. Reverted at the user's call (the patch kept
 aside).
+
+Photos in a screen of a JPEG (2026-11-17, the user's 6.jpg: a page of text
+with two blurred photos). With the plain-ground cells the page counts as a
+screen (it is), and the tile rule then took nearly all of the photos (their
+smooth parts have few values or equal neighbours): q20 29.5 KB. A range
+condition on those cells either missed the photos (only on plain-ground
+cells: 7552 -> 6976 of 8064 cells ours) or, on the few-value cells too,
+lost UI cells of little contrast (the mixed pictures +18.6%, two of them no
+longer screens). A cap on the photo-like cells (more than four values, no
+plain ground) a tile instead: text in a JPEG has at most 52% of them a
+tile, photos up to 89%; at 60% 6.jpg q0 26.5 -> 15.6 KB (23.8 -> 23.4 dB),
+q20 29.5 -> 19.1 KB at 30.6 dB; GB82-SC BD-rate -1.5%, the mixed pictures
+-7.1%; photos and the text page byte for byte as before. Kept.
+
+The user's detector (-textnn) on 6.jpg marks the text, the avatar and the
+play button and leaves the photos (but their frames and a few cells);
+its cells exact at every quality: q0 38.1 KB at 29.1 dB, q20 39.4/36.0.
+With our tolerance ladder instead (a temporary build): q0 5.4 KB at 23.1 dB
+(ours 15.6 at 23.4), q20 9.1/30.4 (ours 19.1/30.7), q50 18.3/39.7 (ours
+28.0/39.3): its finer cells leave the white page to the tree's large
+leaves. At q0 the first line of text turns bluish grey in both (tolerance
+160 takes a recent colour of another hue).
+
+The tolerance at q0 down to 128 (2026-11-17, the user's call; 120 at q4):
+the text page as a JPEG q0 10.6 -> 10.9 KB, 18.0 -> 20.1 dB; 6.jpg 15.6 ->
+15.7 KB, 23.4 -> 24.7 dB; GB82-SC q0 0.0608 -> 0.0628 bits a pixel, 25.1 ->
+26.6 dB. A line of black text after a grey one still takes the grey (about
+80 levels lighter: within any tolerance from 96 on). Two encoder-side
+fixes, dropped: the nearest of the recent colours within the tolerance
+instead of the first (their indices cost the same) made single letters
+bluish all over the page (a JPEG's grey edges are nearest to that grey);
+a hue check (R-G and B-G within the tolerance over 8, 4 or 2) took the
+blue out but left the grey, for +50-115% bytes on 6.jpg (the JPEG's
+chroma noise).
+
+-textnn only marks cells now (the user's call): its cells take the
+quality's tolerance as the screen tiles do (exact at q99, with -noblend,
+or as -screen=T sets). 6.jpg q0 5.4 KB at 23.1 dB, q20 9.1/30.4, q50
+18.3/39.7 (as the temporary build above).
+Back to 160 at q0 (the user's call: the bluish line does not matter).
+
+The text network fine-tuned (2026-11-17, the user's call: change the
+values in every layer, nothing else; details in docs/TEXTNN.md): held-out
+real cells false positives 6.8% -> 1.6%, recall 94.6% -> 97.9%. Heavier
+photo negatives alone (x3, x6) cut the false positives to 2.2-2.5% but
+lost windows95 (dithered 16-colour UI read as photo: 60 -> 33 dB) until it
+went into the training set. With -textnn against our detector: lower
+qualities better on mixed content (q0 0.0345 against 0.0514 bits a pixel,
+q16 0.068/0.085 at the same quality; 6.jpg q20 8.5 KB against 19.1),
+higher ones worse (GB82-SC q93 46.0 dB against 57.1, the mixed q93 42.4
+against 46.9: flat cells are never the network's, the tree blurs beside
+them), photos still dearer (Kodak q8 +30%, q20 +11%), the text page 5.jpg
+q20 18.3 KB against 16.8.
+Then with the screens inverted and turned by -5 to 6 degrees too (the
+user's idea): inverted screens' recall 96.6% -> 99.4% (the original 98.4),
+turned ones about the same (96.3 -> 96.5; the original 97.3); in the codec
+inverted GB82-SC BD-rate against our detector -1.4% -> -3.2%, the rest as
+before, Kodak q8 +3%. Installed.
+
+Flat cells beside the network's (2026-11-17, the user saw a smear inside a
+white play button on 6.jpg): the network never scores flat cells, so a
+flat cell between marked ones went to the tree, whose smooth patch between
+its neighbours drew a dark smear in it; the grounds beside letters blurred
+into them the same way. The flat cells (range at most 5) of a one-cell
+ring around the network's cells are ours now: the button clean; GB82-SC
+BD-rate -0.65% (q93 46.1 -> 47.1 dB), the mixed screens -1.8%, Kodak q8
++4% (halos of false positives), 6.jpg q20 9.0 -> 10.2 KB at the same
+30.5 dB.
+
+The network's cells labelled by the codec (2026-11-17): every training
+picture coded all ours and all tree at q16 and q32, each cell's error +
+lambda x bits compared (ours: the -log2 p of the symbols of its pixels;
+the tree: its bytes spread evenly over its leaves; lambda the picture's
+tree slope between q-6 and q+6), a cell labelled where both qualities
+agree. On photos the tree wins nearly everywhere (Kodak: ours in 1-4% of
+the cells); on screens ours mostly, the tree in 10-40% (gradients,
+wallpaper, part of the antialiased text in a JPEG). Trained on these
+labels alone: photos clean (Kodak q8 0.061 bits a pixel, no network
+0.055), but GB82-SC BD-rate +21% (windows95 lossless lost again, windows
+-4 dB at q56): the per-cell split of the tree's bits is too rough for
+screens. Kept: the codec labels of the photos only (Kodak 1-16 and 20
+GB82 photos, as PNG and as JPEG at 80, about 90 000 cells) added to the
+tile labels of the screens: held-out photo cells false positives 1.7% ->
+0.7%, screens' recall 97.1% -> 96.2%; in the codec GB82-SC -0.5%, the
+mixed screens -4.2%, Kodak q8/q20/q42 0.077/0.159/0.560 -> 0.062/0.145/
+0.537 bits a pixel (no network 0.055/0.138/0.528), 6.jpg q20 10.2 -> 9.5
+KB at 30.5 dB. Installed.
+
+The network trained on all the user's screenshots and downloads (2026-11-18,
+the user's call): 18 642 pictures (with Kodak, GB82 and GB82-SC), each as
+is, inverted, blurred (3x3 binomial) and both, labelled where the codec
+(ours or the tree cheaper at q16 and q32) and the tile rule agree, the
+inverted and blurred ones with the labels of the original: 172 million
+cells, 2% of them used. Held-out cells (40 of the user's pictures and the
+public held-out ones): false positives 1.56% -> 1.55%, recall 95.4% ->
+98.3%. In the codec against the installed weights: GB82-SC +0.3%, the
+mixed screens +0.7%, inverted GB82-SC +0.8%, Kodak q8 0.062 -> 0.067 bits a
+pixel; the user's 39 held-out pictures q8/q20/q42 -2.4%/-1.8%/-0.4% bytes
+at -0.02 to -0.08 dB: a tie, not installed. The finding: on those 39
+pictures -textnn against our detector 409/604/1444 KB against
+611/843/1703 KB, at 25.1/28.3/33.8 dB against 25.3/28.2/33.2: a third,
+a quarter and a sixth smaller.
+Installed after all at the user's call (with the flat-cell halo off for
+now).
+
+Flat cells inside the network's marks (2026-11-18). Scoring flat cells
+beside structured ones (the network sees its neighbours' features) filled
+the insides of drawn play buttons (73% against 1.4%) but, with weights
+never trained on flat cells, marked smooth dark grounds in a JPEG (6.jpg:
+1135 flat cells among 2604 marked); icon scenes in the synthetic set did
+not change the chosen weights. Reverted; instead a flat cell (range at most
+5) between marked ones left and right or above and below, or with 5 of its
+8 neighbours marked, is marked, four passes (wider insides): 6.jpg's play
+button whole and the lens body clean, q20 8.3 KB at 30.6 dB; Kodak q8/q20/
+q42 0.065/0.148/0.548 bits a pixel (with the ring of the halo 0.067/0.150/
+0.550), GB82-SC and the mixed screens as with the halo, q93 46.3 dB (47.1).

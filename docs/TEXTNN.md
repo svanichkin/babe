@@ -3,8 +3,10 @@
 `-textnn` adds a trained early-exit classifier to the current BSM4 `-smooth`
 encoder. It does not read characters. Each 8×8 cell gets a score from 0 to
 255 for text/line-graphics-like structure. A score of at least 160 sends a
-complete cell to the existing exact RGB cell-colour coder; the remaining
-area uses the photo tree. The RGB cell coder also preserves partial border
+complete cell to the existing RGB cell-colour coder, which codes it within
+the tolerance of the quality as it does screen tiles (exact at q99, or with
+`-noblend`; `-screen=T` sets the tolerance); the remaining area uses the
+photo tree. The network only marks the cells. The RGB cell coder also preserves partial border
 cells. The decoder needs no neural model or new format.
 
 ```sh
@@ -58,9 +60,9 @@ No extra runtime libraries, Python packages, GPU, CGO or model downloads are
 needed. `-textnn` is opt-in and takes precedence over automatic screen/hybrid
 selection for this layer. It requires current `-smooth` (not BSM2/BSM3).
 q100 continues to use the existing lossless path. Selected RGB cells are
-restored after smoothing, grain and curves. Because selected cells are
-coded exactly, false positives can enlarge files; a faster detector alone
-does not guarantee faster total encoding.
+restored after smoothing, grain and curves. False positives move photo
+cells to the cell-colour coder and can enlarge files; a faster detector
+alone does not guarantee faster total encoding.
 
 ## Training and validation
 
@@ -170,3 +172,36 @@ its q20 output measures 8052/4651/2373 bytes. On the supplied text page the
 map selects 5443/5430/5402 of 8544 cells, but counts alone cannot establish
 whether particular letters are preserved. Inspect the overlay before choosing
 an aggressive threshold.
+
+## Fine-tuning on real screens and photos (2026-11-17)
+
+The installed weights continue from the model above, every layer changed,
+the architecture and features the same; its two dead hidden units (all
+weights zero) were given small random weights first. Besides the synthetic
+scenes, the training set has real cells labelled automatically: every
+non-flat cell of Kodak 1-16 and of 20 GB82 photos negative (600 a picture);
+from eight GB82-SC screens (as PNG and as JPEG at quality 55, 75 and 90),
+the cells of 64x64 tiles with under 25% photo-like cells positive and of
+tiles with 60% or more negative. Real samples count five times; Adam at
+0.003, 40 epochs, the model kept by the balanced error on held-out real
+cells (Kodak 17-24, five GB82 photos, GB82-SC graph and terminal).
+
+At 160 on those held-out real cells: false positives 6.8% -> 1.6% of the
+photo cells, recall on screens 94.6% -> 97.9%. The synthetic overlay
+recall falls (53% -> 41%): small text drawn over photographs is found less
+often. In the codec (-textnn, cells coded with the quality's tolerance):
+Kodak q8/q20/q42 0.132/0.210/0.663 -> 0.072/0.154/0.551 bits a pixel
+(without -textnn 0.055/0.138/0.528); GB82-SC BD-rate -1.8%, the mixed
+screens with photos -11%. The tool is `cmd/finetunetextmap`; `cmd/labeltextmap` labels cells by the
+codec (which of our coder and the tree is cheaper).
+
+The screens also go in inverted (255 - luma, as PNG and as JPEG at 75)
+and turned by -5 to 6 degrees (bilinear; each cell labelled by the source
+cell under its centre). Held-out screens inverted: recall 98.4% (the
+original model), 96.6% (fine-tuned without them), 99.4% (with them);
+turned by 4 and -2 degrees 97.3%, 96.3%, 96.5% (slight turns were never a
+problem: the cell features hardly change). False positives on photo cells
+1.7%, recall on screens 97.1%. In the codec, GB82-SC inverted: BD-rate
+against our detector -0.3% (original), -1.4%, -3.2% (installed); GB82-SC
+and the mixed screens as before; Kodak q8 0.074 bits a pixel (0.072
+without the turned and inverted screens).

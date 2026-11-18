@@ -140,6 +140,23 @@ func Features(src []byte, stride, w, h, x0, y0 int) Cell {
 
 func abs(x int) int { m := x >> 31; return (x ^ m) - m }
 
+// Scored reports whether cell (x, y) gets a score: a cell with structure,
+// or a flat or planar one beside such a cell (the inside of a button or of
+// a large letter, which only its neighbours tell from a photo's sky).
+func Scored(cells []Cell, cols, rows, x, y int) bool {
+	if !cells[y*cols+x].Skip {
+		return true
+	}
+	for yy := max(0, y-1); yy <= min(rows-1, y+1); yy++ {
+		for xx := max(0, x-1); xx <= min(cols-1, x+1); xx++ {
+			if !cells[yy*cols+xx].Skip {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Input adds context from neighbouring cells without rescanning their pixels.
 func Input(cells []Cell, cols, rows, x, y int) (v [Inputs]int8) {
 	copy(v[:], cells[y*cols+x].F[:])
