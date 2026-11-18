@@ -3,27 +3,37 @@
 package classic
 
 //go:noescape
-func lerp2NEON(r0, r1 *uint16, o *byte, w0, w1 uint32, n int)
+func vsumNEON(rows **byte, wts *uint16, k int, dst *uint16, n int)
 
 //go:noescape
-func lerp3NEON(r0, r1, r2 *uint16, o *byte, w0, w1, w2 uint32, n int)
+func interleave3NEON(o, a, b, c *byte, n int)
 
-// lerp2 mixes two rows into o (lerp2Go), 16 bytes at a time.
-func lerp2(r0, r1 []uint16, o []byte, w0, w1 uint32) {
-	n := len(o) &^ 15
-	if n > 0 {
-		_, _ = r0[n-1], r1[n-1]
-		lerp2NEON(&r0[0], &r1[0], &o[0], w0, w1, n)
+// vsum sums the weighted rows into dst (vsumGo), 16 values at a time.
+func vsum(rows [][]byte, wts []uint16, dst []uint16) {
+	n := len(dst) &^ 15
+	if n > 0 && len(rows) <= len(vsumPtrs{}) {
+		var p vsumPtrs
+		for j, r := range rows {
+			p[j] = &r[:n][0]
+		}
+		_ = wts[len(rows)-1]
+		vsumNEON(&p[0], &wts[0], len(rows), &dst[0], n)
+	} else {
+		n = 0
 	}
-	lerp2Go(r0, r1, o, w0, w1, n)
+	vsumGo(rows, wts, dst, n)
 }
 
-// lerp3 mixes three rows into o (lerp3Go), 16 bytes at a time.
-func lerp3(r0, r1, r2 []uint16, o []byte, w0, w1, w2 uint32) {
-	n := len(o) &^ 15
+// vsumPtrs holds the rows of one vsum: Say's coarsest cells take 13 at most
+// on a 1280x720 picture.
+type vsumPtrs [32]*byte
+
+// interleave3 packs the planes into o (interleave3Go), 16 pixels at a time.
+func interleave3(o, a, b, c []byte) {
+	n := len(o) / 3 &^ 15
 	if n > 0 {
-		_, _, _ = r0[n-1], r1[n-1], r2[n-1]
-		lerp3NEON(&r0[0], &r1[0], &r2[0], &o[0], w0, w1, w2, n)
+		_, _, _, _ = o[3*n-1], a[n-1], b[n-1], c[n-1]
+		interleave3NEON(&o[0], &a[0], &b[0], &c[0], n)
 	}
-	lerp3Go(r0, r1, r2, o, w0, w1, w2, n)
+	interleave3Go(o, a, b, c, n)
 }

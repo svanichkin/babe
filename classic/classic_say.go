@@ -64,10 +64,11 @@ type areaTaps struct {
 // cost as much in the collector as the work.
 type sayScratch struct {
 	yp, cbp, crp, out, glyphs []byte
-	tmp                       []uint16
-	rows                      [sayBands][]byte   // a row buffer per band
-	accs                      [sayBands][]uint32 // vpass's sums per band
-	rgb                       [][2][3]byte
+	vacc                      [sayBands][3][]uint16 // a band's rows summed down, per plane
+	rows                      [sayBands][]uint32    // a band's row of cell pixels (RGBA)
+	vrows                     [sayBands][][]byte    // a band's source rows of one target row
+	vwts                      [sayBands][]uint16    // and their weights
+	rgb                       [][2]uint32           // a cell's background and foreground, RGBA
 	tx, ty                    areaTaps
 	encs                      [4]*say.Encoder // per stripe, restarted for each picture
 }
@@ -105,83 +106,6 @@ func (t *areaTaps) set(src, dst int) {
 	}
 }
 
-// hpass averages one packed three-channel row along t into o (3·t.dst
-// values, 8.8 fixed point).
-func (t *areaTaps) hpass(row []byte, o []uint16) {
-	idx, wt := t.idx, t.wt
-	switch t.k {
-	case 1:
-		for d := range t.dst {
-			i := 3 * int(idx[d])
-			p, c := row[i:i+3:i+3], o[3*d:3*d+3:3*d+3]
-			c[0], c[1], c[2] = uint16(p[0])<<8, uint16(p[1])<<8, uint16(p[2])<<8
-		}
-	case 2:
-		for d := range t.dst {
-			i, j := 3*int(idx[2*d]), 3*int(idx[2*d+1])
-			w0, w1 := wt[2*d], wt[2*d+1]
-			p, q, c := row[i:i+3:i+3], row[j:j+3:j+3], o[3*d:3*d+3:3*d+3]
-			c[0] = uint16(w0*uint32(p[0]) + w1*uint32(q[0]))
-			c[1] = uint16(w0*uint32(p[1]) + w1*uint32(q[1]))
-			c[2] = uint16(w0*uint32(p[2]) + w1*uint32(q[2]))
-		}
-	case 3:
-		for d := range t.dst {
-			i, j, l := 3*int(idx[3*d]), 3*int(idx[3*d+1]), 3*int(idx[3*d+2])
-			w0, w1, w2 := wt[3*d], wt[3*d+1], wt[3*d+2]
-			p, q, r, c := row[i:i+3:i+3], row[j:j+3:j+3], row[l:l+3:l+3], o[3*d:3*d+3:3*d+3]
-			c[0] = uint16(w0*uint32(p[0]) + w1*uint32(q[0]) + w2*uint32(r[0]))
-			c[1] = uint16(w0*uint32(p[1]) + w1*uint32(q[1]) + w2*uint32(r[1]))
-			c[2] = uint16(w0*uint32(p[2]) + w1*uint32(q[2]) + w2*uint32(r[2]))
-		}
-	default:
-		k := t.k
-		for d := range t.dst {
-			var a0, a1, a2 uint32
-			for j := d * k; j < (d+1)*k; j++ {
-				i, w := 3*int(idx[j]), wt[j]
-				p := row[i : i+3 : i+3]
-				a0, a1, a2 = a0+w*uint32(p[0]), a1+w*uint32(p[1]), a2+w*uint32(p[2])
-			}
-			c := o[3*d : 3*d+3 : 3*d+3]
-			c[0], c[1], c[2] = uint16(a0), uint16(a1), uint16(a2)
-		}
-	}
-}
-
-// vpass averages the rows of tmp (t.src rows of n values) along t into out
-// (t.dst rows of n bytes).
-func (t *areaTaps) vpass(tmp []uint16, n int, out []byte, acc []uint32) {
-	row := func(y int32) []uint16 { return tmp[int(y)*n : int(y+1)*n] }
-	idx, wt := t.idx, t.wt
-	for d := range t.dst {
-		o := out[d*n : (d+1)*n]
-		switch t.k {
-		case 1:
-			r := row(idx[d])[:len(o)]
-			for i := range o {
-				o[i] = byte((uint32(r[i]) + 1<<7) >> 8)
-			}
-		case 2:
-			lerp2(row(idx[2*d]), row(idx[2*d+1]), o, wt[2*d], wt[2*d+1])
-		case 3:
-			lerp3(row(idx[3*d]), row(idx[3*d+1]), row(idx[3*d+2]), o, wt[3*d], wt[3*d+1], wt[3*d+2])
-		default:
-			acc = acc[:len(o)]
-			clear(acc)
-			for j := d * t.k; j < (d+1)*t.k; j++ {
-				r, w := row(idx[j])[:len(acc)], wt[j]
-				for i, v := range r {
-					acc[i] += w * uint32(v)
-				}
-			}
-			for i, a := range acc {
-				o[i] = byte((a + 1<<15) >> 16)
-			}
-		}
-	}
-}
-
 // sayStripeCells is about the most cells a stripe takes: Say's time
 // follows its cells (0.12 us a cell to encode, 0.06 to decode), and below
 // it a stripe's own palette and broken context cost more than they save.
@@ -201,35 +125,89 @@ func band(b, n, rows int) (lo, hi int) {
 	return b * rows / n, (b + 1) * rows / n
 }
 
-// resample averages a packed three-channel picture of sw x sh into dw x dh
-// pixels (each the mean of the source area it covers), its rows given by
-// srcRow (y, a buffer of 3·sw bytes to fill or ignore): rows first into 8.8
-// fixed point, then columns, in integers, both in row bands at once. The
+// resample averages the planes of a sw x sh picture into dw x dh pixels of
+// Say's three bytes (each the mean of the source area it covers): down the
+// columns first, each target row the weighted sum of its source rows (8.8
+// fixed point, whole rows at once: vsum), then along the row (in integers,
+// both exact, so the order changes nothing), in row bands at once. The
 // result is z.out.
-func (z *sayScratch) resample(sw, sh, dw, dh int, srcRow func(y int, buf []byte) []byte) []byte {
+func (z *sayScratch) resample(planes [3][]byte, sw, sh, dw, dh int) []byte {
 	z.tx.set(sw, dw)
 	z.ty.set(sh, dh)
-	z.tmp = grow(z.tmp, 3*dw*sh)
-	n := 3 * dw
-	for b := range z.rows {
-		z.rows[b] = grow(z.rows[b], 3*sw)
-		z.accs[b] = grow(z.accs[b], n)
+	z.out = grow(z.out, 3*dw*dh)
+	for b := range sayBands {
+		for c := range 3 {
+			z.vacc[b][c] = grow(z.vacc[b][c], sw)
+		}
+		z.vrows[b] = grow(z.vrows[b], z.ty.k)
+		z.vwts[b] = grow(z.vwts[b], z.ty.k)
 	}
 	runParallel(sayBands, true, func(b int) {
-		lo, hi := band(b, sayBands, sh)
-		for y := lo; y < hi; y++ {
-			z.tx.hpass(srcRow(y, z.rows[b]), z.tmp[y*n:(y+1)*n])
+		lo, hi := band(b, sayBands, dh)
+		ty, rows, wts, acc := &z.ty, z.vrows[b], z.vwts[b], &z.vacc[b]
+		for d := lo; d < hi; d++ {
+			// Taps of weight 0 (a target taking fewer source rows) left out.
+			k := 0
+			for j := d * ty.k; j < (d+1)*ty.k; j++ {
+				if ty.wt[j] != 0 {
+					wts[k] = uint16(ty.wt[j])
+					k++
+				}
+			}
+			for c, pl := range planes {
+				k = 0
+				for j := d * ty.k; j < (d+1)*ty.k; j++ {
+					if ty.wt[j] != 0 {
+						y := int(ty.idx[j])
+						rows[k] = pl[y*sw : (y+1)*sw]
+						k++
+					}
+				}
+				vsum(rows[:k], wts[:k], acc[c])
+			}
+			z.tx.hsum3(acc, z.out[3*dw*d:3*dw*(d+1)])
 		}
 	})
-	z.out = grow(z.out, n*dh)
-	runParallel(sayBands, true, func(b int) {
-		lo, hi := band(b, sayBands, dh)
-		t := z.ty
-		t.idx, t.wt = t.idx[lo*t.k:hi*t.k], t.wt[lo*t.k:hi*t.k]
-		t.dst = hi - lo
-		t.vpass(z.tmp, n, z.out[lo*n:hi*n], z.accs[b])
-	})
 	return z.out
+}
+
+// hsum3 averages three rows of 8.8 fixed point values along t into o, Say's
+// three bytes a pixel (rounded: the sums of both passes over 2^16).
+func (t *areaTaps) hsum3(acc *[3][]uint16, o []byte) {
+	a, b, c := acc[0][:t.src], acc[1][:t.src], acc[2][:t.src]
+	idx, wt := t.idx[:t.dst*t.k], t.wt[:t.dst*t.k]
+	const half = 1 << 15
+	switch t.k {
+	case 2:
+		for d := range t.dst {
+			i, j := idx[2*d], idx[2*d+1]
+			w0, w1 := wt[2*d], wt[2*d+1]
+			p := o[3*d : 3*d+3 : 3*d+3]
+			p[0] = byte((w0*uint32(a[i]) + w1*uint32(a[j]) + half) >> 16)
+			p[1] = byte((w0*uint32(b[i]) + w1*uint32(b[j]) + half) >> 16)
+			p[2] = byte((w0*uint32(c[i]) + w1*uint32(c[j]) + half) >> 16)
+		}
+	case 3:
+		for d := range t.dst {
+			i, j, l := idx[3*d], idx[3*d+1], idx[3*d+2]
+			w0, w1, w2 := wt[3*d], wt[3*d+1], wt[3*d+2]
+			p := o[3*d : 3*d+3 : 3*d+3]
+			p[0] = byte((w0*uint32(a[i]) + w1*uint32(a[j]) + w2*uint32(a[l]) + half) >> 16)
+			p[1] = byte((w0*uint32(b[i]) + w1*uint32(b[j]) + w2*uint32(b[l]) + half) >> 16)
+			p[2] = byte((w0*uint32(c[i]) + w1*uint32(c[j]) + w2*uint32(c[l]) + half) >> 16)
+		}
+	default:
+		k := t.k
+		for d := range t.dst {
+			var s0, s1, s2 uint32 = half, half, half
+			for j := d * k; j < (d+1)*k; j++ {
+				i, w := idx[j], wt[j]
+				s0, s1, s2 = s0+w*uint32(a[i]), s1+w*uint32(b[i]), s2+w*uint32(c[i])
+			}
+			p := o[3*d : 3*d+3 : 3*d+3]
+			p[0], p[1], p[2] = byte(s0>>16), byte(s1>>16), byte(s2>>16)
+		}
+	}
 }
 
 // encode codes img as Say's cells of about 4s x 8s.
@@ -239,18 +217,11 @@ func (z *sayScratch) resample(sw, sh, dw, dh int, srcRow func(y int, buf []byte)
 func (z *sayScratch) encode(img image.Image, s float64, direct bool) ([]byte, error) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	// The picture as packed Y, Cb, Cr (Say's input), then brought to the
-	// cells' pixels: the averaging is linear, the same in RGB.
+	// The picture as planes of Y, Cb, Cr, brought to the cells' pixels as
+	// Say's packed three bytes: the averaging is linear, the same in RGB.
 	z.yp, z.cbp, z.crp = grow(z.yp, w*h), grow(z.cbp, w*h), grow(z.crp, w*h)
 	yp, cbp, crp := z.yp, z.cbp, z.crp
 	extractYCbCrPlanesIntoSerial(img, yp, cbp, crp)
-	pack := func(y int, buf []byte) []byte {
-		for x := range w {
-			i, p := y*w+x, buf[3*x:3*x+3:3*x+3]
-			p[0], p[1], p[2] = yp[i], cbp[i], crp[i]
-		}
-		return buf
-	}
 	cols, rows := sayGrid(w, h, s)
 	cw, ch := 4*cols, 8*rows
 	var data []byte
@@ -259,9 +230,7 @@ func (z *sayScratch) encode(img image.Image, s float64, direct bool) ([]byte, er
 		z.out = grow(z.out, 3*w*h)
 		runParallel(sayBands, true, func(b int) {
 			lo, hi := band(b, sayBands, h)
-			for y := lo; y < hi; y++ {
-				pack(y, z.out[3*y*w:3*(y+1)*w])
-			}
+			interleave3(z.out[3*lo*w:3*hi*w], yp[lo*w:hi*w], cbp[lo*w:hi*w], crp[lo*w:hi*w])
 		})
 		data = z.out
 	case direct:
@@ -284,7 +253,7 @@ func (z *sayScratch) encode(img image.Image, s float64, direct bool) ([]byte, er
 		})
 		data = z.out
 	default:
-		data = z.resample(w, h, cw, ch, pack)
+		data = z.resample([3][]byte{yp, cbp, crp}, w, h, cw, ch)
 	}
 	n := sayStripes(cols, rows)
 	frames := make([][]byte, n)
@@ -370,52 +339,50 @@ func (z *sayScratch) decode(data []byte, nearest bool) (*image.RGBA, error) {
 		}
 		cols, rows = f.Cols, rows+f.Rows
 	}
-	// Each cell's glyph and two colours in RGB, once, the stripes one
-	// after another.
+	// Each cell's glyph and two colours as RGBA words, once, the stripes
+	// one after another.
 	z.glyphs = grow(z.glyphs, cols*rows)
 	z.rgb = grow(z.rgb, cols*rows)
 	at := make([]int, n)
 	for k := 1; k < n; k++ {
 		at[k] = at[k-1] + frames[k-1].Cols*frames[k-1].Rows
 	}
+	rgba := func(c []byte) uint32 {
+		r, g, b := color.YCbCrToRGB(c[0], c[1], c[2])
+		return uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 255<<24
+	}
 	runParallel(n, true, func(k int) {
 		tf := frames[k]
 		copy(z.glyphs[at[k]:], tf.Glyphs[:tf.Cols*tf.Rows])
 		for i := range tf.Cols * tf.Rows {
-			c := &z.rgb[at[k]+i]
-			f, b := tf.FgYCbCr[3*i:3*i+3:3*i+3], tf.BgYCbCr[3*i:3*i+3:3*i+3]
-			c[0][0], c[0][1], c[0][2] = color.YCbCrToRGB(b[0], b[1], b[2])
-			c[1][0], c[1][1], c[1][2] = color.YCbCrToRGB(f[0], f[1], f[2])
+			z.rgb[at[k]+i] = [2]uint32{rgba(tf.BgYCbCr[3*i : 3*i+3]), rgba(tf.FgYCbCr[3*i : 3*i+3])}
 		}
 	})
 	cw, ch := cols*4, rows*8
-	// cellRow draws row y of the cells' pixels (packed RGB) into buf.
-	cellRow := func(y int, buf []byte) []byte {
+	// cellRow draws row y of the cells' pixels into buf.
+	cellRow := func(y int, buf []uint32) {
 		cy, py := y/8, y%8
-		for cx := range cols {
-			i := cy*cols + cx
-			nib := sayPatterns[z.glyphs[i]] >> (28 - 4*py) & 15
-			two := &z.rgb[i]
-			o := buf[12*cx : 12*cx+12 : 12*cx+12]
-			for px := range 4 {
-				c := &two[nib>>(3-px)&1]
-				o[3*px], o[3*px+1], o[3*px+2] = c[0], c[1], c[2]
-			}
+		glyphs, two := z.glyphs[cy*cols:(cy+1)*cols], z.rgb[cy*cols:(cy+1)*cols]
+		for cx, g := range glyphs {
+			nib := sayPatterns[g] >> (28 - 4*py) & 15
+			c := &two[cx]
+			o := buf[4*cx : 4*cx+4 : 4*cx+4]
+			o[0], o[1], o[2], o[3] = c[nib>>3], c[nib>>2&1], c[nib>>1&1], c[nib&1]
 		}
-		return buf
 	}
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	// Each pixel repeated (the cells' look), a row of cells' pixels drawn
-	// once.
+	// Each pixel repeated (the cells' look): a row of cells' pixels drawn
+	// once, a picture row that repeats the one above copied.
 	xs := make([]int, w)
 	for x := range w {
-		xs[x] = 3 * (x * cw / w)
+		xs[x] = x * cw / w
 		if nearest {
-			xs[x] = 3 * ((2*x + 1) * cw / (2 * w))
+			xs[x] = (2*x + 1) * cw / (2 * w)
 		}
 	}
+	same := cw == w && !nearest // the cells' pixels are the picture's
 	for b := range z.rows {
-		z.rows[b] = grow(z.rows[b], 3*cw)
+		z.rows[b] = grow(z.rows[b], cw)
 	}
 	runParallel(sayBands, true, func(b int) {
 		lo, hi := band(b, sayBands, h)
@@ -425,14 +392,21 @@ func (z *sayScratch) decode(data []byte, nearest bool) (*image.RGBA, error) {
 			if nearest {
 				sy = (2*y + 1) * ch / (2 * h)
 			}
-			if sy != last {
-				cellRow(sy, row)
-				last = sy
-			}
 			o := out.Pix[y*out.Stride : y*out.Stride+4*w]
+			if sy == last {
+				copy(o, out.Pix[(y-1)*out.Stride:])
+				continue
+			}
+			cellRow(sy, row)
+			last = sy
+			if same {
+				for x, c := range row[:w] {
+					binary.LittleEndian.PutUint32(o[4*x:], c)
+				}
+				continue
+			}
 			for x, sx := range xs {
-				p, q := row[sx:sx+3:sx+3], o[4*x:4*x+4:4*x+4]
-				q[0], q[1], q[2], q[3] = p[0], p[1], p[2], 255
+				binary.LittleEndian.PutUint32(o[4*x:], row[sx])
 			}
 		}
 	})
