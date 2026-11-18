@@ -33,8 +33,7 @@ func codecs() []codec {
 	return append([]codec{
 		newBabe("Babe smooth", true, true),
 		newBabe("Babe smooth, no text network", true, false),
-		newBabe("Babe classic", false, false),
-		&glyphClassic{label: "Babe classic + Say"},
+		&glyphClassic{label: "Babe classic + Say"}, // the classic mode as BabeCam's
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
 			enc: func(q int, src, dst string) []string {
