@@ -257,6 +257,14 @@ func glyphCandidates() ([]uint32, []int) {
 // covering most of it, which held in about one cell in nine and was then drawn
 // in those two exact colours, cost a third of the encoder's time.
 func findCharDataBlock(block *cellBlock, flags int) CharData {
+	pattern, codePoint := nearestGlyph(cellMask(block), flags)
+	return createCharDataBlock(block, codePoint, pattern)
+}
+
+// cellMask splits a cell along its widest channel (the first wins a tie)
+// at the middle of its range: the pixels above it set, raster order from
+// the top bit.
+func cellMask(block *cellBlock) uint32 {
 	minY, minCb, minCr := uint32(255), uint32(255), uint32(255)
 	maxY, maxCb, maxCr := uint32(0), uint32(0), uint32(0)
 	for _, px := range block {
@@ -265,7 +273,6 @@ func findCharDataBlock(block *cellBlock, flags int) CharData {
 		minCb, maxCb = min(minCb, cb), max(maxCb, cb)
 		minCr, maxCr = min(minCr, cr), max(maxCr, cr)
 	}
-	// Widest channel; the first wins a tie.
 	shift, lo, span := uint(16), minY, maxY-minY
 	if maxCb-minCb > span {
 		shift, lo, span = 8, minCb, maxCb-minCb
@@ -282,15 +289,18 @@ func findCharDataBlock(block *cellBlock, flags int) CharData {
 		}
 		bitsVal = bitsVal<<1 | bit
 	}
+	return bitsVal
+}
 
+// nearestGlyph is the glyph closest to a cell's mask: the fewest pixels
+// differing, as it is or inverted (32 minus the difference), in that order;
+// the first wins a tie and an exact match cannot be beaten. The colours are
+// the averages under the glyph's set and clear bits, so an inverted match
+// needs nothing more.
+func nearestGlyph(bitsVal uint32, flags int) (uint32, int) {
 	bestDiff := 32
 	bestPattern := uint32(0x0000ffff)
 	codePoint := 0x2584
-
-	// Each glyph is tried as is and inverted (32 minus the difference), in
-	// that order; an exact match cannot be beaten. The colours are the
-	// averages under the glyph's set and clear bits, so an inverted match
-	// needs nothing more.
 	if flags == 0 {
 		patterns, codes := glyphCandidates()
 		for i, pattern := range patterns {
@@ -322,8 +332,29 @@ func findCharDataBlock(block *cellBlock, flags int) CharData {
 			}
 		}
 	}
+	return bestPattern, codePoint
+}
 
-	return createCharDataBlock(block, codePoint, bestPattern)
+// glyphCache remembers nearestGlyph's answers (flags 0) by mask, a
+// direct-mapped table: a camera's cells repeat their masks (flat cells,
+// the same edges), and an answer depends on the mask alone.
+type glyphCache struct {
+	key     [glyphCacheSize]uint64 // 1<<32 | mask; 0: empty
+	pattern [glyphCacheSize]uint32
+	code    [glyphCacheSize]int32
+}
+
+const glyphCacheSize = 1 << 12
+
+func (c *glyphCache) nearest(mask uint32) (uint32, int) {
+	h := (mask * 2654435761) >> (32 - 12)
+	k := 1<<32 | uint64(mask)
+	if c.key[h] == k {
+		return c.pattern[h], int(c.code[h])
+	}
+	p, cp := nearestGlyph(mask, 0)
+	c.key[h], c.pattern[h], c.code[h] = k, p, int32(cp)
+	return p, cp
 }
 
 var (
@@ -469,6 +500,14 @@ type Encoder struct {
 	forceBW            bool
 	maxFPS             int
 	mirror             bool
+
+	// codeIdx holds a colour code's index in the palette (codeIndices),
+	// codeGen<<8 | index; an entry of another generation is empty, so a new
+	// palette clears the table by advancing codeGen.
+	codeIdx []uint32
+	codeGen uint32
+
+	glyphCache *[2]glyphCache // per worker of buildCellData, kept by Restart
 }
 
 var defaultEncoder = NewEncoder(false, defaultKeyframeInterval, 0, false)
@@ -822,8 +861,8 @@ func (e *Encoder) encodeCells(glyphs []byte, fgColors, bgColors []paletteColor, 
 		bgIdx := ensureByteSlice(&e.bgIdx, totalCells)
 
 		e.match.reserve(2 * totalCells)
-		misses := assignPaletteIndices(fgColors, e.lastPalette, &e.match, fgIdx, paletteReuseColorErrorTolerance)
-		misses += assignPaletteIndices(bgColors, e.lastPalette, &e.match, bgIdx, paletteReuseColorErrorTolerance)
+		misses := e.codeIndices(fgColors, fgIdx, paletteReuseColorErrorTolerance)
+		misses += e.codeIndices(bgColors, bgIdx, paletteReuseColorErrorTolerance)
 		e.paletteMissRatio = 0
 		if totalCells > 0 {
 			e.paletteMissRatio = float64(misses) / float64(2*totalCells)
@@ -906,7 +945,7 @@ func (e *Encoder) encodeCells(glyphs []byte, fgColors, bgColors []paletteColor, 
 		if frameType == frameTypeKey {
 			e.rcFrame.palette(c, paletteCodes(e.lastPalette))
 		}
-		e.rcFrame.cells(c, glyphs[:totalCells], finalFgIdx, finalBgIdx, cols)
+		e.rcFrame.encodeCells(&e.rcEnc, glyphs[:totalCells], finalFgIdx, finalBgIdx, cols)
 	}
 	out = append(out, e.rcEnc.finish()...)
 	e.payloadBuf = out
@@ -1042,6 +1081,7 @@ func (e *Encoder) storePalette(palette []paletteColor) {
 		e.lastPaletteExpanded[i] = expandPaletteEntry(c)
 	}
 	e.match.reset(e.lastPaletteExpanded)
+	e.codeGen++ // codeIdx forgets the palette before
 }
 
 func Decode(data []byte) (*TextFrame, error) {
@@ -1051,6 +1091,7 @@ func Decode(data []byte) (*TextFrame, error) {
 // Decode decodes a frame of Encoder.Encode. A change frame without its
 // previous frame returns ErrNoBase.
 func (d *Decoder) Decode(data []byte) (*TextFrame, error) {
+	initGlyphTables() // the glyphs' range is checked below, a decoder may come first
 	if len(data) < len(PayloadMagic)+1+2+2 {
 		return nil, fmt.Errorf("payload too short")
 	}
@@ -1108,7 +1149,7 @@ func (d *Decoder) Decode(data []byte) (*TextFrame, error) {
 		} else if len(d.lastPalette) == 0 {
 			return nil, fmt.Errorf("full frame received before any keyframe palette")
 		}
-		d.rcFrame.cells(c, glyphs, fgIdx, bgIdx, cols)
+		d.rcFrame.decodeCells(&d.rcDec, glyphs, fgIdx, bgIdx, cols)
 		d.rc.valid = false // the encoder restarts its change model here too
 	}
 
@@ -1259,6 +1300,9 @@ func (e *Encoder) buildCellData(frame Frame, cols, rows int, bw bool) ([]byte, [
 
 	memo := &e.cellMemo
 	memo.resize(totalCells)
+	if e.glyphCache == nil {
+		e.glyphCache = new([2]glyphCache)
+	}
 
 	// Parallel pass: compute glyphs and per-cell fg/bg colors. Two workers
 	// halve the time of a frame for the same CPU; more only add CPU (+15 %
@@ -1278,6 +1322,7 @@ func (e *Encoder) buildCellData(frame Frame, cols, rows int, bw bool) ([]byte, [
 		startRow := wIdx
 		go func(start int) {
 			defer wg.Done()
+			gc := &e.glyphCache[start]
 			var block cellBlock
 			data := frame.Data
 			for by := start; by < rows; by += workers {
@@ -1313,7 +1358,8 @@ func (e *Encoder) buildCellData(frame Frame, cols, rows int, bw bool) ([]byte, [
 						glyphs[cell], fgColors[cell], bgColors[cell] = memo.glyph[cell], memo.fg[cell], memo.bg[cell]
 						continue
 					}
-					cd := findCharDataBlock(&block, 0)
+					pattern, codePoint := gc.nearest(cellMask(&block))
+					cd := createCharDataBlock(&block, codePoint, pattern)
 					glyphs[cell] = glyphIndexOf(glyphLookup, cd.CodePoint)
 
 					fgColor := paletteColor{
@@ -1422,22 +1468,34 @@ func expandPaletteEntry(p paletteColor) [3]int {
 	}
 }
 
-// assignPaletteIndices writes the index of the nearest palette entry of each
-// colour to dst (m must be reset to palette) and returns how many colours
-// are farther than mismatchThreshold from it (-1: not counted).
-func assignPaletteIndices(colors []paletteColor, palette []paletteColor, m *paletteMatcher, dst []byte, mismatchThreshold int) int {
-	if len(colors) != len(dst) {
-		return 0
+// codeIndices writes the palette index of each of a keyframe's colours to
+// dst and returns how many colours are farther than mismatchThreshold from
+// it (-1: not counted). The palette is made of the colours' codes (Y 6
+// bits, Cb and Cr 5): a colour takes its code's entry, or, for a code the
+// palette lacks (a frame of more than 256 codes), the entry nearest the
+// code's colour, searched once per code and palette (codeIdx). Before, each
+// colour searched for the entry nearest itself: on camera frames of 160x65
+// cells 0.50 ms against 0.11, the pictures the same within 0.1 dB.
+func (e *Encoder) codeIndices(colors []paletteColor, dst []byte, mismatchThreshold int) int {
+	if len(e.codeIdx) != 1<<16 {
+		e.codeIdx = make([]uint32, 1<<16)
 	}
-	if len(palette) == 0 {
-		clear(dst)
-		return len(colors)
+	if e.codeGen == 0 || e.codeGen >= 1<<24 {
+		clear(e.codeIdx)
+		e.codeGen = 1
 	}
+	gen, tab := e.codeGen<<8, e.codeIdx
 	mismatches := 0
-	for i, color := range colors {
-		idx, dist := m.index(color)
-		dst[i] = idx
-		if mismatchThreshold >= 0 && dist > mismatchThreshold {
+	for i, c := range colors {
+		code := uint16(c[0]>>2)<<10 | uint16(quantChroma5(c[1]))<<5 | uint16(quantChroma5(c[2]))
+		t := tab[code]
+		if t&^0xff != gen {
+			idx, _ := e.match.nearest(expandCode(code))
+			t = gen | uint32(idx)
+			tab[code] = t
+		}
+		dst[i] = byte(t)
+		if mismatchThreshold >= 0 && colorDistance(e.lastPaletteExpanded[byte(t)], c) > mismatchThreshold {
 			mismatches++
 		}
 	}
@@ -1463,6 +1521,17 @@ type paletteMatcher struct {
 	shift uint32
 	gen   uint32
 	used  int
+
+	// sorted is the palette in order, packed for nearest (made again when
+	// stale).
+	sorted []sortedEntry
+	stale  bool
+}
+
+// sortedEntry is a palette entry for the search: Y, Cb, Cr and its index.
+type sortedEntry struct {
+	y, cb, cr int32
+	idx       int32
 }
 
 // reset makes m match against palette and forgets earlier answers.
@@ -1475,6 +1544,7 @@ func (m *paletteMatcher) reset(palette [][3]int) {
 	sort.SliceStable(m.order, func(a, b int) bool {
 		return palette[m.order[a]][0] < palette[m.order[b]][0]
 	})
+	m.stale = true
 	m.forget()
 }
 
@@ -1495,6 +1565,7 @@ func (m *paletteMatcher) set(palette [][3]int, idx byte) {
 	m.order = append(m.order, 0)
 	copy(m.order[at+1:], m.order[at:])
 	m.order[at] = idx
+	m.stale = true
 }
 
 // refresh finds the nearest entry anew and remembers it for c.
@@ -1570,30 +1641,54 @@ func (m *paletteMatcher) index(c paletteColor) (byte, int) {
 // nearest searches the palette. Sorted by Y, it starts at c's Y and stops
 // on each side once the Y difference alone exceeds the best distance.
 func (m *paletteMatcher) nearest(c paletteColor) (byte, int) {
-	p, o := m.palette, m.order
-	best, bestIdx := math.MaxInt, 0
-	y := int(c[0])
-	lo, hi := 0, len(o) // first entry with Y >= y
+	if m.stale {
+		m.sorted = m.sorted[:0]
+		for _, o := range m.order {
+			p := m.palette[o]
+			m.sorted = append(m.sorted, sortedEntry{int32(p[0]), int32(p[1]), int32(p[2]), int32(o)})
+		}
+		m.stale = false
+	}
+	e := m.sorted
+	y, cb, cr := int32(c[0]), int32(c[1]), int32(c[2])
+	best, bestIdx := int32(math.MaxInt32), int32(0)
+	lo, hi := 0, len(e) // first entry with Y >= y
 	for lo < hi {
 		mid := int(uint(lo+hi) >> 1)
-		if p[o[mid]][0] < y {
+		if e[mid].y < y {
 			lo = mid + 1
 		} else {
 			hi = mid
 		}
 	}
+	abs := func(v int32) int32 {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
 	// The lowest index wins a tie.
-	for j := lo; j < len(o) && p[o[j]][0]-y <= best; j++ {
-		if d := colorDistance(p[o[j]], c); d < best || d == best && int(o[j]) < bestIdx {
-			best, bestIdx = d, int(o[j])
+	for j := lo; j < len(e); j++ {
+		p := &e[j]
+		dy := p.y - y
+		if dy > best {
+			break
+		}
+		if d := dy + abs(p.cb-cb) + abs(p.cr-cr); d < best || d == best && p.idx < bestIdx {
+			best, bestIdx = d, p.idx
 		}
 	}
-	for j := lo - 1; j >= 0 && y-p[o[j]][0] <= best; j-- {
-		if d := colorDistance(p[o[j]], c); d < best || d == best && int(o[j]) < bestIdx {
-			best, bestIdx = d, int(o[j])
+	for j := lo - 1; j >= 0; j-- {
+		p := &e[j]
+		dy := y - p.y
+		if dy > best {
+			break
+		}
+		if d := dy + abs(p.cb-cb) + abs(p.cr-cr); d < best || d == best && p.idx < bestIdx {
+			best, bestIdx = d, p.idx
 		}
 	}
-	return byte(bestIdx), best
+	return byte(bestIdx), int(best)
 }
 
 func colorDistance(paletteRGB [3]int, color paletteColor) int {
@@ -1748,4 +1843,57 @@ func (e *Encoder) SetSkipEmpty(on bool) {
 
 func (e *Encoder) SetKeyframeInterval(frames int) {
 	e.keyframeInterval = max(0, frames)
+}
+
+// Restart makes the next frame of e the one a new Encoder would make (a
+// keyframe with a palette of its own, nothing of the frames before), the
+// settings and buffers kept, and the cells' results (cellMemo: what a
+// cell's pixels give, a function of them alone): for pictures coded one by
+// one, which a new Encoder each costs its allocations.
+func (e *Encoder) Restart() {
+	*e = Encoder{
+		glyphs: e.glyphs, fgIdx: e.fgIdx, bgIdx: e.bgIdx,
+		fgColors: e.fgColors, bgColors: e.bgColors,
+		xMap: e.xMap, yMap: e.yMap, xOff: e.xOff, rowOff: e.rowOff,
+		cellMemo:   e.cellMemo,
+		match:      e.match,
+		payloadBuf: e.payloadBuf[:0],
+
+		lastPalette:         e.lastPalette[:0],
+		lastPaletteExpanded: e.lastPaletteExpanded[:0],
+		reuseFgIdx:          e.reuseFgIdx,
+		reuseBgIdx:          e.reuseBgIdx,
+		paletteMissed:       e.paletteMissed[:0],
+		palettePatch:        e.palettePatch[:0],
+
+		skipEmpty: e.skipEmpty,
+
+		rcEnc:     rcEncoder{out: e.rcEnc.out[:0]},
+		rcChanged: e.rcChanged,
+		rcPrevG:   e.rcPrevG[:0],
+		rcPrevFg:  e.rcPrevFg[:0],
+		rcPrevBg:  e.rcPrevBg[:0],
+		emptyFg:   e.emptyFg[:0],
+
+		holdBits:   e.holdBits,
+		holdDebug:  e.holdDebug,
+		held:       e.held,
+		prevGlyphs: e.prevGlyphs[:0],
+		prevFg:     e.prevFg[:0],
+		prevBg:     e.prevBg[:0],
+
+		sentGlyphs: e.sentGlyphs[:0],
+		sentFg:     e.sentFg[:0],
+		sentBg:     e.sentBg[:0],
+		changeMask: e.changeMask,
+
+		codeIdx:    e.codeIdx,
+		glyphCache: e.glyphCache,
+		codeGen:    e.codeGen,
+
+		keyframeInterval: e.keyframeInterval,
+		forceBW:          e.forceBW,
+		maxFPS:           e.maxFPS,
+		mirror:           e.mirror,
+	}
 }
