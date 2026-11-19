@@ -2477,3 +2477,14 @@ Charts redrawn after it (load 3.6-3.7): the ladder 0.071-0.493 / 0.034-0.548
 ms, JPEG 0.688-1.027 / 0.575-0.889; at the same size the ladder against
 JPEG (luma PSNR): 2.5 KB +3.67 dB, 3.5 KB -0.79, 5 KB -2.40, 7 KB -3.01,
 10 KB -3.05, 14 KB -1.91; the ladder's q99 20117 B (was 24084).
+
+Masks and second values by cheap contexts (2026-11-19): entropy of the
+dumped streams (four camera frames, classic q30-q85, the static models'
+cost counted) against one byte model: masks by a class of the byte before
+(its popcount, high or low nibble) +3.5 to +36.8% (the masks are near
+random as bytes, the models cost more than they save); masks as nibbles in
+one model -0.2 to -8.6% from q45 up but twice the symbols (slower), by the
+nibble before -5.8 to +5.6%, by two before +69 to +108%; second values by
+the delta before +3.4 to +7.9% (the contrast transform already takes what
+there is). Only spatial contexts (the mask bits above and left, -cmask,
+-cctx) pay on masks, at bit-level adaptive cost. Nothing taken.
