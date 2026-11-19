@@ -41,6 +41,7 @@ func main() {
 	refine := flag.String("refine", "", "file of knob sets to measure with every smoothing and chroma solid")
 	list := flag.String("list", "", "file of whole sets (macro,ystep,cstep,spread,lumasmooth,chromasolid) to measure as they are, in order")
 	path := flag.Bool("path", false, "the scale's path: from the coarsest set, each step the one parameter made one level finer that gains the most quality for its size")
+	reps := flag.Int("reps", 1, "encodes per picture, the fastest timed")
 	current := flag.Bool("current", false, "measure the classic mode's own scale at q0-q99 instead (the knobs columns are the quality)")
 	flag.Parse()
 	var pics []picture
@@ -77,10 +78,16 @@ func main() {
 		}
 		var lb, ps, ms float64
 		for _, p := range pics {
-			t := time.Now()
-			b, err := e.Encode(p.img, q, false)
-			check(err)
-			ms += time.Since(t).Seconds() * 1000
+			var b []byte
+			best := time.Hour
+			for range max(1, *reps) {
+				t := time.Now()
+				var err error
+				b, err = e.Encode(p.img, q, false)
+				check(err)
+				best = min(best, time.Since(t))
+			}
+			ms += best.Seconds() * 1000
 			im, err := d.Decode(b, false)
 			check(err)
 			got := planes(im)

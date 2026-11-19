@@ -498,6 +498,8 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 		return blockCount, scratch.sizeBuf.Bytes(), scratch.typeBuf.Bytes(), scratch.patternBuf.Bytes(), scratch.fgVals, scratch.bgVals, nil
 	}
 
+	// 2x2 small blocks without a lambda take the quick path (scratch.quad).
+	quads := smallBlock == 2 && scratch.lambda == 0
 	// main macroBlock x macroBlock area
 	for my := 0; my < fullH; my += macroBlock {
 		for mx := 0; mx < fullW; mx += macroBlock {
@@ -516,6 +518,20 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 				blockCount++
 			} else {
 				// grid of smallBlock x smallBlock blocks covering the macroBlock area
+				if quads {
+					for by := 0; by < macroBlock; by += 2 {
+						for bx := 0; bx < macroBlock; bx += 2 {
+							fg, bg, isPattern := scratch.quad(plane, stride, mx+bx, my+by, &patternW)
+							scratch.fgVals = append(scratch.fgVals, fg)
+							if isPattern {
+								scratch.bgVals = append(scratch.bgVals, bg)
+							}
+							typeW.writeBit(isPattern)
+							blockCount++
+						}
+					}
+					continue
+				}
 				for by := 0; by < macroBlock; by += smallBlock {
 					for bx := 0; bx < macroBlock; bx += smallBlock {
 						xx, yy := mx+bx, my+by
@@ -543,6 +559,16 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 	// right stripe: small blocks only
 	for my := 0; my < fullH; my += smallBlock {
 		for mx := fullW; mx < w4; mx += smallBlock {
+			if quads {
+				fg, bg, isPattern := scratch.quad(plane, stride, mx, my, &patternW)
+				scratch.fgVals = append(scratch.fgVals, fg)
+				if isPattern {
+					scratch.bgVals = append(scratch.bgVals, bg)
+				}
+				typeW.writeBit(isPattern)
+				blockCount++
+				continue
+			}
 			var pw *bitWriter
 			if smallBlock > 1 {
 				pw = &patternW
@@ -562,6 +588,16 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 	// bottom stripe: small blocks only (including bottom-right corner)
 	for my := fullH; my < h4; my += smallBlock {
 		for mx := 0; mx < w4; mx += smallBlock {
+			if quads {
+				fg, bg, isPattern := scratch.quad(plane, stride, mx, my, &patternW)
+				scratch.fgVals = append(scratch.fgVals, fg)
+				if isPattern {
+					scratch.bgVals = append(scratch.bgVals, bg)
+				}
+				typeW.writeBit(isPattern)
+				blockCount++
+				continue
+			}
 			var pw *bitWriter
 			if smallBlock > 1 {
 				pw = &patternW

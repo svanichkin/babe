@@ -1187,6 +1187,26 @@ func (s *encoderChannelScratch) block(plane []uint8, stride, height, x0, y0, bw,
 	return fg, bg, pattern, err
 }
 
+// quad is block for a 2x2 block without a lambda (the small blocks of 4x4
+// macroblocks and the stripes beside them): the same values and bits,
+// without the general path's checks, loops and branches per pixel.
+func (s *encoderChannelScratch) quad(plane []uint8, stride, x0, y0 int, pw *bitWriter) (uint8, uint8, bool) {
+	i := y0*stride + x0
+	r0, r1 := plane[i:i+2:i+2], plane[i+stride:i+stride+2:i+stride+2]
+	v0, v1, v2, v3 := r0[0], r0[1], r1[0], r1[1]
+	step := s.quantStep
+	if t := s.solidThreshold; t > 0 && (t >= 256 || int(max(v0, v1, v2, v3))-int(min(v0, v1, v2, v3)) < t) {
+		v := quantizeLevel(uint8((uint32(v0)+uint32(v1)+uint32(v2)+uint32(v3))/4), step)
+		return v, v, false
+	}
+	fg, bg, bits := quadLevels(v0, v1, v2, v3, step)
+	if fg == bg {
+		return fg, bg, false
+	}
+	pw.writeBits(bits, 4)
+	return fg, bg, true
+}
+
 // rdSolid weighs a two-tone block (raster pattern bits, set: fg) against
 // its quantized mean: it returns the mean and whether the two tones save
 // less squared error than lambda times their bits (a value and the mask).

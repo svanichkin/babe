@@ -2365,3 +2365,23 @@ new scale's grey wall stays grey (the first curve's turns green), faces
 smoother and with fewer blocks, a little softer; Kodak 07's petals and
 shutters crisper. Not committed; the ladder (Say -> classic from its q4,
 the chroma hold) still assumes the first curve.
+
+Speed of the new classic scale (2026-11-19, the user: keep the speed, the
+compression and an even curve). Interleaved, the best of 15, camera
+frames, at the same size: encoding x1.17 on average, x1.2-1.5 at 4.8-8 KB
+(the new scale's 4x4 macroblocks where the first curve keeps 8x8 ones),
+decoding x1.10. 4x4 macroblocks split into 2x2 blocks took 45% longer
+than 2x2 macroblocks giving the same blocks (2.73 against 1.88 ms): the
+general block path per 2x2 block. encoderChannelScratch.quad: a 2x2 block
+without a lambda in one pass (the 2x2 macroblocks' branch-free levels):
+the same files (3276 cases: every q plain, chroma held, ladder, smooth,
+hybrid, 4x4 macroblocks at many steps, spreads, smoothing and solid
+thresholds, three sizes), 4/4/4/256 4.59 -> 2.14 ms, 4/2/4/256 2.73 ->
+2.10. Still x1.2-1.5 at 4.8-8 KB: four times the blocks of 8x8. A scale
+no slower than the first curve at any size (each set's encode time, best
+of 3, against the first curve's at its size; classicscale -reps,
+fit.py --legacy): the same speed on average (x1.00 / x1.01) and +0.24 dB,
+but the fast sets leave gaps at 1.1-2.4 bpp: uneven steps (log2 up to
+0.35, 12-17 steps over twice the mean with 10-20% leeway) or repeated q.
+fit.py now picks q0-q99 on distinct points by least squares (dynamic
+programming). The committed scale stays the one without the speed limit.
