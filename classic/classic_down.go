@@ -47,7 +47,7 @@ func (e *Encoder) encodeDown(im image.Image, quality int, bwmode bool, f int) ([
 	b := im.Bounds()
 	keep := e.ClassicDown
 	e.ClassicDown = 0
-	inner, err := e.Encode(shrinkRGBA(im, f), quality, bwmode)
+	inner, err := e.encode(shrinkRGBA(im, f), quality, bwmode, e.ClassicChromaQ)
 	e.ClassicDown = keep
 	if err != nil {
 		return nil, err

@@ -10,7 +10,6 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,54 +94,13 @@ func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, 
 	return im, len(b), err
 }
 
-// glyphClassic is Say's cells below and the classic mode above: Say's own
-// cell coder (-csay) over q0-q11, from sayMinCells cells at q0 to the
-// picture's own 4x8 blocks at q11 (160x60 on 640x480, within Say's 160x80),
-// the number of cells growing by the same ratio each step (88x36 on
-// 352x288: 16x32 pixel cells at q0); never finer than the picture's pixels:
-// finer cells cost up to twice the time and, past 2.8x5.6 pixels, lost to
-// classic at the same size. From q12 the classic mode from its q4 (its q3
-// is below Say's 4x8 by PSNR), the chroma held back (chromaQuality). On
-// camera frames Say goes from 330 B a frame to 2.8 KB, classic picks up at
-// 4 KB. Glyph tiles and predicted values (-cglyph -cpred) were dropped from
-// the classic part: from its q15 they saved 3-8% for twice the time. The
-// scale is this window's; the codec has the keys.
-const saySteps = 12
-
-// sayMinCells is the cells at q0 on any picture: the smallest file about
-// the same at any size (330 B on camera frames).
-const sayMinCells = 200
-
-// sayScale is the scale of Say's cells (Encoder.ClassicSay) at q of
-// 0..saySteps-1 on a w x h picture.
-func sayScale(q, w, h int) float64 {
-	cols, rows := classic.SayGrid(w, h, 1)
-	full := float64(cols * rows)
-	lo := min(full, sayMinCells)
-	cells := lo * math.Pow(full/lo, float64(q)/float64(saySteps-1))
-	return max(1, math.Sqrt(float64(w*h)/(32*cells)))
-}
-
-// classicFrom is the classic quality the scale takes up after Say's cells.
-const classicFrom = 4
-
-// chromaFrom is the classic quality whose chroma chromaQuality holds.
-const chromaFrom = 15
-
-// chromaQuality is the chroma's quality under the classic quality q
-// (Encoder.ClassicChromaQ): from chromaFrom to q40 the classic mode's
-// bytes went to the chroma alone (to 52 dB on camera frames, the luma at
-// 36-37), so the chroma stays at chromaFrom's (41 dB) while the luma
-// climbs to 41 dB at q40, then catches up by q70 (the chroma's step is
-// the finest from its q24 on: above, the classic mode as it is). At q30
-// on camera frames 13.3 KB instead of 21.7, the luma the same.
-func chromaQuality(q int) int {
-	return min(q, chromaFrom+max(0, (q-40)*(24-chromaFrom)/30))
-}
-
+// glyphClassic is the classic mode on its ladder (classic.Ladder): Say's
+// cells at q0-q11, the classic mode from its q4 above, the chroma held
+// back. Glyph tiles and predicted values (-cglyph -cpred) were dropped
+// from the classic part: from its q15 they saved 3-8% for twice the time.
 type glyphClassic struct {
 	label string
-	mode  string // the last frame's: the size and the codec's quality
+	mode  string // the last frame's: the cells, or the classic quality and the chroma's
 	enc   *classic.Encoder
 	dec   *classic.Decoder
 }
@@ -152,23 +110,18 @@ func (c *glyphClassic) name() string { return c.label + c.mode }
 func (c *glyphClassic) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
 	if c.enc == nil {
 		c.enc, c.dec = classic.NewEncoder(), classic.NewDecoder()
+		c.enc.ClassicLadder = true
 	}
-	e := c.enc
-	inner := 0
-	e.ClassicSay, e.ClassicChromaQ = 0, 0
-	if q >= saySteps {
-		n := saySteps
-		inner = classicFrom + int(math.Round(float64(q-n)*float64(100-classicFrom)/float64(100-n)))
-		e.ClassicChromaQ = chromaQuality(inner)
-		c.mode = fmt.Sprintf(" (q%d, цвет q%d)", inner, e.ClassicChromaQ)
-	} else {
-		r := frame.Rect
-		s := sayScale(max(0, q), r.Dx(), r.Dy())
-		e.ClassicSay = s
-		cols, rows := classic.SayGrid(r.Dx(), r.Dy(), s)
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	if s, inner, chroma := classic.Ladder(q, w, h); s > 0 {
+		cols, rows := classic.SayGrid(w, h, s)
 		c.mode = fmt.Sprintf(" (Say, %d×%d клеток)", cols, rows)
+	} else if chroma > 0 && chroma < inner {
+		c.mode = fmt.Sprintf(" (q%d, цвет q%d)", inner, chroma)
+	} else {
+		c.mode = fmt.Sprintf(" (q%d)", inner)
 	}
-	b, err := e.Encode(frame, inner, false)
+	b, err := c.enc.Encode(frame, q, false)
 	if err != nil {
 		return nil, 0, err
 	}
