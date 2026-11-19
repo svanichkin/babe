@@ -2473,3 +2473,7 @@ cases, arm64 and purego). Camera frames, interleaved against the last
 commit: q0-q33 the same files, q44-q77 -5.3 to -6.2%, q88 -15.0%, q99
 -16.5%, -5.6% on average; encoding x1.01, decoding x1.00 (within the
 runs' spread).
+Charts redrawn after it (load 3.6-3.7): the ladder 0.071-0.493 / 0.034-0.548
+ms, JPEG 0.688-1.027 / 0.575-0.889; at the same size the ladder against
+JPEG (luma PSNR): 2.5 KB +3.67 dB, 3.5 KB -0.79, 5 KB -2.40, 7 KB -3.01,
+10 KB -3.05, 14 KB -1.91; the ladder's q99 20117 B (was 24084).
