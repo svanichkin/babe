@@ -164,11 +164,12 @@ blotch the colour, and Say's cells look better there.
 
 Measured on 352×288 camera frames (4:2:0, `cmd/laddercurves`, every q,
 the best time of 25 runs; data in `docs/charts/camera-curves.csv`, charts by
-`scripts/ladder-charts.py`): the ladder encodes in 0.06–0.47 ms and
-decodes in 0.03–0.55 ms below lossless, Go's JPEG in 0.73–1.0 and
-0.58–0.89 ms; the ladder reaches down to 240 bytes where JPEG stops at
-2.3 KB, while from 2.5 to 20 KB JPEG keeps 1–3 dB more luma PSNR. The
-smooth mode is ahead of both by size and quality, at 2–5 ms to encode.
+`scripts/ladder-charts.py`): the ladder encodes in 0.07–0.49 ms and
+decodes in 0.03–0.55 ms below lossless, Go's JPEG in 0.69–1.03 and
+0.58–0.89 ms. The ladder reaches down to 240 bytes where JPEG stops at
+2.3 KB and leads it up to about 3 KB (+3.7 dB luma PSNR at 2.5 KB); from 4
+to 12 KB JPEG keeps 2–3 dB more. The smooth mode is ahead of both by size
+and quality, at 2–5 ms to encode.
 
 <img src="docs/charts/encode-q.svg" alt="Encoding time by quality" width="49%"> <img src="docs/charts/decode-q.svg" alt="Decoding time by quality" width="49%">
 <img src="docs/charts/rd-psnr.svg" alt="Quality by size: PSNR" width="49%"> <img src="docs/charts/rd-ssim.svg" alt="Quality by size: SSIM" width="49%">
