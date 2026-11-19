@@ -18,6 +18,49 @@ const (
 var ctxBitsOrder = 8
 
 func encodeCtxBits(src []byte) []byte {
+	if statsOn {
+		return encodeCtxBitsModel(src)
+	}
+	// The coder's state in locals and each bit's step inline: the same
+	// bytes as encodeCtxBitsModel.
+	e := newCtxEncoder(make([]byte, 0, len(src)/2+16))
+	k := ctxBitsOrder
+	models := make([]bitModel, 1<<k)
+	resetBitModels(models)
+	mask := uint32(1)<<k - 1
+	var h uint32
+	low, rng := e.low, e.rng
+	for _, b := range src {
+		for i := 7; i >= 0; i-- {
+			bit := uint32(b>>i) & 1
+			m := &models[h]
+			bound := (rng >> 16) * uint32(m.prob)
+			r := bitModelRate[m.n]
+			m.n = bitModelNext[m.n]
+			if bit != 0 {
+				rng = bound
+				m.prob += uint16((uint32(0xffff-m.prob) * r) >> 16)
+			} else {
+				low += uint64(bound)
+				rng -= bound
+				m.prob -= uint16((uint32(m.prob) * r) >> 16)
+			}
+			for rng < 1<<24 {
+				rng <<= 8
+				e.low = low
+				e.shift()
+				low = e.low
+			}
+			h = (h<<1 | bit) & mask
+		}
+	}
+	e.low, e.rng = low, rng
+	return append([]byte{byte(k)}, e.finish()...)
+}
+
+// encodeCtxBitsModel is encodeCtxBits through the encoder's methods (with
+// its statistics).
+func encodeCtxBitsModel(src []byte) []byte {
 	e := newCtxEncoder(make([]byte, 0, len(src)/2+16))
 	k := ctxBitsOrder
 	models := make([]bitModel, 1<<k)
@@ -44,15 +87,34 @@ func decodeCtxBits(dst, src []byte) error {
 	resetBitModels(models)
 	mask := uint32(1)<<k - 1
 	var h uint32
+	// The decoder's state in locals and each bit's step inline.
+	rng, code := d.rng, d.code
 	for j := range dst {
 		var b byte
-		for i := 0; i < 8; i++ {
-			bit := d.decode(&models[h])
+		for range 8 {
+			m := &models[h]
+			bound := (rng >> 16) * uint32(m.prob)
+			r := bitModelRate[m.n]
+			m.n = bitModelNext[m.n]
+			var bit uint32
+			if code < bound {
+				rng, bit = bound, 1
+				m.prob += uint16((uint32(0xffff-m.prob) * r) >> 16)
+			} else {
+				code -= bound
+				rng -= bound
+				m.prob -= uint16((uint32(m.prob) * r) >> 16)
+			}
+			for rng < 1<<24 {
+				rng <<= 8
+				code = code<<8 | uint32(d.next())
+			}
 			b = b<<1 | byte(bit)
 			h = (h<<1 | bit) & mask
 		}
 		dst[j] = b
 	}
+	d.rng, d.code = rng, code
 	return d.err()
 }
 

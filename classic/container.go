@@ -210,8 +210,28 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 				input, method = p.contrast[c], methodContrastRange
 			}
 		}
-		p.buffers[i] = encodeByteRangeInto(p.buffers[i], input)
-		if len(p.buffers[i]) < len(job.src) {
+		// A value stream by contexts of the delta before (methodCtxRange)
+		// when that promises to be smaller: one coding either way.
+		var counts *[4][256]uint32
+		var all *[256]uint32
+		if i%5 >= 3 && method == methodByteRange && len(input) >= ctxRangeMin {
+			var ctx, flat float64
+			if counts, all, ctx, flat = ctxRangePlan(input); ctx >= 0.98*flat {
+				counts = nil
+			}
+		}
+		if counts != nil {
+			p.buffers[i] = encodeCtxRange(p.buffers[i], input, counts)
+			if len(p.buffers[i]) < len(job.src) {
+				job.dst, job.method = p.buffers[i], methodCtxRange
+			}
+		} else {
+			if len(input) > byteRangeBlock {
+				all = nil // counted again by block
+			}
+			p.buffers[i] = encodeByteRangeCounts(p.buffers[i], input, all)
+		}
+		if job.method != methodCtxRange && len(p.buffers[i]) < len(job.src) {
 			job.dst, job.method = p.buffers[i], method
 		}
 		if p.mask && i%5 == 2 && h.macro >= 4 {
@@ -327,6 +347,10 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 				if s != 2 {
 					return nil, fmt.Errorf("context-coded masks require a mask stream")
 				}
+			case methodCtxRange:
+				if s < 3 {
+					return nil, fmt.Errorf("context range coding requires a value stream")
+				}
 			case 0, 4, 8, methodByteRange, methodCtxBits, methodCtxDelta:
 			default:
 				return nil, fmt.Errorf("unsupported compression method %d", method[0])
@@ -381,6 +405,8 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 			job.err = decodeCtxBits(job.dst, job.src)
 		case methodCtxDelta:
 			job.err = decodeCtxDelta(job.dst, job.src)
+		case methodCtxRange:
+			job.err = decodeCtxRangeInto(job.dst, job.src)
 		case methodZstd:
 			var decoded []byte
 			decoded, job.err = bounded.DecodeAll(job.src, job.dst[:0])
