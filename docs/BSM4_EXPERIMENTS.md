@@ -2297,3 +2297,71 @@ camera frames (bytes, luma PSNR): q4 2134 33.77, q10 4612 37.89, q15 5404
 against log size is convex: an upper hull keeps only q4 and q99, so a
 smooth ladder needs the scale itself evened out (or a table of the points
 that pay), not a hull.
+
+The classic scale remade (2026-11-19, the user: remake classic itself so
+that size and quality grow evenly). The scale sets six parameters
+(classic.ClassicKnobs: macroblock 8/4/2, luma and chroma steps, the
+macroblock spread, the low-quality luma smoothing, the chroma solid
+threshold), all from one empirical curve with hard switches (blocks at
+profile 40 and 75, steps flat at 1 from 40/50): the steps and shelves of
+the curves. Moved into ClassicKnobs first (legacyKnobs: the same files,
+2259 cases of plain, chroma-held, ladder and smooth coding, three sizes
+with and without multiples of 4); the smooth and hybrid modes keep the
+first curve. cmd/classicscale measures sets of parameters on training
+pictures (4 camera frames as 4:2:0, Kodak 01 03 05 13 19 23 as RGB):
+mean log bits per pixel and PSNR of Y, Cb, Cr weighted 6:1:1 against
+the picture in RGB; scripts/classic-scale.py keeps the front (no set
+smaller and better at once) and puts q0-q99 evenly by size along it.
+Grid 3840 sets (blocks x 16 luma steps x 10 chroma steps x 8 spreads,
+smoothing and chroma solid tied to the luma step): 116 on the front. The
+current scale against the front at the same size: q0-q5 on it (0 to
+-0.15 dB), q10 -1.0, q15 -1.6, q20 -3.9, q24 -5.9, q30 -5.3, q40 -4.4,
+q50 -3.9, q55 -9.4, q60 -8.7, q70 -4.4, q75 -3.8 dB; q80-q99 beyond the
+front's best (2/1/2: 4.79 bpp 56.8 dB; q99 5.37 bpp 56.4 dB). The front
+takes smaller blocks with coarser steps (q50's size: 2x2 blocks, luma
+step 2, chroma 8, against 4x4 at steps 1).
+Refined around the front (830 sets x 12 smoothing/solid): 207 on the
+front of 13800. A table straight from the front (q0-q99 evenly by size)
+jumps between parameters (the luma step 21, 14, 21 ...): on single
+pictures the size fell at 8-20 of 99 steps and the luma PSNR at 10-17
+(Kodak 02 07 15 20, two camera frames, gb82 girl; the first curve: 0-2
+and 0-1). No chain of the measured sets is monotone in every parameter.
+A greedy walk from the coarsest set, one parameter one level at a time,
+is short-sighted (3-15 dB below the front). Each parameter fitted as a
+monotone function of the size along the front (isotonic, the macroblock
+side and spread one axis of block fineness: an 8x8 macroblock always
+split is about a 4x4 one never split), walked one level at a time (317
+sets), the points growing in both kept (212), q0-q99 evenly by size: on
+the training mean monotone (no PSNR drop, size steps up to +14%), 0.42 dB
+below the front (the first curve 4-9 dB below it at q20-q75). On single
+pictures still: Kodak 02 the size -24.8% at q1->q2 (luma step 32 -> 28),
+camera frames the luma -6 dB at q82->q83 (steps 5/6 -> 4/5 on 2x2
+blocks). Not the parameters: the classic levels snap to multiples of the
+step, and a picture of one large flat area (the camera frames' grey wall,
+85% of the pixels at Y 166; Kodak 02's red door) gains or loses with the
+remainder: at 2x2 blocks luma steps 1-10 give 55.3 54.4 51.5 41.2 49.6
+40.9 40.7 40.5 37.4 35.7 dB. The first curve kept the luma step at 1 from
+q40, where this never shows. Not committed; the table is in
+classic/scale_table.go, the fit in the scratch scripts (iso, dense,
+pick).
+Option 1 of three (the user's pick: coarse luma steps only at the
+bottom): the luma step no coarser than the first curve's at the same
+size kept the dips (Kodak 02 the size -24.8%, SSIM -0.049) and took the
+gain away (shelves: q50-q60 0.81-1.17 bpp at 34.3-34.5 dB). What does
+keep single pictures monotone: luma and chroma steps of powers of two
+only, each finer step's levels a superset of the coarser one's (no
+pixel's error can grow; 4 after 5 can double a flat area's). Fit with
+that (2376 sets allowed, 134 on the front, 138 on the walk, 111 growing
+in both, 96 distinct of 100): Kodak 02 07 15 20, two camera frames, gb82
+girl: size dips 0-5 (worst -4.1%, mostly under 1%), luma PSNR 0-1 (worst
+-0.64 dB), SSIM 0-1 (worst -0.0010); the first curve 0-2 / 0-1 / 0. Camera
+frames against the first curve at the same size (luma): -1.0 to +0.55 dB
+below 5 KB, +1.1 to +1.4 dB at 6.8-7.9 KB, +3.3 at 11.5 KB, +8 to +12
+above 17 KB; SSIM about the same to +0.005. The slider evenly by size: q49
+6.8 KB (was 14.5 KB). Speed at the same size: encoding about 20% slower
+in the middle (4x4 and 2x2 blocks sooner), decoding within 10%. By eye
+(camera frame at 2/4/8 KB, Kodak 07 at 15/45/100 KB, side by side): the
+new scale's grey wall stays grey (the first curve's turns green), faces
+smoother and with fewer blocks, a little softer; Kodak 07's petals and
+shutters crisper. Not committed; the ladder (Say -> classic from its q4,
+the chroma hold) still assumes the first curve.
