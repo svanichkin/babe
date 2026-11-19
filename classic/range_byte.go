@@ -25,6 +25,12 @@ func makeByteRangeModel(src []byte) (byteRangeModel, int, byte) {
 	for _, v := range src {
 		counts[v]++
 	}
+	return makeByteRangeModelCounts(&counts, len(src))
+}
+
+// makeByteRangeModelCounts is makeByteRangeModel of a block's counts (total
+// symbols).
+func makeByteRangeModelCounts(counts *[256]uint32, total int) (byteRangeModel, int, byte) {
 	used, symbol := 0, byte(0)
 	for i, n := range counts {
 		if n != 0 {
@@ -42,7 +48,7 @@ func makeByteRangeModel(src []byte) (byteRangeModel, int, byte) {
 			continue
 		}
 		count += n
-		next := count * remaining / uint32(len(src))
+		next := count * remaining / uint32(total)
 		freq := next - allocated + 1
 		model.freq[i], model.cum[i] = uint16(freq), uint16(cum)
 		cum += freq
@@ -55,12 +61,25 @@ func makeByteRangeModel(src []byte) (byteRangeModel, int, byte) {
 // Range blocks contain uint32 stored length, model, and the range-coded bytes.
 // The decoded block length is min(32768, remaining output length).
 func encodeByteRangeInto(dst, src []byte) []byte {
+	return encodeByteRangeCounts(dst, src, nil)
+}
+
+// encodeByteRangeCounts is encodeByteRangeInto, counts (when not nil) the
+// counts of src, a single block.
+func encodeByteRangeCounts(dst, src []byte, counts *[256]uint32) []byte {
 	dst = dst[:0]
 	for len(src) != 0 {
 		n := min(byteRangeBlock, len(src))
 		block := src[:n]
 		src = src[n:]
-		model, used, symbol := makeByteRangeModel(block)
+		var model byteRangeModel
+		var used int
+		var symbol byte
+		if counts != nil && n == len(block) && len(src) == 0 {
+			model, used, symbol = makeByteRangeModelCounts(counts, n)
+		} else {
+			model, used, symbol = makeByteRangeModel(block)
+		}
 		if used == 1 {
 			dst = append(dst, 1, symbol)
 			continue

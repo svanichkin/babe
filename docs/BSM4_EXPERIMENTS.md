@@ -2453,3 +2453,23 @@ Nothing to take: the current scale already sits on the best points the
 classic blocks reach; the faster encoder made them faster, not better.
 JPEG's 1-3 dB lead at 2.5-20 KB is the coding tools' (two-level blocks
 against the DCT), not the scale's.
+
+Value streams by contexts (2026-11-19, the user: better compression, not
+slower). -cctx (adaptive bit contexts) on the new scale: files 7-23%
+smaller but encoding x1.4-3.1, decoding up to x2.2: each stream coded both
+ways, the deltas by six to ten binary decisions each (q99 luma first
+values 913 us against the byte range coder's 170), chroma streams of 2
+bytes coded bit by bit for nothing. Inlining the bit coder's step changed
+little. Entropy of the dumped streams: static models per context of the
+delta before (deltaCtx: 0, under 4, under 16, more), the models' cost
+counted: first values -6% at q20, -19% at q60, -15 to -22% at q99, about
+the adaptive coder's (q99 luma 13963 estimated against 14735); second
+values no better. methodCtxRange (23, classic/ctx_range.go): four static
+byte models sent as the byte range coder's, one symbol a value; the packer
+counts a value stream once (from 4 KB), estimates both ways from those
+counts (log2 by table) and codes it once, by contexts when 2% smaller
+(else the plain coder from the same counts). The same pictures (5094
+cases, arm64 and purego). Camera frames, interleaved against the last
+commit: q0-q33 the same files, q44-q77 -5.3 to -6.2%, q88 -15.0%, q99
+-16.5%, -5.6% on average; encoding x1.01, decoding x1.00 (within the
+runs' spread).
