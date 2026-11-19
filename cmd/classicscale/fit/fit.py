@@ -7,12 +7,16 @@
         blocks one axis: an 8x8 macroblock always split is about a 4x4 one
         never split), walked one level at a time: sets for classicscale
         -list.
+    python3 fit.py path --legacy=legacy.csv grid.csv ...
+        the same, each set no slower to encode than the first curve at its
+        size (legacy.csv: classicscale -reps 3 -list of the first curve).
     python3 fit.py table path.csv > ../../../classic/scale_table.go
         the measured path's points growing in both size and quality,
         q0-q99 evenly by size along them.
 """
 import csv
 import math
+import os
 import sys
 
 KEYS = ("macro", "ystep", "cstep", "spread", "lumasmooth", "chromasolid")
@@ -23,7 +27,7 @@ def load(paths):
     for p in paths:
         for r in csv.DictReader(open(p)):
             d = {k: int(r[k]) for k in KEYS}
-            d["lb"], d["ps"] = float(r["logbpp"]), float(r["psnr"])
+            d["lb"], d["ps"], d["ms"] = float(r["logbpp"]), float(r["psnr"]), float(r["enc_ms"])
             rows.append(d)
     return rows
 
@@ -57,11 +61,32 @@ def pava(y, increasing):
 POW2 = (1, 2, 4, 8, 16, 32)
 
 
+def speed_limit(path):
+    """the first curve's encode time at a size (its measurements, -list legacy)"""
+    pts = sorted((r["lb"], r["ms"]) for r in load([path]))
+
+    def at(lb):
+        if lb <= pts[0][0]:
+            return pts[0][1]
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            if x0 <= lb <= x1:
+                return y0 + (y1 - y0) * (lb - x0) / max(1e-9, x1 - x0)
+        return pts[-1][1]
+    return at
+
+
 def path(paths):
     # Luma and chroma steps of powers of two only: each finer step's levels
     # include the coarser one's, so no pixel's error grows with q (a step of
     # 4 after 5 can double a flat area's error).
+    limit = None
+    if paths[0].startswith("--legacy="):
+        # no slower than the first curve at the same size
+        limit, paths = speed_limit(paths[0][len("--legacy="):]), paths[1:]
     rows = [r for r in load(paths) if r["ystep"] in POW2 and r["cstep"] in POW2]
+    if limit:
+        tol = float(os.environ.get("SPEED_TOL", "1"))
+        rows = [r for r in rows if r["ms"] <= tol * limit(r["lb"])]
     rows.sort(key=lambda r: (r["lb"], -r["ps"]))
     front = []
     for r in rows:
@@ -123,8 +148,11 @@ def path(paths):
         print(",".join(map(str, k)))
 
 
-def table(p):
+def table(p, legacy_path=None):
     rows = load([p])
+    if legacy_path:
+        limit = speed_limit(legacy_path)
+        rows = [r for r in rows if r["ms"] <= limit(r["lb"])]
     n = len(rows)
     ln, prv = [1] * n, [-1] * n
     for i in range(n):
@@ -137,15 +165,32 @@ def table(p):
         chain.append(rows[i])
         i = prv[i]
     chain.reverse()
+    # q0-q99 on distinct points in order, as near the even sizes as can be
+    # (least squares, by dynamic programming), or every point when fewer.
     lo, hi = chain[0]["lb"], chain[-1]["lb"]
-    sel, j = [], 0
-    for q in range(100):
-        t = lo + (hi - lo) * q / 99
-        while j + 1 < len(chain) and abs(chain[j + 1]["lb"] - t) <= abs(chain[j]["lb"] - t):
-            j += 1
-        if sel and sel[-1] is chain[j] and j + 1 < len(chain):
-            j += 1
-        sel.append(chain[j])
+    want = [lo + (hi - lo) * q / 99 for q in range(100)]
+    m = len(chain)
+    if m < 100:
+        sel = [chain[min(m - 1, round(q * (m - 1) / 99))] for q in range(100)]
+    else:
+        inf = float("inf")
+        cost = [[inf] * m for _ in range(100)]
+        back = [[0] * m for _ in range(100)]
+        for i in range(m):
+            cost[0][i] = (chain[i]["lb"] - want[0]) ** 2
+        for q in range(1, 100):
+            best, bi = inf, -1
+            for i in range(q, m):
+                if cost[q - 1][i - 1] < best:
+                    best, bi = cost[q - 1][i - 1], i - 1
+                cost[q][i] = best + (chain[i]["lb"] - want[q]) ** 2
+                back[q][i] = bi
+        i = min(range(m), key=lambda i: cost[99][i])
+        idx = []
+        for q in range(99, -1, -1):
+            idx.append(i)
+            i = back[q][i]
+        sel = [chain[i] for i in reversed(idx)]
     print(f"chain {len(chain)} of {n}, {len({id(r) for r in sel})} distinct", file=sys.stderr)
     print("""package classic
 
@@ -170,4 +215,4 @@ var classicScaleTable = [100]ClassicKnobs{""")
 
 
 if __name__ == "__main__":
-    {"path": lambda: path(sys.argv[2:]), "table": lambda: table(sys.argv[2])}[sys.argv[1]]()
+    {"path": lambda: path(sys.argv[2:]), "table": lambda: table(sys.argv[-1], sys.argv[2][len("--legacy="):] if sys.argv[2].startswith("--legacy=") else None)}[sys.argv[1]]()
