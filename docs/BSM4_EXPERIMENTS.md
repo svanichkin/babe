@@ -2411,3 +2411,20 @@ Interleaved against the last commit (the same scale, so the same files):
 encoding x0.83 on average, x0.71-0.81 from q9 to q72, decoding the same.
 Against the first curve and the old encoder at the same size the machine
 was too loaded (Xcode building) for a fair number; to be measured.
+
+The ladder on the new classic scale (2026-11-19). The new classic blocks
+beat Say by PSNR above about 1 KB on the five frames with the CIF one
+(2.8 KB: 35.3 against 31.1 dB), but by eye (the user's, side by side at
+1.0-2.1 KB) Say's cells look better below 2 KB: the classic blocks blotch
+the colour pink on a face; on the four camera frames Say is also better by
+PSNR at its top (1774 B 33.66 dB against the classic 1852 B 32.85). The
+chroma hold is gone: on the new scale it changes nothing at the same size
+up to q79 and loses 2-4 dB (Y, Cb, Cr 6:1:1) above. Ladder now even in
+size from the smallest file to the largest lossy one: q0-q42 Say (43
+steps, 200 cells to 4x8 blocks, about 7% more cells a step, never the same
+grid twice: 22x9 to 88x36 on 352x288, 23x9 to 160x60 on 640x480), q43-q99
+the classic q15-q99 (the first as good as Say's top by PSNR: 2186 B 34.03
+dB), q100 lossless. Four camera frames: steps +4.8% on average, the seam
++23%, classic steps up to +18%, two size dips (-1.2%, -2.6%) from the
+classic scale; PSNR dips within Say up to -0.2 dB (cells shifting against
+the features as the grid changes).
