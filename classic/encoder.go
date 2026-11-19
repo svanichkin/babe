@@ -165,6 +165,9 @@ type Encoder struct {
 	// command line's classic mode unless -cplain): Say's cells at q0-q11,
 	// the classic mode from its q4 above, the chroma held back.
 	ClassicLadder bool
+	// ClassicKnobs (measurements, cmd/classicscale): the classic mode's
+	// parameters by hand instead of its scale's at the quality.
+	ClassicKnobs *ClassicKnobs
 	// HybridHalfMask stores the masks of the hybrid's classic blocks of 4
 	// and 8 pixels at half resolution (a bit per 2x2 square). The command
 	// line's -hybrid turns it on, with HybridFlatChroma and HybridCompact.
@@ -585,8 +588,12 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 
 // channelMacroSpread is the level spread below which a macroblock is coded whole.
 func channelMacroSpread(stride, height int) int32 {
+	fallback := encQuality != 100 && smallBlock == 1 && macroBlock == 8 && (stride%4 != 0 || height%4 != 0)
+	if classicSpread >= 0 && !fallback {
+		return classicSpread
+	}
 	spread := allowedMacroSpreadForQuality(encQuality)
-	if encQuality != 100 && smallBlock == 1 && macroBlock == 8 && (stride%4 != 0 || height%4 != 0) {
+	if fallback {
 		// The fallback geometry is constant across qualities, so its threshold
 		// must vary continuously rather than reset at the usual block bands.
 		rem := 100*256 - qualityProfileFP
@@ -642,6 +649,20 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	if err := checkImageSize(w, h); err != nil {
 		return nil, err
 	}
+	// The classic mode's own scale (classicScale, or ClassicKnobs by
+	// hand); the smooth and hybrid modes keep the first curve.
+	scaled := !e.SparseCorners && !e.LargeGradients && !e.Hybrid && encQuality != 100
+	var knobs ClassicKnobs
+	classicSpread = -1
+	if scaled {
+		knobs = classicScale(encQuality)
+		if e.ClassicKnobs != nil {
+			knobs = *e.ClassicKnobs
+		}
+		smallBlock, macroBlock = knobs.Macro/2, knobs.Macro
+		classicSpread = knobs.Spread
+		defer func() { classicSpread = -1 }()
+	}
 	if encQuality != 100 && (w%4 != 0 || h%4 != 0) {
 		// Whole-pixel edge blocks prevent black strips at image dimensions that
 		// are not divisible by the coarser block sizes.
@@ -650,9 +671,18 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 
 	yStep, cStep := quantStepsForQuality(encQuality)
 	chromaFP := qualityProfileFP
+	chromaSolid := max(0, (40*256-chromaFP)/40)
+	if scaled {
+		yStep, cStep, chromaSolid = knobs.YStep, knobs.CStep, knobs.ChromaSolid
+	}
 	if cq := chromaQ; cq > 0 && cq < encQuality && encQuality != 100 {
-		_, cStep = quantStepsForQuality(cq)
-		chromaFP = profileForQuality(cq)
+		if scaled {
+			kc := classicScale(cq)
+			cStep, chromaSolid = kc.CStep, kc.ChromaSolid
+		} else {
+			_, cStep = quantStepsForQuality(cq)
+			chromaSolid = max(0, (40*256-profileForQuality(cq))/40)
+		}
 	}
 	if m := e.ClassicStepMax[0]; m > 0 {
 		yStep = min(yStep, m)
@@ -667,7 +697,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	for c := range e.ch {
 		e.ch[c].glyph = e.ClassicGlyphs && encQuality != 100
 	}
-	e.ch[chCb].solidThreshold = max(0, (40*256-chromaFP)/40)
+	e.ch[chCb].solidThreshold = chromaSolid
 	e.ch[chCr].solidThreshold = e.ch[chCb].solidThreshold
 	// ClassicSolidLuma: two-tone luma blocks must pay c·step² per bit.
 	e.ch[chY].lambda = 0
@@ -722,7 +752,11 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		sharedMesh = makeSharedGradientMesh(e.yPlane, w, h)
 		gradients = selectSharedGradientsParallel(e.yPlane, w, h, encQuality, sharedMesh, e.Parallel)
 	}
-	if qualityProfileFP < 35*256 {
+	if scaled {
+		if knobs.LumaSmooth > 0 {
+			smoothLowQualityLuma(e.yPlane, w, h, knobs.LumaSmooth)
+		}
+	} else if qualityProfileFP < 35*256 {
 		remaining := 35*256 - qualityProfileFP
 		threshold := int(int64(remaining) * int64(remaining) * 255 / (35 * 35 * 256 * 256))
 		smoothLowQualityLuma(e.yPlane, w, h, threshold)
