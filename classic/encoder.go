@@ -161,6 +161,10 @@ type Encoder struct {
 	// the classic q15 to q21 the bytes go to the chroma alone while the
 	// luma stays at the 4x4 blocks' (docs/BSM4_EXPERIMENTS.md).
 	ClassicChromaQ int
+	// ClassicLadder: the classic mode's quality as the ladder (Ladder, the
+	// command line's classic mode unless -cplain): Say's cells at q0-q11,
+	// the classic mode from its q4 above, the chroma held back.
+	ClassicLadder bool
 	// HybridHalfMask stores the masks of the hybrid's classic blocks of 4
 	// and 8 pixels at half resolution (a bit per 2x2 square). The command
 	// line's -hybrid turns it on, with HybridFlatChroma and HybridCompact.
@@ -596,6 +600,24 @@ func channelMacroSpread(stride, height int) int32 {
 }
 
 func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, error) {
+	chromaQ := e.ClassicChromaQ
+	if e.ClassicLadder && !e.SparseCorners && !e.LargeGradients && !e.Hybrid && e.ClassicSay == 0 && e.ClassicDown <= 1 && quality >= 0 && quality < 100 {
+		b := img.Bounds()
+		s, inner, cq := Ladder(quality, b.Dx(), b.Dy())
+		if s > 0 {
+			return e.say.encode(img, s, e.ClassicSayDirect)
+		}
+		quality = inner
+		if chromaQ == 0 {
+			chromaQ = cq
+		}
+	}
+	return e.encode(img, quality, bwmode, chromaQ)
+}
+
+// encode is Encode at the classic mode's own quality, the chroma held at
+// chromaQ (Encoder.ClassicChromaQ).
+func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int) ([]byte, error) {
 	if e.ClassicSay > 0 && !e.SparseCorners && !e.LargeGradients && quality < 100 {
 		return e.say.encode(img, e.ClassicSay, e.ClassicSayDirect)
 	}
@@ -628,7 +650,7 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 
 	yStep, cStep := quantStepsForQuality(encQuality)
 	chromaFP := qualityProfileFP
-	if cq := e.ClassicChromaQ; cq > 0 && cq < encQuality && encQuality != 100 {
+	if cq := chromaQ; cq > 0 && cq < encQuality && encQuality != 100 {
 		_, cStep = quantStepsForQuality(cq)
 		chromaFP = profileForQuality(cq)
 	}

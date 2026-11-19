@@ -150,6 +150,16 @@ pixels; none from about q30), which hides the coloured rectangles of large
 chroma leaves; `-cblur=N` sets that radius (`-1` none) and `-seam=N` the
 seam threshold (`-1` none), both when decoding.
 
+The classic mode (without `-smooth`) runs its qualities as a ladder: q0–q11
+are Say's terminal cells (a glyph and two colours of a frame palette each),
+from about 200 cells at q0 to one cell per 4×8 pixels of the picture at q11
+(never finer), and q12–q100 are the classic blocks from their own q4 up,
+with the chroma held back between q15 and q70 where the classic blocks
+otherwise spend their bytes on it. On camera frames the ladder spans
+330 bytes to lossless, and its Say steps encode in 0.08–0.37 ms on a
+352×288 frame. `-cplain` gives the classic blocks' own scale (q0 about
+1.7 KB on the same frames).
+
 `-hybrid` (experimental) codes noisy 8×8 cells with the classic mode
 itself, in a layer of its own ahead of the tree (more cells count as noisy
 at higher qualities); the search plans and codes only the rest. The cells'
@@ -177,7 +187,7 @@ the plain mode at the same size from q0 to q10 by PSNR); `-cdown=f` codes
 the picture at 1/f of its size and enlarges it back, cells f times larger,
 for sizes below the mode's lowest quality; `-csay=s` codes the picture as
 one frame of Say's cells of about 4s x 8s pixels, never finer than 4x8
-(BabeCam's scale below q12); `-cchromaq=N` holds the chroma at quality N below the quality (from
+(the ladder's q0–q11); `-cchromaq=N` holds the chroma at quality N below the quality (from
 q15 to q40 the mode's bytes otherwise go to the chroma while the luma
 stays: at q30 on camera frames 39% smaller for the same luma).
 

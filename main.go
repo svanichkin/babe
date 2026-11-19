@@ -100,6 +100,7 @@ func main() {
 	csay := 0.0
 	cchromaq := 0
 	csaydirect := false
+	cplain := false
 	h2ctx := false
 	nohcchroma := false
 	noblend := false
@@ -302,6 +303,10 @@ func main() {
 				csaydirect = true
 				continue
 			}
+			if a == "-cplain" {
+				cplain = true
+				continue
+			}
 			if v, ok := strings.CutPrefix(a, "-cchromaq="); ok {
 				cchromaq, _ = strconv.Atoi(v)
 				continue
@@ -449,6 +454,10 @@ func main() {
 		// -cchromaq=N (experimental, classic mode): the chroma's step and
 		// solid threshold of quality N when below the quality.
 		encoder.ClassicChromaQ = cchromaq
+		// The classic mode's quality is the ladder (Say's cells at q0-q11,
+		// the classic mode from its q4 above, the chroma held back);
+		// -cplain: the classic mode's own scale.
+		encoder.ClassicLadder = !cplain
 		// -h2ctx (experimental): the hybrid's second values context coded.
 		encoder.HybridCtxSecond = h2ctx
 		// -hybhf=A,B[,P] (experimental): the hybrid's noise threshold from A
@@ -524,7 +533,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || arg == "-saynearest" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-cglyph" || strings.HasPrefix(arg, "-cdown=") || strings.HasPrefix(arg, "-csay=") || strings.HasPrefix(arg, "-cchromaq=") || arg == "-csaydirect" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || arg == "-curves" || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
+		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || arg == "-saynearest" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-cglyph" || strings.HasPrefix(arg, "-cdown=") || strings.HasPrefix(arg, "-csay=") || strings.HasPrefix(arg, "-cchromaq=") || arg == "-csaydirect" || arg == "-cplain" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || arg == "-curves" || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)

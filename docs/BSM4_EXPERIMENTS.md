@@ -2276,3 +2276,24 @@ interleaved): q0 0.148/0.057 -> 0.080/0.040, q3 0.238/0.084 ->
 0.341/0.165 -> 0.265/0.146, q11 0.472/0.291 -> 0.370/0.263; from q12
 (classic) the same. Left: Say's range coder (bit by bit, serial) and its
 decoder.
+
+The ladder in the codec (2026-11-19, the user: classic + Say as the main
+classic mode, plain classic behind a key). classic.Ladder(q, w, h) gives
+Say's scale at q0-q11 or the classic quality and its chroma's above;
+Encoder.ClassicLadder applies it in Encode (not with -smooth, -hybrid,
+-csay, -cdown; -cchromaq still overrides the chroma); the command line
+sets it unless -cplain, BabeCam uses it (its own copy of the scale gone).
+The library's default stays the plain scale (classic.Encode and the
+tools). cmd/laddercurves measures the ladder, the smooth mode and Go's
+JPEG at every q (the earlier harness lived in a temporary folder lost on
+a restart).
+
+The classic part's own scale, with the ladder's chroma hold, on four
+camera frames (bytes, luma PSNR): q4 2134 33.77, q10 4612 37.89, q15 5404
+38.34, q16-q25 5468-6719 38.37-38.46 (23% more bytes for 0.1 dB, SSIM
++0.001), q26-q40 6764-9742 38.55-43.52, q54 14134 45.17 -> q56 16739
+46.39, q66 20090 51.35 -> q68 23684 52.89, q78 26694 61.65, q80-q99
+26412-26022 (smaller files, 63.0-66.0 dB), q100 31244 lossless. PSNR
+against log size is convex: an upper hull keeps only q4 and q99, so a
+smooth ladder needs the scale itself evened out (or a table of the points
+that pay), not a hull.
