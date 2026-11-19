@@ -2385,3 +2385,29 @@ but the fast sets leave gaps at 1.1-2.4 bpp: uneven steps (log2 up to
 0.35, 12-17 steps over twice the mean with 10-20% leeway) or repeated q.
 fit.py now picks q0-q99 on distinct points by least squares (dynamic
 programming). The committed scale stays the one without the speed limit.
+
+The classic encoder faster (2026-11-19, the user: speed up the encoder;
+make the image ready first, halved and halved again, instead of averaging
+each time; the algorithm's point is speed, faster than JPEG and smaller).
+Stage timers (temporary, removed), camera frames: the block decisions are
+75-80% of encoding (8x8 macroblocks 445 us, 4x4 770 us of 560-970), the
+entropy packing under 20%. Each block was read twice or three times (the
+macroblock's range, the block's sum and range, the split) through the
+general path's checks. Now, all with the same files (5094 cases: every q
+plain, chroma held, ladder, smooth, hybrid, 8x8 and 4x4 macroblocks at many
+steps, spreads, smoothing and solid thresholds, three sizes; arm64 and
+purego):
+- a pyramid per plane (encoderChannelScratch.pyramid): each 2x2 block's
+  sum, least and greatest value (NEON, 32 pixels of two rows a step), the
+  4x4 and 8x8 blocks' from those; the macroblock decision and a block's
+  sum and range read from it (the user's idea);
+- 4x4 and 8x8 blocks in one pass (encoderChannelScratch.square): the split
+  by the mean without a branch, encodeBlockBits' retry (v > mean when one
+  side is empty and the block spans 8 levels), an 8x8 block's mask made in
+  the order of its quarters (no writePatternComposite shuffle); used
+  without dithering, simplified patterns, glyph tiles or a lambda;
+- the bit writer on a 64-bit accumulator (8 bytes at a time).
+Interleaved against the last commit (the same scale, so the same files):
+encoding x0.83 on average, x0.71-0.81 from q9 to q72, decoding the same.
+Against the first curve and the old encoder at the same size the machine
+was too loaded (Xcode building) for a fair number; to be measured.

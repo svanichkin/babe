@@ -500,13 +500,40 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 
 	// 2x2 small blocks without a lambda take the quick path (scratch.quad).
 	quads := smallBlock == 2 && scratch.lambda == 0
+	// 4x4 and 8x8 blocks the same way (scratch.square), when nothing
+	// reshapes their masks.
+	squares := !encodeDither && !encodePattern2 && !scratch.glyph && scratch.lambda == 0
+	// The 4x4 and 8x8 blocks' sums and extremes, once (scratch.pyramid).
+	pyr := macroBlock == 4 || macroBlock == 8
+	if pyr {
+		scratch.pyramid(plane, stride, w4, h4, macroBlock)
+	}
 	// main macroBlock x macroBlock area
 	for my := 0; my < fullH; my += macroBlock {
 		for mx := 0; mx < fullW; mx += macroBlock {
-			useBig := useMacro && (scratch.wholeMacro || canUseBigBlockChannel(plane, stride, height, mx, my, blockSpread(spread, mx, my)))
+			var useBig bool
+			switch {
+			case !useMacro:
+			case scratch.wholeMacro:
+				useBig = true
+			case pyr:
+				// canUseBigBlockChannel from the pyramid
+				sp := blockSpread(spread, mx, my)
+				_, lo, hi := scratch.pyr[macroBlock/4].at(mx, my, macroBlock)
+				useBig = sp > 255 || sp > 0 && int32(hi)-int32(lo) < sp
+			default:
+				useBig = canUseBigBlockChannel(plane, stride, height, mx, my, blockSpread(spread, mx, my))
+			}
 			sizeW.writeBit(useBig)
 			if useBig {
-				fg, bg, isPattern, err := scratch.block(plane, stride, height, mx, my, macroBlock, macroBlock, &patternW)
+				var fg, bg uint8
+				var isPattern bool
+				var err error
+				if squares && (macroBlock == 4 || macroBlock == 8) {
+					fg, bg, isPattern = scratch.square(plane, stride, mx, my, macroBlock, &patternW)
+				} else {
+					fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, macroBlock, macroBlock, &patternW)
+				}
 				if err != nil {
 					return 0, nil, nil, nil, nil, nil, err
 				}
@@ -540,7 +567,14 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 						if smallBlock > 1 {
 							pw = &patternW
 						}
-						fg, bg, isPattern, err := scratch.block(plane, stride, height, xx, yy, smallBlock, smallBlock, pw)
+						var fg, bg uint8
+						var isPattern bool
+						var err error
+						if squares && smallBlock == 4 {
+							fg, bg, isPattern = scratch.square(plane, stride, xx, yy, 4, pw)
+						} else {
+							fg, bg, isPattern, err = scratch.block(plane, stride, height, xx, yy, smallBlock, smallBlock, pw)
+						}
 						if err != nil {
 							return 0, nil, nil, nil, nil, nil, err
 						}
@@ -573,7 +607,14 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 			if smallBlock > 1 {
 				pw = &patternW
 			}
-			fg, bg, isPattern, err := scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
+			var fg, bg uint8
+			var isPattern bool
+			var err error
+			if squares && smallBlock == 4 {
+				fg, bg, isPattern = scratch.square(plane, stride, mx, my, 4, pw)
+			} else {
+				fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
+			}
 			if err != nil {
 				return 0, nil, nil, nil, nil, nil, err
 			}
@@ -602,7 +643,14 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 			if smallBlock > 1 {
 				pw = &patternW
 			}
-			fg, bg, isPattern, err := scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
+			var fg, bg uint8
+			var isPattern bool
+			var err error
+			if squares && smallBlock == 4 {
+				fg, bg, isPattern = scratch.square(plane, stride, mx, my, 4, pw)
+			} else {
+				fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
+			}
 			if err != nil {
 				return 0, nil, nil, nil, nil, nil, err
 			}

@@ -7,6 +7,7 @@ package classic
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"io"
@@ -85,68 +86,62 @@ func setBlocksForQuality(quality int) error {
 // bitWriter writes bits to a bytes.Buffer (msb-first in each byte).
 // It avoids interface-based io.ByteWriter to keep allocations low.
 type bitWriter struct {
-	buf  *bytes.Buffer
-	byte byte
-	n    uint8 // number of bits written (0..8)
+	buf *bytes.Buffer
+	acc uint64 // the bits not yet written, the latest lowest
+	n   uint8  // how many (0..63)
 }
 
 func newBitWriter(buf *bytes.Buffer) bitWriter {
 	return bitWriter{buf: buf}
 }
 
+// put writes the 64 bits of acc.
+func (bw *bitWriter) put(acc uint64) {
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], acc)
+	_, _ = bw.buf.Write(b[:])
+}
+
 // writeBit writes a single bit (msb-first in byte).
 func (bw *bitWriter) writeBit(bit bool) {
-	bw.byte <<= 1
+	bw.acc <<= 1
 	if bit {
-		bw.byte |= 1
+		bw.acc |= 1
 	}
 	bw.n++
-	if bw.n == 8 {
-		_ = bw.buf.WriteByte(bw.byte)
-		bw.byte = 0
-		bw.n = 0
+	if bw.n == 64 {
+		bw.put(bw.acc)
+		bw.acc, bw.n = 0, 0
 	}
 }
 
 // writeBits writes n bits from bits (msb-first within the provided n bits).
 // For example, if n=4 and bits=0b1011, this writes: 1,0,1,1.
 func (bw *bitWriter) writeBits(bits uint64, n uint8) {
-	for n > 0 {
-		free := uint8(8 - bw.n)
-		if free == 0 {
-			_ = bw.buf.WriteByte(bw.byte)
-			bw.byte = 0
-			bw.n = 0
-			free = 8
-		}
-
-		k := free
-		if k > n {
-			k = n
-		}
-
-		shift := n - k
-		chunk := uint8((bits >> shift) & ((1 << k) - 1))
-
-		bw.byte = (bw.byte << k) | byte(chunk)
-		bw.n += k
-		n -= k
-
-		if bw.n == 8 {
-			_ = bw.buf.WriteByte(bw.byte)
-			bw.byte = 0
-			bw.n = 0
-		}
+	if n == 0 {
+		return
 	}
+	if n < 64 {
+		bits &= 1<<n - 1
+	}
+	free := 64 - bw.n
+	if n < free {
+		bw.acc = bw.acc<<n | bits
+		bw.n += n
+		return
+	}
+	rest := n - free
+	bw.put(bw.acc<<free | bits>>rest)
+	bw.acc, bw.n = bits&(1<<rest-1), rest
 }
 
 // flush writes any remaining bits, left-padded with zeros.
 func (bw *bitWriter) flush() {
 	if bw.n > 0 {
-		bw.byte <<= 8 - bw.n
-		_ = bw.buf.WriteByte(bw.byte)
-		bw.byte = 0
-		bw.n = 0
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], bw.acc<<(64-bw.n))
+		_, _ = bw.buf.Write(b[:(bw.n+7)/8])
+		bw.acc, bw.n = 0, 0
 	}
 }
 
@@ -1207,6 +1202,78 @@ func (s *encoderChannelScratch) quad(plane []uint8, stride, x0, y0 int, pw *bitW
 	return fg, bg, true
 }
 
+// square is block for an n x n block (4 or 8) without dithering, simplified
+// patterns, glyph tiles or a lambda: the same values and bits in one pass
+// over the pixels and one more, the classification without a branch.
+func (s *encoderChannelScratch) square(plane []uint8, stride, x0, y0, n int, pw *bitWriter) (uint8, uint8, bool) {
+	total := uint32(n * n)
+	sum, lo, hi := s.pyr[n/4].at(x0, y0, n) // the sum, least and greatest value from the pyramid
+	mean := uint8(sum / total)
+	step := s.quantStep
+	if t := s.solidThreshold; t > 0 && (t >= 256 || int(hi)-int(lo) < t) {
+		v := quantizeLevel(mean, step)
+		return v, v, false
+	}
+	// v >= mean set; when that leaves one side empty and the block spans 8
+	// levels or more, v > mean (encodeBlockBits' retry).
+	// An 8x8 block of 4x4 small blocks writes its mask by quarters
+	// (writePatternComposite): the bits are made in that order.
+	quarters := n == 8 && smallBlock == 4 && macroBlock == 8
+	split := func(strict uint32) (bits uint64, fgSum, fgCnt uint32) {
+		thr := uint32(mean) + strict
+		add := func(row []uint8) {
+			for _, v := range row {
+				f := 1 ^ ((uint32(v) - thr) >> 31)
+				bits = bits<<1 | uint64(f)
+				fgSum += uint32(v) * f
+				fgCnt += f
+			}
+		}
+		if quarters {
+			for _, q := range [4][2]int{{0, 0}, {4, 0}, {0, 4}, {4, 4}} {
+				for y := y0 + q[1]; y < y0+q[1]+4; y++ {
+					add(plane[y*stride+x0+q[0] : y*stride+x0+q[0]+4])
+				}
+			}
+			return
+		}
+		for y := y0; y < y0+n; y++ {
+			add(plane[y*stride+x0 : y*stride+x0+n])
+		}
+		return
+	}
+	bits, fgSum, fgCnt := split(0)
+	if (fgCnt == 0 || fgCnt == total) && sum > uint32(mean)*total && int(hi)-int(lo) >= 8 {
+		bits, fgSum, fgCnt = split(1)
+	}
+	if fgCnt == 0 || fgCnt == total {
+		v := quantizeLevel(mean, step)
+		return v, v, false
+	}
+	fg := quantizeLevel(uint8(fgSum/fgCnt), step)
+	bg := quantizeLevel(uint8((sum-fgSum)/(total-fgCnt)), step)
+	if fg == bg {
+		return fg, bg, false
+	}
+	if quarters {
+		pw.writeBits(bits, 64)
+	} else {
+		writePatternComposite(pw, bits, n, n)
+	}
+	return fg, bg, true
+}
+
+// pyr2Go fills the 2x2 blocks of rows r0 and r1 from block from: their
+// sums, least and greatest values.
+func pyr2Go(r0, r1 []uint8, sum []uint16, lo, hi []uint8, from int) {
+	lo, hi = lo[:len(sum)], hi[:len(sum)]
+	for x := from; x < len(sum); x++ {
+		a, b, c, d := r0[2*x], r0[2*x+1], r1[2*x], r1[2*x+1]
+		sum[x] = uint16(a) + uint16(b) + uint16(c) + uint16(d)
+		lo[x], hi[x] = min(a, b, c, d), max(a, b, c, d)
+	}
+}
+
 // rdSolid weighs a two-tone block (raster pattern bits, set: fg) against
 // its quantized mean: it returns the mean and whether the two tones save
 // less squared error than lambda times their bits (a value and the mask).
@@ -1281,6 +1348,54 @@ type encoderChannelScratch struct {
 	patternBuf     bytes.Buffer
 	fgVals         []uint8
 	bgVals         []uint8
+	pyr            [3]blockStats // the plane's 2x2, 4x4 and 8x8 blocks (pyramid)
+}
+
+// blockStats are the sum, least and greatest value of each n x n block of
+// a plane's w4 x h4 area, w blocks a row.
+type blockStats struct {
+	sum    []uint16
+	lo, hi []uint8
+	w      int
+}
+
+// at is block (x0, y0)'s sum, least and greatest value (x0, y0 multiples
+// of the level's side n).
+func (b *blockStats) at(x0, y0, n int) (uint32, uint8, uint8) {
+	i := y0/n*b.w + x0/n
+	return uint32(b.sum[i]), b.lo[i], b.hi[i]
+}
+
+// pyramid fills scratch.pyr up to blocks of side top (4 or 8) over the
+// plane's w4 x h4 area: each level from the four blocks of the one below,
+// the first from the pixels.
+func (s *encoderChannelScratch) pyramid(plane []uint8, stride, w4, h4, top int) {
+	l := &s.pyr[0]
+	l.w = w4 / 2
+	n := l.w * (h4 / 2)
+	l.sum, l.lo, l.hi = grow(l.sum, n), grow(l.lo, n), grow(l.hi, n)
+	for y := 0; y+1 < h4; y += 2 {
+		r0, r1 := plane[y*stride:y*stride+w4], plane[(y+1)*stride:(y+1)*stride+w4]
+		o := y / 2 * l.w
+		pyr2(r0, r1, l.sum[o:o+l.w], l.lo[o:o+l.w], l.hi[o:o+l.w])
+	}
+	for k := 1; k < 3 && 2<<k <= top; k++ {
+		p, l := &s.pyr[k-1], &s.pyr[k]
+		side := 2 << k
+		l.w = w4 / side
+		h := h4 / side
+		l.sum, l.lo, l.hi = grow(l.sum, l.w*h), grow(l.lo, l.w*h), grow(l.hi, l.w*h)
+		for y := range h {
+			a, b := 2*y*p.w, (2*y+1)*p.w
+			for x := range l.w {
+				i, j := a+2*x, b+2*x
+				o := y*l.w + x
+				l.sum[o] = p.sum[i] + p.sum[i+1] + p.sum[j] + p.sum[j+1]
+				l.lo[o] = min(p.lo[i], p.lo[i+1], p.lo[j], p.lo[j+1])
+				l.hi[o] = max(p.hi[i], p.hi[i+1], p.hi[j], p.hi[j+1])
+			}
+		}
+	}
 }
 
 type encodeChannelSpec struct {
