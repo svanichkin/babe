@@ -162,6 +162,18 @@ so size and quality grow together on any picture. On camera frames the
 ladder spans 240 bytes to lossless; below about 2 KB the classic blocks
 blotch the colour, and Say's cells look better there.
 
+Measured on 352×288 camera frames (4:2:0, `cmd/laddercurves`, every q,
+the best time of 25 runs; data in `docs/charts/camera-curves.csv`, charts by
+`scripts/ladder-charts.py`): the ladder encodes in 0.06–0.47 ms and
+decodes in 0.03–0.55 ms below lossless, Go's JPEG in 0.73–1.0 and
+0.58–0.89 ms; the ladder reaches down to 240 bytes where JPEG stops at
+2.3 KB, while from 2.5 to 20 KB JPEG keeps 1–3 dB more luma PSNR. The
+smooth mode is ahead of both by size and quality, at 2–5 ms to encode.
+
+<img src="docs/charts/encode-q.svg" alt="Encoding time by quality" width="49%"> <img src="docs/charts/decode-q.svg" alt="Decoding time by quality" width="49%">
+<img src="docs/charts/rd-psnr.svg" alt="Quality by size: PSNR" width="49%"> <img src="docs/charts/rd-ssim.svg" alt="Quality by size: SSIM" width="49%">
+<img src="docs/charts/size-q.svg" alt="Frame size by quality" width="49%">
+
 `-hybrid` (experimental) codes noisy 8×8 cells with the classic mode
 itself, in a layer of its own ahead of the tree (more cells count as noisy
 at higher qualities); the search plans and codes only the rest. The cells'

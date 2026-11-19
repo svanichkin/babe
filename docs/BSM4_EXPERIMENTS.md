@@ -2428,3 +2428,15 @@ dB), q100 lossless. Four camera frames: steps +4.8% on average, the seam
 +23%, classic steps up to +18%, two size dips (-1.2%, -2.6%) from the
 classic scale; PSNR dips within Say up to -0.2 dB (cells shifting against
 the features as the grid changes).
+
+Charts for the README (2026-11-19): cmd/laddercurves -runs 25 on the four
+camera frames (load 6-8), docs/charts (SVG, English, no helper labels) and
+docs/charts/camera-curves.csv. Ladder: q0 241 B 26.90 dB 0.064/0.032 ms,
+q42 1774 B 33.66 dB 0.263/0.178, q43 2186 B 34.04 0.272/0.258, q60 6265 B
+38.74 0.369/0.355, q80 11653 B 44.94 0.415/0.448, q99 24084 B 65.56
+0.470/0.547, q100 31244 B lossless 0.890/0.554. JPEG (Go): q0 2291 B 28.46
+dB 0.725/0.584 ms, q50 4455 B 39.09, q90 9086 B 45.76 0.832/0.696, q100
+21885 B 64.31 1.033/0.892. Smooth: 2.06-5.5 ms to encode, 0.49-3.3 to
+decode. The ladder is faster than JPEG at every q both ways; by size JPEG
+stops at 2.3 KB, and from 2.5 to 20 KB it keeps 1-3 dB more luma PSNR than
+the ladder (SSIM about level from 3 KB).
