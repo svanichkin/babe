@@ -454,8 +454,8 @@ func main() {
 		// -cchromaq=N (experimental, classic mode): the chroma's step and
 		// solid threshold of quality N when below the quality.
 		encoder.ClassicChromaQ = cchromaq
-		// The classic mode's quality is the ladder (Say's cells at q0-q11,
-		// the classic mode from its q4 above, the chroma held back);
+		// The classic mode's quality is the ladder (Say's cells at q0-q42,
+		// the classic mode's q15-q99 above, steps about even in size);
 		// -cplain: the classic mode's own scale.
 		encoder.ClassicLadder = !cplain
 		// -h2ctx (experimental): the hybrid's second values context coded.

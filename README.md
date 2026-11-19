@@ -150,15 +150,17 @@ pixels; none from about q30), which hides the coloured rectangles of large
 chroma leaves; `-cblur=N` sets that radius (`-1` none) and `-seam=N` the
 seam threshold (`-1` none), both when decoding.
 
-The classic mode (without `-smooth`) runs its qualities as a ladder: q0–q11
-are Say's terminal cells (a glyph and two colours of a frame palette each),
-from about 200 cells at q0 to one cell per 4×8 pixels of the picture at q11
-(never finer), and q12–q100 are the classic blocks from their own q4 up,
-with the chroma held back between q15 and q70 where the classic blocks
-otherwise spend their bytes on it. On camera frames the ladder spans
-330 bytes to lossless, and its Say steps encode in 0.08–0.37 ms on a
-352×288 frame. `-cplain` gives the classic blocks' own scale (q0 about
-1.7 KB on the same frames).
+The classic mode (without `-smooth`) runs its qualities as a ladder whose
+steps are about even in size: q0–q42 are Say's terminal cells (a glyph and
+two colours of a frame palette each), from about 200 cells at q0 to one
+cell per 4×8 pixels of the picture at q42 (never finer), q43–q99 the
+classic blocks' own q15–q99, q100 lossless. The classic blocks' scale
+(`-cplain`) is fitted on camera frames and photos: every parameter only
+finer as q grows (block size and split threshold, luma and chroma steps of
+powers of two, smoothing, chroma solid threshold), q0–q99 evenly by size,
+so size and quality grow together on any picture. On camera frames the
+ladder spans 240 bytes to lossless; below about 2 KB the classic blocks
+blotch the colour, and Say's cells look better there.
 
 `-hybrid` (experimental) codes noisy 8×8 cells with the classic mode
 itself, in a layer of its own ahead of the tree (more cells count as noisy

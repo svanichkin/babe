@@ -95,8 +95,7 @@ func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, 
 }
 
 // glyphClassic is the classic mode on its ladder (classic.Ladder): Say's
-// cells at q0-q11, the classic mode from its q4 above, the chroma held
-// back. Glyph tiles and predicted values (-cglyph -cpred) were dropped
+// cells at q0-q42, the classic mode's q15-q99 above. Glyph tiles and predicted values (-cglyph -cpred) were dropped
 // from the classic part: from its q15 they saved 3-8% for twice the time.
 type glyphClassic struct {
 	label string
@@ -113,11 +112,9 @@ func (c *glyphClassic) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGB
 		c.enc.ClassicLadder = true
 	}
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
-	if s, inner, chroma := classic.Ladder(q, w, h); s > 0 {
+	if s, inner := classic.Ladder(q, w, h); s > 0 {
 		cols, rows := classic.SayGrid(w, h, s)
 		c.mode = fmt.Sprintf(" (Say, %d×%d клеток)", cols, rows)
-	} else if chroma > 0 && chroma < inner {
-		c.mode = fmt.Sprintf(" (q%d, цвет q%d)", inner, chroma)
 	} else {
 		c.mode = fmt.Sprintf(" (q%d)", inner)
 	}

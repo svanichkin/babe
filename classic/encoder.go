@@ -162,8 +162,8 @@ type Encoder struct {
 	// luma stays at the 4x4 blocks' (docs/BSM4_EXPERIMENTS.md).
 	ClassicChromaQ int
 	// ClassicLadder: the classic mode's quality as the ladder (Ladder, the
-	// command line's classic mode unless -cplain): Say's cells at q0-q11,
-	// the classic mode from its q4 above, the chroma held back.
+	// command line's classic mode unless -cplain): Say's cells at q0-q42,
+	// the classic mode's q15-q99 above, steps about even in size.
 	ClassicLadder bool
 	// ClassicKnobs (measurements, cmd/classicscale): the classic mode's
 	// parameters by hand instead of its scale's at the quality.
@@ -694,14 +694,11 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	chromaQ := e.ClassicChromaQ
 	if e.ClassicLadder && !e.SparseCorners && !e.LargeGradients && !e.Hybrid && e.ClassicSay == 0 && e.ClassicDown <= 1 && quality >= 0 && quality < 100 {
 		b := img.Bounds()
-		s, inner, cq := Ladder(quality, b.Dx(), b.Dy())
+		s, inner := Ladder(quality, b.Dx(), b.Dy())
 		if s > 0 {
 			return e.say.encode(img, s, e.ClassicSayDirect)
 		}
 		quality = inner
-		if chromaQ == 0 {
-			chromaQ = cq
-		}
 	}
 	return e.encode(img, quality, bwmode, chromaQ)
 }
