@@ -2440,3 +2440,16 @@ dB 0.725/0.584 ms, q50 4455 B 39.09, q90 9086 B 45.76 0.832/0.696, q100
 decode. The ladder is faster than JPEG at every q both ways; by size JPEG
 stops at 2.3 KB, and from 2.5 to 20 KB it keeps 1-3 dB more luma PSNR than
 the ladder (SSIM about level from 3 KB).
+
+The scale refitted for speed on the faster encoder (2026-11-19, the user:
+better compression, never slower). The current table and 2312 candidate
+sets timed in one run (best of 5, the table first and last: drift 1.00),
+each set allowed when no slower than the current table at its size: 1493
+allowed, 146 on the front, a walk of 168. Against the current table at the
+same size (Y, Cb, Cr 6:1:1): +0.07 dB on average (worst -0.54), speed
+x0.98, but uneven steps (77 distinct q with the limit on every point; log2
+steps up to 0.64), or +0.05 dB with steps up to 0.36 and one point x1.13.
+Nothing to take: the current scale already sits on the best points the
+classic blocks reach; the faster encoder made them faster, not better.
+JPEG's 1-3 dB lead at 2.5-20 KB is the coding tools' (two-level blocks
+against the DCT), not the scale's.
