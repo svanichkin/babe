@@ -3109,7 +3109,7 @@ stripe moved, still there); 16 and up: 116 / 178 / 318 B at 32.07 / 33.71
 6% worse at q40. Kept: 16 and up below q35, any above (copyOffMinAt):
 116 / 178 / 323 B at 32.07 / 33.71 / 35.67 dB.
 
-### Trained starting models for the cell coder's bands (2026-11-20)
+### Trained starting models for the cell coder's bands (2026-11-20, kept)
 
 Each band of our cell colour coder learns its ~12 600 bit models from a
 half. Tried: the bands start from the models' weighted mean at the end
@@ -3127,5 +3127,10 @@ GB82-SC (left out of the training), -smooth, bytes at the same PSNR:
 | n 16 | +0.60% | +0.06% | -0.23% | -0.20% | -0.09% |
 
 At most half a percent (the "3% the bands cost" was mostly the picture's
-own statistics, which no table knows), for a format flag and a 25 KB
-table: dropped.
+own statistics, which no table knows). Speed (GB82-SC, best of 5, two
+rounds; without / with): encoding 364 / 369, 377 / 383, 395 / 400, 417 /
+419, 564 / 569 ms at q22-97 (within noise), decoding 203 / 206, 173 / 177,
+207 / 214, 237 / 241, 302 / 307 ms (+1-3%, the variant with them run
+second each time). Kept at n 2 (the user's call: smaller, not slower
+beyond noise), flag 128 of the layer, the table classic/ccpriors.bin
+(cmd/ccpriors).

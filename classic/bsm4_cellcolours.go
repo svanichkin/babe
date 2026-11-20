@@ -283,7 +283,7 @@ func (c *ccState) near(a, b [3]byte) bool {
 // decodes into out. tol is each channel's tolerance for the candidates and
 // references; pixels coded outright are exact. Only the cell rows cy0
 // to cy1 are coded, as if alone (a band: the bands go in parallel).
-func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int, rgb, border, lossless bool, cy0, cy1 int) error {
+func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int, rgb, border, lossless, priors bool, cy0, cy1 int) error {
 	n := len(out)
 	enc := s.e != nil
 	cw, ch := ccGridSize(w, h, border)
@@ -339,6 +339,12 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 	}
 	defer func() { labelCurCell = -1 }()
 	m := newCCModels()
+	if priors {
+		m.setPriors()
+	}
+	if enc && ccTrain != nil {
+		defer ccTrain.add(m)
+	}
 	var cache [1 << ccCacheBits]uint32
 	var cacheOK [1 << ccCacheBits]bool
 	var recent [ccRecent][3]byte
@@ -919,17 +925,19 @@ func encodeCellColours(masks []uint64, src, recs [][]byte, w, h int, tolY, tolC 
 	}
 	cellMap := encodeCellFlags(masks, w, h)
 	statsCat = statGlyphVal
+	priors := ccUsePriors && len(ccPriors) > 0
 	nb := ccBands(w, h)
 	bands := make([][]byte, nb)
 	runParallel(nb, parallel, func(b int) {
 		e := newCtxEncoder(nil)
 		_, gh := ccGridSize(w, h, border)
 		cy0, cy1 := ccBandRows(gh, nb, b)
-		_ = ccCode(&symCoder{e: e}, masks, src, recs, w, h, tol, rgb, border, lossless, cy0, cy1)
+		_ = ccCode(&symCoder{e: e}, masks, src, recs, w, h, tol, rgb, border, lossless, priors, cy0, cy1)
 		bands[b] = e.finishShort()
 	})
-	// Flags: planes, 16 RGB, 32 the border's part cells, 64 lossless.
-	out := []byte{byte(tolY), byte(len(recs) | int(b2u(rgb))<<4 | int(b2u(border))<<5 | int(b2u(lossless))<<6), 64, byte(tolC)}
+	// Flags: planes, 16 RGB, 32 the border's part cells, 64 lossless, 128
+	// the bands start from the trained models (ccPriors).
+	out := []byte{byte(tolY), byte(len(recs) | int(b2u(rgb))<<4 | int(b2u(border))<<5 | int(b2u(lossless))<<6 | int(b2u(priors))<<7), 64, byte(tolC)}
 	out = appendUvarintBytes(out, cellMap)
 	statPart("cell map", len(cellMap))
 	for _, b := range bands {
@@ -982,8 +990,11 @@ func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbO
 		return nil, errCellColours
 	}
 	tol := [3]int{int(data[0]), int(data[3]), int(data[3])}
-	rgb, border, lossless := data[1]&16 != 0, data[1]&32 != 0, data[1]&64 != 0
-	if int(data[1]&15) != len(recs) || data[1]&128 != 0 || lossless && tol != [3]int{} || rgb && (len(recs) != 3 || rgbOut == nil) || border && !rgb {
+	rgb, border, lossless, priors := data[1]&16 != 0, data[1]&32 != 0, data[1]&64 != 0, data[1]&128 != 0
+	if priors && len(ccPriors) == 0 {
+		return nil, errCellColours
+	}
+	if int(data[1]&15) != len(recs) || lossless && tol != [3]int{} || rgb && (len(recs) != 3 || rgbOut == nil) || border && !rgb {
 		return nil, errCellColours
 	}
 	if rgb {
@@ -1042,7 +1053,7 @@ func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbO
 		d := newCtxDecoder(bands[b])
 		_, gh := ccGridSize(w, h, border)
 		cy0, cy1 := ccBandRows(gh, nb, b)
-		if errs[b] = ccCode(&symCoder{d: d}, masks, nil, planes, w, h, tol, rgb, border, lossless, cy0, cy1); errs[b] == nil {
+		if errs[b] = ccCode(&symCoder{d: d}, masks, nil, planes, w, h, tol, rgb, border, lossless, priors, cy0, cy1); errs[b] == nil {
 			errs[b] = d.err()
 		}
 	})
