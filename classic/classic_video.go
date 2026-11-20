@@ -57,21 +57,23 @@ var ClassicVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 
 // ClassicVideoCopies: a changed tile may be the frame shown's pixels
 // shifted by up to ClassicCopyReach (a moving head) instead of coded. On
-// the call at classic q26: hold 25 1356 -> 778 B a frame, hold 40 910 ->
-// 487 B (29 and 19 tiles a frame copied).
+// the call at classic q26 (reach 3): hold 25 1356 -> 778 B a frame, hold
+// 40 910 -> 487 B (29 and 19 tiles a frame copied).
 var ClassicVideoCopies = true
 
 // ClassicCopyReach is the farthest a copied tile's pixels come from (the
 // same on both sides: a shift is coded in classicShiftBits bits).
-var ClassicCopyReach = 3
+// On the call at classic q26 (hold 25 / 40, the search every other shift
+// then around the best): 3 665 / 383 B a frame, 7 588 / 295 B (as all 225
+// shifts: 579 / 294 B, twice the time), 10 584 / 287 B.
+var ClassicCopyReach = 7
 
 func classicShiftBits() int { return bits.Len(uint(2 * ClassicCopyReach)) }
 
 // ClassicVideoDict: the atlas is deflated with the atlas before as its
 // dictionary when that is smaller (the classic picture's header and
 // tables, much the same each frame). On the call at classic q26: hold 25
-// 779 -> 653 B a frame, hold 40 488 -> 374 B. Copies reaching 7 took
-// another 11-21% (579 and 294 B), the search then twice the time.
+// 779 -> 653 B a frame, hold 40 488 -> 374 B.
 var ClassicVideoDict = true
 
 // ClassicVideoEncoder codes frames as the classic mode's video.
@@ -411,35 +413,49 @@ func makeAtlas(a *image.YCbCr, frame *image.YCbCr, modes []byte, tw, w, h int) *
 
 // bestCopy is the shift (within ClassicCopyReach, not 0, the source
 // inside the frame) whose pixels of the frame shown match the tile of
-// frame best by luma, if its colour difference (as the hold's) is within
-// limit.
+// frame best by luma (every other shift, then the eight around the best
+// one), if its colour difference (as the hold's) is within limit.
 func (d *ClassicVideoDecoder) bestCopy(frame *image.YCbCr, tx, ty, limit int) (int, int, bool) {
 	x0, y0 := tx*classicTile, ty*classicTile
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
 	best, bx, by := -1, 0, 0
-	for dy := -ClassicCopyReach; dy <= ClassicCopyReach; dy++ {
-		if y0+dy < 0 || y1+dy > d.h {
-			continue
+	try := func(dx, dy int) {
+		if dx == 0 && dy == 0 || dx < -ClassicCopyReach || dx > ClassicCopyReach || dy < -ClassicCopyReach || dy > ClassicCopyReach ||
+			x0+dx < 0 || x1+dx > d.w || y0+dy < 0 || y1+dy > d.h {
+			return
 		}
-		for dx := -ClassicCopyReach; dx <= ClassicCopyReach; dx++ {
-			if dx == 0 && dy == 0 || x0+dx < 0 || x1+dx > d.w {
-				continue
+		s := 0
+		for y := y0; y < y1 && (best < 0 || s < best); y++ {
+			src := frame.Y[frame.YOffset(x0, y):]
+			ref := d.y[(y+dy)*d.w+x0+dx:]
+			for x := 0; x < x1-x0; x++ {
+				s += absInt(int(src[x]) - int(ref[x]))
 			}
-			s := 0
-			for y := y0; y < y1 && (best < 0 || s < best); y++ {
-				src := frame.Y[frame.YOffset(x0, y):]
-				ref := d.y[(y+dy)*d.w+x0+dx:]
-				for x := 0; x < x1-x0; x++ {
-					s += absInt(int(src[x]) - int(ref[x]))
-				}
-			}
-			if best < 0 || s < best {
-				best, bx, by = s, dx, dy
-			}
+		}
+		if best < 0 || s < best {
+			best, bx, by = s, dx, dy
+		}
+	}
+	// Every other shift first, then the eight around the best.
+	step := 2
+	if ClassicCopyReach <= 2 {
+		step = 1
+	}
+	for dy := -ClassicCopyReach; dy <= ClassicCopyReach; dy += step {
+		for dx := -ClassicCopyReach; dx <= ClassicCopyReach; dx += step {
+			try(dx, dy)
 		}
 	}
 	if best < 0 {
 		return 0, 0, false
+	}
+	if step > 1 {
+		cx, cy := bx, by
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				try(cx+dx, cy+dy)
+			}
+		}
 	}
 	var diff int
 	if ClassicVideoSquares {
