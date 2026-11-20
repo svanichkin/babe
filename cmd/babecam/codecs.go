@@ -75,7 +75,7 @@ type smoothVideo struct {
 }
 
 func (c *smoothVideo) name() string {
-	return "Babe smooth (видео: блоки копируют прошлый кадр)"
+	return "Smooth (видео)"
 }
 
 func (c *smoothVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
