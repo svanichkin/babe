@@ -61,6 +61,11 @@ var ClassicVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 // 40 910 -> 487 B (29 and 19 tiles a frame copied).
 var ClassicVideoCopies = true
 
+// Tried and dropped: a copy that misses with its difference (+128) coded
+// in the atlas, when the miss was less than the tile's own detail: more
+// bytes (call, hold 25: classic q12 759 -> 897 B a frame, q26 589 -> 823
+// B), the differences no cheaper to the classic mode than the tiles.
+
 // ClassicCopyReach is the farthest a copied tile's pixels come from (the
 // same on both sides: a shift is coded in classicShiftBits bits).
 // On the call at classic q26 (hold 25 / 40, the search every other shift
