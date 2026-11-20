@@ -263,7 +263,8 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 	chromaLeaf := 0.0
 	uniform := true
 	test := false
-	small := true // splits into a side below 4 weighed (smallSplitKAt)
+	var logS *PlanSample // PlanLog: this node's sample
+	small := true        // splits into a side below 4 weighed (smallSplitKAt)
 	if rel == cellCovers {
 		// Holding classic cells: it must split (no leaf to weigh), and its
 		// chroma is not shared.
@@ -334,6 +335,10 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 		}
 		node.costL = lumaLeaf
 		node.cost = lumaLeaf + chromaLeaf
+		if PlanLog != nil && test && area >= planLogArea && rel == cellNone {
+			logS = new(PlanSample)
+			c.planFeatures(logS, st, x, y, w, h, cw, ch, depth, lumaSSE, chromaLeaf, lam, wt, small, btcOK, node.btc)
+		}
 	}
 	if area > 1 {
 		if test {
@@ -543,6 +548,10 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 		}
 	}
 	node.gen = pl.cur
+	if logS != nil {
+		logS.Split, logS.BTC, logS.Copy = node.split || node.splitL, node.btc, node.copy
+		PlanLog(logS)
+	}
 	return node
 }
 
