@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
-	"sort"
 )
 
 // Hybrid BSM4 (Encoder.Hybrid). Noisy 8x8 cells are coded by the classic
@@ -185,13 +184,12 @@ func hybridMasksShare(src, smooth []byte, w, h int, splitT, splitD, share float6
 	if take <= 0 {
 		return masks
 	}
-	sort.Float64s(cand)
 	lo, hi := 0.0, math.Inf(1)
 	if take < len(cand) {
 		if calmFirst {
-			hi = cand[take-1]
+			hi = nthFloat(cand, take-1)
 		} else {
-			lo = cand[len(cand)-take]
+			lo = nthFloat(cand, len(cand)-take)
 		}
 	}
 	for k, r := range ratio {
@@ -200,6 +198,49 @@ func hybridMasksShare(src, smooth []byte, w, h int, splitT, splitD, share float6
 		}
 	}
 	return masks
+}
+
+// nthFloat returns the k-th smallest of a (from 0), the value a sort would
+// put at k; a is reordered (quickselect).
+func nthFloat(a []float64, k int) float64 {
+	lo, hi := 0, len(a)-1
+	for lo < hi {
+		// The median of three as the pivot; Hoare's partition.
+		m := lo + (hi-lo)/2
+		if a[m] < a[lo] {
+			a[m], a[lo] = a[lo], a[m]
+		}
+		if a[hi] < a[lo] {
+			a[hi], a[lo] = a[lo], a[hi]
+		}
+		if a[hi] < a[m] {
+			a[hi], a[m] = a[m], a[hi]
+		}
+		p := a[m]
+		i, j := lo, hi
+		for i <= j {
+			for a[i] < p {
+				i++
+			}
+			for a[j] > p {
+				j--
+			}
+			if i <= j {
+				a[i], a[j] = a[j], a[i]
+				i++
+				j--
+			}
+		}
+		switch {
+		case k <= j:
+			hi = j
+		case k >= i:
+			lo = i
+		default:
+			return a[k]
+		}
+	}
+	return a[k]
 }
 
 // noiseSums returns, for the s x s luma block, n² times its variance left
