@@ -82,6 +82,10 @@ var ClassicVideoCopies = true
 // higher hold (16 gave the same quality in about 500 B); 8 more bytes for
 // more quality, at equal quality about as 16 (the map four times longer).
 
+// Tried and dropped: the camera's frames smoothed in time before the
+// comparison and the atlas (a pixel within 6-16 of the smoothed one moving
+// a quarter of the way): 0-3% fewer bytes for twice the coding time.
+
 // ClassicCopyReach is the farthest a copied tile's pixels come from (the
 // same on both sides: a shift is coded in classicShiftBits bits).
 // On the call at classic q26 (hold 25 / 40, the search every other shift
