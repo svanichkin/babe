@@ -166,6 +166,10 @@ type Encoder struct {
 	// the classic q15 to q21 the bytes go to the chroma alone while the
 	// luma stays at the 4x4 blocks' (docs/BSM4_EXPERIMENTS.md).
 	ClassicChromaQ int
+	// ClassicLegacyContainer: the classic mode's pictures in BRC1 (4-byte
+	// sizes, a checksum) instead of BRC2 (compactPayload: about 110 bytes
+	// smaller).
+	ClassicLegacyContainer bool
 	// ClassicLadder: the classic mode's quality as the ladder (Ladder, the
 	// command line's classic mode unless -cplain): Say's cells at q0-q42,
 	// the classic mode's q15-q99 above, steps about even in size.
@@ -1071,6 +1075,9 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 			return nil, err
 		}
 	}
+	// BRC2 for the classic mode's own pictures (the corner layers' still
+	// read BRC1).
+	e.packer.compact = !e.ClassicLegacyContainer && !e.SparseCorners && !e.CornerData
 	comp, err := e.packer.compress(raw, e.comp[:0], e.Parallel)
 	if err != nil {
 		return nil, err

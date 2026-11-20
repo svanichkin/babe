@@ -13,6 +13,7 @@ import (
 
 const (
 	packedMagic         = "BRC1"
+	compactMagic        = "BRC2" // packedMagic's streams with the sizes as uvarints (compactPayload)
 	payloadHeaderSize   = 18
 	maxImagePixels      = 1 << 26
 	maxPayloadSize      = 1 << 30
@@ -132,6 +133,7 @@ type payloadPacker struct {
 	contrast [3][]byte
 	ctx      bool // also try the context-coded methods (Encoder.ClassicCtx)
 	mask     bool // also try the context-coded masks (Encoder.ClassicMask)
+	compact  bool // BRC2 (compactPayload) instead of BRC1
 }
 
 // Limit entropy workers to avoid oversubscribing the image conversion workers.
@@ -263,6 +265,9 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 	if cap(dst) < size {
 		dst = make([]byte, 0, size)
 	}
+	if p.compact {
+		return compactPayload(dst, h, raw[:payloadHeaderSize], blocks[:h.channels], streams[:count]), nil
+	}
 	out := append(dst[:0], packedMagic...)
 	out = append(out, raw[:payloadHeaderSize]...)
 	out = binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(raw))
@@ -280,6 +285,14 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 }
 
 func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byte, error) {
+	noSum := false
+	if len(data) >= 4 && string(data[:4]) == compactMagic {
+		var err error
+		if data, err = expandCompact(data); err != nil {
+			return nil, err
+		}
+		noSum = true
+	}
 	if len(data) < 4 || string(data[:4]) != packedMagic {
 		return zd.DecodeAll(data, dst[:0])
 	}
@@ -450,7 +463,7 @@ func decompressPayload(data, dst []byte, zd *zstd.Decoder, parallel bool) ([]byt
 			}
 		}
 	}
-	if crc32.ChecksumIEEE(dst) != binary.BigEndian.Uint32(checksum) {
+	if !noSum && crc32.ChecksumIEEE(dst) != binary.BigEndian.Uint32(checksum) {
 		return nil, fmt.Errorf("BABE checksum mismatch")
 	}
 	return dst, nil
@@ -572,4 +585,121 @@ func validateQuadChannel(streams [5][]byte, groups, blocks, tail int) error {
 		return fmt.Errorf("inconsistent quad pattern streams")
 	}
 	return nil
+}
+
+// compactPayload is BRC2: the streams of BRC1 with less around them (the
+// classic mode's fixed cost, about 170 bytes a picture, mostly 4-byte
+// sizes). compactMagic; a byte of the block sizes (small << 4 | macro);
+// the channel mask; the width and height (uvarints); then each channel's
+// number of blocks (uvarint) and its five streams: the size unpacked
+// (uvarint), for a stream not empty the method (a byte) and, but for a
+// raw one, the size packed (uvarint), then the bytes. No checksum.
+func compactPayload(dst []byte, h payloadHeader, header []byte, blocks []int, streams []payloadStream) []byte {
+	out := append(dst[:0], compactMagic...)
+	out = append(out, byte(h.small<<4|h.macro), header[9])
+	out = binary.AppendUvarint(out, uint64(h.w))
+	out = binary.AppendUvarint(out, uint64(h.h))
+	for c, b := range blocks {
+		out = binary.AppendUvarint(out, uint64(b))
+		for s := 0; s < 5; s++ {
+			job := &streams[c*5+s]
+			out = binary.AppendUvarint(out, uint64(job.size))
+			if job.size == 0 {
+				continue
+			}
+			out = append(out, job.method)
+			if job.method != methodRaw {
+				out = binary.AppendUvarint(out, uint64(len(job.dst)))
+			}
+			out = append(out, job.dst...)
+		}
+	}
+	return out
+}
+
+// expandCompact is a BRC2 payload as BRC1 (its checksum 0: not checked).
+func expandCompact(data []byte) ([]byte, error) {
+	if len(data) < 6 {
+		return nil, fmt.Errorf("invalid BRC2 header")
+	}
+	small, macro, mask := int(data[4]>>4), int(data[4]&15), data[5]
+	pos := 6
+	uv := func() (uint64, error) {
+		v, n := binary.Uvarint(data[pos:])
+		if n <= 0 {
+			return 0, fmt.Errorf("invalid BRC2 field")
+		}
+		pos += n
+		return v, nil
+	}
+	w, err := uv()
+	if err != nil {
+		return nil, err
+	}
+	hh, err := uv()
+	if err != nil {
+		return nil, err
+	}
+	if w > maxImagePixels || hh > maxImagePixels {
+		return nil, fmt.Errorf("invalid BRC2 size")
+	}
+	out := make([]byte, 0, len(data)+200)
+	out = append(out, packedMagic...)
+	out = append(out, codec...)
+	out = binary.BigEndian.AppendUint16(out, uint16(small))
+	out = binary.BigEndian.AppendUint16(out, uint16(macro))
+	out = append(out, mask)
+	out = binary.BigEndian.AppendUint32(out, uint32(w))
+	out = binary.BigEndian.AppendUint32(out, uint32(hh))
+	out = binary.BigEndian.AppendUint32(out, 0) // the checksum, unchecked
+	channels := 0
+	for _, flag := range []byte{channelFlagY, channelFlagCb, channelFlagCr} {
+		if mask&flag != 0 {
+			channels++
+		}
+	}
+	for c := 0; c < channels; c++ {
+		b, err := uv()
+		if err != nil {
+			return nil, err
+		}
+		if b > maxPayloadSize {
+			return nil, fmt.Errorf("invalid BRC2 block count")
+		}
+		out = binary.BigEndian.AppendUint32(out, uint32(b))
+		for s := 0; s < 5; s++ {
+			n, err := uv()
+			if err != nil {
+				return nil, err
+			}
+			if n > maxPayloadSize {
+				return nil, fmt.Errorf("invalid BRC2 stream size")
+			}
+			method, stored := byte(methodRaw), n
+			if n > 0 {
+				if pos >= len(data) {
+					return nil, fmt.Errorf("invalid BRC2 stream")
+				}
+				method = data[pos]
+				pos++
+				if method != methodRaw {
+					if stored, err = uv(); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if stored > uint64(len(data)-pos) {
+				return nil, fmt.Errorf("invalid BRC2 stream length")
+			}
+			out = binary.BigEndian.AppendUint32(out, uint32(n))
+			out = binary.BigEndian.AppendUint32(out, uint32(stored))
+			out = append(out, method)
+			out = append(out, data[pos:pos+int(stored)]...)
+			pos += int(stored)
+		}
+	}
+	if pos != len(data) {
+		return nil, fmt.Errorf("trailing BRC2 data")
+	}
+	return out, nil
 }
