@@ -77,10 +77,6 @@ type Decoder struct {
 	// negative value none.
 	Seam int
 
-	// NoBumpFix leaves out the correction of the bumped luma (bumpFix;
-	// comparisons).
-	NoBumpFix bool
-
 	// CurveIter and CurveBand (experimental, -crvit=N, -crvband=N) are the
 	// sweeps of the diffusion spreading the edge curves' corrections and
 	// the band it fills around them in pixels: 0 the defaults (crvIters and

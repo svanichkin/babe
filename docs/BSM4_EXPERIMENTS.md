@@ -2872,22 +2872,15 @@ q50-90 -9.0%, q90-99 -31.9% (q99 +7.3 dB), all -10.9%; the same sizes at
 each q (±0.3%), decoding +0.2 to +1.8% (load 5; equal quality: faster).
 Video's references (planes) do not change; its pictures show truer.
 
-The bump's correction (2026-11-20, kept). Least squares on what the
-patch and bump miss (bumpo2/bumpo3: half of 24 Kodak and 40 ~/Downloads
-pictures fit, the other half test, the encoder's own luma): a linear
-model per block size of the bump, the mean's shortfall, the patch's
-departure from its mean (alone and by the bump's shape) and a constant
-gains as much as twelve features with the pixels' slopes, the position
-and the pixels above and left (within 0.003 dB): the block's own shape is
-what counts. A fourth of the first estimate's gain was the estimator's own
-luma formula (rounded against the encoder's truncated one): fixed. Folded
-into drawSplitBlock's bump loop as p·m + ad per pixel (m, ad by column):
-decoding Kodak +1.8% / +1.5% / +0.9% instructions at q30 / q60 / q90 (a
-separate pass after drawing, with the neighbours: +24.7 / +10.5 / +3.8%;
-in integers +8.7 / +6.1 / +3.5%; in the loop with S, cA, cB per pixel +4.4
-/ +3.1 / +1.7%). The same files, Kodak and 20 other pictures: luma +0.13,
-+0.18, +0.32, +0.71, +1.06 dB at q10, 30, 50, 70, 90; RGB +0.10, +0.14,
-+0.22, +0.49, +0.77. Video (two recorded calls; the references change):
-q20 +0.2% / 0% bytes at -0.02 / -0.06 dB, q40 -0.2% / -1.7% at -0.01 /
-+0.03, q60 -1.0% / -1.1% at +0.14 / +0.14. Gating by the level step is no
-use (1 from q30 up). Next: fit with the calls' frames too.
+The bump's correction, rejected by eye (2026-11-20; 7b4b695 reverted). A
+linear model per block size (the bump, the mean's shortfall, the patch
+against its mean, a constant), least squares against the source, folded
+into the bump's drawing: luma +0.13 to +1.06 dB, RGB +0.10 to +0.77 at the
+same files (Kodak and photos, q10-90), decoding +0.9 to +1.8%
+instructions. But it learned to take back two thirds of the bump and move
+the whole block to its own level, flattening the patch inside it (the
+coefficients of p − pm negative): at low qualities the smooth leaves came
+out as flat squares, plain blocking (Kodak 23 at q10, 4.jpg at q15; the
+user saw it in BabeCam). PSNR rewards a block nearer its mean; the eye
+sees the steps. A correction must keep the patch's smoothness: judged by
+eye on crops at q10-30 before taking it, or fitted with a smoothness term.
