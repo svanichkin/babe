@@ -92,6 +92,21 @@ q100 (4.jpg 77738 -> 69766 B, Kodak 01 658422 -> 486857, grey 47377 ->
     beside the neck, call2 frame 150), with or without the bump's
     correction. — open
 
+29. **Copies as H.264's (video).** On the call a change frame's copies
+    cover 98-99% of the area and their description is half the bytes
+    (q20: the tiles' lists of shifts 18%, the choice of shift 11%, flags
+    12%, offsets 9%); five cheaper codings of the same parts and the
+    plan's prices all failed (docs/BSM4_EXPERIMENTS.md, 2026-11-20).
+    Stage 0 (analysis): how often a copy's shift is the median of its
+    neighbouring copies' (left, top, top-right) and what coding the
+    difference from it would cost, against the lists and choices; if
+    seldom, again with the planner pricing a shift by its difference from
+    the prediction. Stage 1 (a video format change): a skipped copy (the
+    predicted shift, no offset: the copy flag and a bit), other copies the
+    shift's difference and the offset; no lists sent. Stage 2: the planner
+    prices shifts by the prediction (two passes a tile), coding time
+    watched. Stage 3: the video codec page again. — open
+
 ## Networks (later, after the q93-100 top and the codec charts)
 
 All three on the text network's base (internal/textmap): a quantized
