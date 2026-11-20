@@ -3180,3 +3180,27 @@ drawing about 40%. The top is slow because the tree is at its finest
 there (q93 is where it stops gaining and the classic cells take over:
 the more of them, the less tree, so q99 is fast); faster planning is the
 same work as Babe smooth video's speed (backlog, last).
+
+### Leaves weighed as drawn when planning (2026-11-21)
+
+The plan weighs a leaf as a flat block; the decoder draws a bilinear patch
+between junctions (means of the four blocks around a corner) with the
+mean-restoring bump. Tried (a key, the format unchanged): the luma leaf's
+error as drawn, its junctions guessed as the source's mean over a window
+of twice the block's sides around each corner (the neighbours unknown
+while planning), the enhanced bump's strength; a textured leaf kept only
+where it beats the drawn one. Kodak (24), -smooth, RGB PSNR without grain,
+coding best of 5 in turn (load 4.4):
+
+| q | flat: bytes / dB / ms | drawn: bytes / dB / ms | at equal quality |
+|---|---|---|---|
+| 20 | 162403 / 26.01 / 155 | 159292 / 25.92 / 267 | about +1.4% bytes |
+| 40 | 469788 / 29.06 / 242 | 467068 / 28.91 / 353 | about +2.7% |
+| 60 | 1613807 / 34.59 / 422 | 1605092 / 34.40 / 726 | about +2.3% |
+| 80 | 3759693 / 39.97 / 638 | 3713942 / 39.85 / 990 | about +0.6% |
+
+(Equal quality by the flat curve's slope between neighbouring q.) Fewer
+bytes but more lost in quality: the guessed junctions stand badly for the
+real ones (the neighbours' quantized levels), so the plan keeps large
+leaves the decoder draws worse than it expected. Coding 1.4-1.7 times
+slower (the windows summed directly). Dropped (the user's call).
