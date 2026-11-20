@@ -3080,3 +3080,17 @@ offsets 0-2 alike; the frames themselves match the camera's, mean luma
 (the coding is the chip's), decoding 0.33-0.90 ms; BD-rate against Babe
 smooth +5.1%. docs/benchmarks/video: call2_codecs.txt, call2_decode.txt,
 run_vt.sh; Babe's three codecs in call2_babe.json (ourvid.go.txt).
+
+### Classic video: tiles beside the motion judged by their worst square (2026-11-20)
+
+Kept: a tile that did not change by its mean, beside one that did (a
+moving head's edge), is judged by its worst 4x4 square too (against the
+hold times ClassicVideoEdges tenths, 10). On the call (hold 25): 0 / 10 /
+20 / 40, classic q12 462 / 417 / 455 / 466 B a frame at 30.06 / 31.20 /
+30.59 / 30.10 dB, q26 396 / 322 / 376 / 398 B at 30.21 / 31.35 / 30.62 /
+30.16 dB. Fewer bytes and better: the tiles beside the motion go as
+copies early instead of standing until they cost a coded tile. By eye
+(frames 200 and 280) at 10 the tails of held tiles behind the head are
+gone, the background clean, the face a little softer. (The whole frame by
+its worst squares, tried before, sent more tiles: more bytes.) The ladder
+was tuned without it.
