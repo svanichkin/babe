@@ -2488,3 +2488,305 @@ nibble before -5.8 to +5.6%, by two before +69 to +108%; second values by
 the delta before +3.4 to +7.9% (the contrast transform already takes what
 there is). Only spatial contexts (the mask bits above and left, -cmask,
 -cctx) pay on masks, at bit-level adaptive cost. Nothing taken.
+
+Video from -smooth (2026-11-19, classic/video.go, behind VideoEncoder):
+a recorded call (600 camera frames, 352x288), each frame coded alone:
+q10 568 B a frame (136 kbit/s at 30 fps, luma PSNR 31.10), q20 916 B (32.91),
+q30 1530 B (34.60), q45 2955 B (37.63), 2.4-4.1 ms a frame. 66-80% of the
+16x16 blocks change by under 4-36 (MSE) from the frame before. First try:
+the difference from the frame before as decoded, coded as a picture (128
+plus the difference, a dead zone T): half the bytes but 4.5-5.5 dB less
+(q20 408 B, 27.39 dB; T 3-10 more bytes and slower): the coder smooths the
+noise-like difference flat, nothing taken. Then a copy in the tree: in a
+frame of video every error-split block may copy the reference (the frame
+before as the decoder draws its planes, Decoder.DecodePlanes) by a bit
+before its split flag (context: depth, copied left and above; not under
+shared chroma nor in tiles with hybrid cells), the plan weighing its cost
+(squared error against the reference, chroma as for a leaf, plus a bit)
+against the leaf and the splits; copied pixels stay out of the drawing and
+the chroma blur (restored after). The BSM4 header is unchanged: a frame is
+a type byte (key or delta) and the image. Encoder and decoder agree bit for
+bit on all 600 frames: q10 271 B (29.88 dB), q20 415 B (31.67), q30 743 B
+(33.51), q45 1631 B (36.59): about half the bytes at the same q, 1.1 dB
+less; at the same PSNR about 30% fewer bytes (q30 33.5 dB at 178 kbit/s,
+the pictures alone some 260); encoding no slower (2.0-3.5 ms with the
+decoding of the reference). Pictures alone decode as before (the same
+files and pixels as the last commit, 1.jpg and 4.jpg at q0/30/70).
+
+Video, more (2026-11-19; BD-rate is against the pictures alone, luma PSNR
+over q10-45 on the call's first 300 frames: the copies -47.4%). A context
+for the copy bit from what was copied in the frame before at the block's
+middle: -47.3%, dropped. The copy bit's price in the plan at 0.5, 2 and 4
+bits: no change. Leaf levels in a frame of video predicted halfway between
+the neighbours' and the reference's mean there: luma -48.3%, with joint
+chroma too -48.8% (the reference's alone -46.8%, a quarter of it -47.9%,
+three quarters -47.3%); kept, as fast. Frames are numbered for the
+network: the type, its number and its reference's (two bytes each), 4
+bytes a frame more (-46.8% before the prediction above, -48.6% with it).
+Both sides keep the last 32 frames and every 8th of the last 256 (marks,
+for round trips of seconds); the receiver names its newest frame and mark,
+the sender codes against the first it keeps (CodeAgainst, RecoverFrom).
+A mistake found and fixed on the way: the copy bit's models first sat in
+the middle of bsm3Models, and the priors (bsm4_prior.go) index the models
+by their place: every -smooth picture from q30 up came out different (1.jpg
+q50 39 bytes larger). Moved after the indexed ones: 168 files (6 photos,
+q0-100, classic, -smooth, -smooth -hybrid, -smooth -curves) the same as the
+last commit's bit for bit, the pictures decoded the same, encoding as fast
+(-runs=5, interleaved: classic +0.7%, -smooth +0.4% over 9 files, noise).
+
+BabeCam through the simulated path (cmd/babecam/smoothnet.go, 40 s of the
+call played back and forth, the window's quality 45): a frame a datagram;
+the receiver as Say's (after a loss it acknowledges every frame, the sender
+codes every frame against the newest acknowledged; a frame that does not
+decode shows noise until one does and asks to recover from what it has);
+the rate as Say's (rateCtl, the receiver's measuring shared: rateRx); the
+quality steered per change frame to the bytes a frame the rate allows (13
+quality points about double a frame), a frame the budget has no room for
+not sent; the receiver's reports name the frames it has, and when they stop
+for 300 ms the sender codes against those. Noise / picture standing over
+250 ms / codec traffic: loss 3% 0.9% / 0.8% / 52 KB/s; narrowing 0 / 0 / 30;
+path switch to 6 s 0 / 2.2% / 31 (12.1% noise before the silence rule);
+all together 7.1% / 10.3% / 39 (the narrowing 1000 -> 150 kbit/s: the rate
+comes down in 2-3 s, the link's queue reaches 1 s and drops); all at once,
+heavy 1.3-8.6% / 7-14% / 17-22 (varies run to run: the path's timing is the
+wall clock's) — 34% noise and 180 keyframes in 30 s before the marks.
+The quality floored at q10 (the window's, when lower): short of rate the
+frames' rate drops instead. Heavy: 96 frames of 1200 held back by the
+budget (16 before), noise 1.1%, the picture standing over 250 ms 4.4%,
+23 KB/s; all together as before (7.1% / 10.2%).
+The quality down twice as fast as up (a frame too large takes 13 points
+per doubling, at most 15 a frame; back up at most 1): all together noise
+7.6% -> 1.4%, the picture standing 10.9% -> 5.9%, the clean path's mean q
+41.6 -> 40.2. A cut of the rate cutting the quality as much, the budget's
+debt in the frame's target: no better, dropped. The lag behind the camera
+beyond the path's own (half the round trip): all together 0.31 s on
+average, a third of the time over 0.5 s, up to 2.8 s; heavy 0.5 s, half
+the time: the link's queue, the rate's cuts a round trip apart while the
+round trip grows with the queue. A brake: while the receiver reports a
+standing queue of 150 ms or more with less arriving than went (a path
+turned shorter is no queue: more arrives), at most 0.7 of what arrived,
+frames held back and the quality steered to it (100 ms / 0.7, 150 / 0.5,
+80 / 0.5 no better). Twice each, noise / standing / beyond the path on
+average, max, over 0.5 s: loss 3% 0.8% / 0.5% / 0.04 s, 0.4, 0%;
+narrowing 0 / 0 / 0.05, 0.5, 0.1%; path switch 0 / 3.5% / 0.06, 1.6, 9%
+(the switch itself); all together 0.6% / 5% / 0.16, 1.8, 16%; heavy 1% /
+5.7% / 0.3, 2.4, 22% (without the "less arrived" test, the brake held the
+stream to 30-55 kbit/s for seconds after a switch: 2 s of lag).
+The simulated path keeps its own clock (netPath.clock: the wall clock's
+in BabeCam): a measurement runs it on its own time, a camera frame every
+1/30 s, so a run repeats to the last digit and 40 s of the call take some
+4 s. Averaged over 5 loss draws (the seeds), noise / standing / codec KB/s
+/ mean q / beyond the path's lag on average (max, time over 0.5 s): loss 3%
+0.9% / 0.6% / 50 / 41 / 0.03 s (0.38, 0%); narrowing 0 / 0 / 29 / 40 /
+0.04 (0.5, 0.1%); path switch 0 / 3.8% / 28 / 36 / 0.05 (1.6, 8.9%); all
+together 3.3% / 6.6% / 34 / 32 / 0.14 (1.9, 13.6%); heavy 5.2% / 9.8% / 20
+/ 22.5 / 0.25 (2.0, 18.8%). The single wall-clock runs before were luckier
+draws in the last two.
+Faster down, no sawtooth (on the path's own time, 5 draws). The receiver's
+reports carry what the newest frame waited and what arrived over the last
+three windows (300 ms); when it waited 100 ms or more and longer than by
+the report before, with less arriving than went, the rate drops at once
+to 0.85 of what arrived (rateCtl.queueing; not within 5 s after an outage,
+when a longer path looks the same). rateCtl remembers what arrived when
+the link was over: for 5 s the rate rises 0.5% a report between 0.9 and 1
+of it (6% before: the sawtooth back into the link), and forgets it when 5%
+more goes through without a queue (a path changing gave a false one).
+Against before (q / beyond the path's lag on average, max): narrowing
+40.1 / 0.04, 0.50 -> 40.4 / 0.03, 0.18; switch 35.5 / 0.05, 1.57 -> 33.7 /
+0.05, 1.57; all together 32.0 / 0.14, 1.88 -> 26.9 / 0.12, 1.81; heavy
+22.5 / 0.25, 2.03 -> 19.8 / 0.19, 1.64; loss 3% the same. The last two
+trade some quality for less lag. Tried and dropped: sending nothing until
+the queue estimated (what the newest frame waited plus what went after
+it) has drained, so that the picture stops instead of playing slowly out
+of the queue: worse everywhere (narrowing max 0.46 s, all together 3.6 s):
+the estimate runs long (the link drops some of the queue itself).
+
+Video against H.264 (2026-11-19; cmd-less scratch harness: the call's 300
+frames, luma PSNR against kbit/s at 30 fps; x264 as BabeCam runs it:
+veryfast, zerolatency, no B-frames, GOP 300, 4:2:0, crf 18-46; read the
+decoded luma as yuv420p, not gray, which stretches the range). Before:
+x264 at 45 kbit/s 32.7 dB, ours 30.1 dB: BD-rate +132% (half the size each
+way, box down, bilinear up: +67%; 15 fps +104%), and so by eye. Steps
+(BD-rate against the pictures alone, then against x264):
+- copies moved by the tile's shift (searched within 8 pixels: every other
+  shift on a pixel in 4x4, then a step each way on a pixel in 2x2; kept
+  when it beats no shift by a tenth; coded at the tile's first copy, a
+  bit a copy): -68.0% (from -48.6%), +64% against x264;
+- a shift of each 32x32 quarter too (kept where it beats no shift and the
+  tile's by a tenth; the tile's list coded once, a copy picks one): -73.3%,
+  +39.7% (half the size: -2.9%); range 4: -72.2%, 12 and 16: -73.6% for
+  0.4-0.8 ms more, 8 kept;
+- each 16x16 block too (searched two steps around the shifts found):
+  -74.2%..-76.2%;
+- a copy's luma moved by its mean difference, in half level steps: -75.5%
+  (with the 16x16 change -76.2%);
+- the seams at copies smoothed in the loop (an edge between blocks, one a
+  copy, stepping by under max(8, 3 level steps) with flat sides: the two
+  pixels at it a quarter toward each other; 2 steps -77.9%, 4 -78.1%):
+  -78.2%; against x264 +17.3%, half the size -22.3%. Ours is better under
+  some 60 kbit/s (42 kbit/s: 33.1 dB, x264 32.7 at 45), x264 above (99
+  kbit/s: 37.5 dB, ours 36.8 at 117). Encoding some 3.5 ms a frame (2.2
+  before), the machine loaded.
+- Tried and dropped: holding the camera's noise back (a pixel within T of
+  the reference takes it): +450%, the frame turns patchy and no block
+  copies.
+Pictures alone: all 168 files and the decoded pixels as the last commit's;
+encoding as fast within the loaded machine's spread (classic +1.4%, whose
+code did not change, -smooth +2.1%; the plan node stays 40 bytes).
+A frame's reference may be of another size: twice or half (box down,
+3:1 bilinear up), resampled the same on both sides from the reference's
+own size, so a change of size takes no keyframe and survives loss
+(scratch losscheck: 600 frames, 0/5/20% lost, the receiver's word back at
+once, after 3 or 40 frames, the size switched every 40: no mismatch,
+one keyframe). BabeCam sends half the size under 30 kbit/s (back over
+48): shown PSNR as without within the draws' spread; at 45/70 it lost
+0.3-0.7 dB (the rate dips at a cut, the size held 2 s). Traffic through
+the simulated paths at the window's q45 (5 draws): loss 3% 50 -> 28 KB/s,
+narrowing 29 -> 14, switch 26 -> 11, all together 29 -> 20, heavy 14 ->
+12, the shown PSNR 35.7 / 36.0 / 35.5 / 33.3 / 31.4 dB.
+Half the size dropped by eye (2026-11-19): BabeCam sends the camera's
+size only, and the reference resampling went with it (a reference of
+another size is none: a keyframe). Loss check again: 0/5/20% lost, the
+word back at once, after 3 or 40 frames: no mismatch, one keyframe.
+
+-bumparea=N (2026-11-19, decoding): the mean-restoring bump drawn only in
+smooth leaves up to N pixels (0 none; the default 1024 in the enhanced
+mode). The bump is drawn, not stored (its size is the leaf's level less
+the drawn patch's mean), so the file is the same. 1.jpg, luma PSNR at the
+default / 256 / 64 / 16 / none: q20 (7622 B) 28.36 / 28.34 / 28.22 /
+27.99 / 27.68 dB; q50 (38025 B) 34.60 / 34.60 / 34.57 / 34.36 / 31.74.
+-bumparea removed (2026-11-19): tried in BabeCam (256, then 0), dropped;
+the bump is drawn as before (up to 1024 pixels in the enhanced mode).
+BabeCam keeps a film grain switch for Babe smooth (pictures and video;
+video now shown through the RGB stages, its reference the planes before
+them): grain costs some 23 bytes a frame of video (the model sent each
+frame).
+
+Video's CPU and kernels (2026-11-20). CPU per 352x288 frame at q40
+(process user+sys, the coder's parallel workers on / off): encoding 19.5 /
+13.4 ms (4.4 / 13.4 by the clock), decoding 1.3 / 1.2: the workers cost
+some 45% more CPU on a frame this small; Say's video coder runs on one.
+Without workers the planner was still handed each tile through a channel:
+now planned in the caller (no hand-overs). A tile whose whole copy costs
+less than 2 bits' price is copied without searching or planning (rare on
+the call: 13.4 -> 12.6 ms). The video tables (copySat, copySatMV, the
+sums) kept with the pooled plan (some 1 GB less allocated over 900
+frames, no CPU change). Kernels for them (video_kernels_*): sums of
+absolute differences of whole rows (the search samples every 4th, then
+every 2nd row, not a pixel in 4x4 / 2x2), summed-area tables of squared
+differences and of pixels (uint32: a tile's sums stay below 2^32), in
+NEON and SSE2, the Go the same to the bit: 12.7 -> 10.8 ms a frame,
+BD-rate -78.2% (-78.1% before), the same files with purego.
+SSE2 versions of the kernels that were arm64 only: pyr2, vsum,
+interleave3 (four-byte stores overlapping, the last pixel in Go),
+crvDiffuse (signed 32x32 -> 64 by PMULULQ less factor<<32 for negative
+lanes), textmap's hidden layer and cell statistics, and Say's cell mask
+and sums (also in Say's own codec): amd64 under Rosetta, 6 photos at q0,
+10, 30, 50, 70, 90, 100 in the classic mode, -smooth, -smooth -curves,
+-smooth -hybrid: all 168 files and decoded pictures as with purego; Say's
+codec on 300 call frames at two grids, with the self view, the same hash
+on amd64 SSE2, amd64 Go and arm64 NEON. Pictures alone against the last
+commit (arm64): all 168 the same.
+A mistake found: the earlier checks of -smooth -curves and -smooth -hybrid
+passed the two flags as one argument (zsh does not split words), the
+encoder refused them and the comparison read the files of the iteration
+before: those modes had not been checked until now.
+Video's CPU in Say (sample of a running call, 352x288 at 27 fps, about a
+core): the codec some 30%, the rest macOS's camera effects (Portrait,
+Studio Light, Center Stage: some 40% with the capture they need), drawing
+and the voice processing. The coder's own: the edge of the plane (tiles at
+the right and bottom, shifts across the edge, widths not of whole 16s, as
+234) went pixel by pixel through refAt in blockSAD, copyTable and
+sumTable: now the rows made whole first (the edge pixel repeated) and the
+same NEON / SSE2 kernels; a copy inside the reference copied by rows;
+keepPlan gathers a tile's nodes in a scratch kept with the pooled plan and
+copies them out at their number (growing the slice tile by tile cleared
+more memory than the plans hold); deblockCopies skips rows with no edge
+across them. 300 call frames, 352x288 and 234x192, q40 and q60, with a
+keyframe midway: every packet, reconstruction, decoded plane and drawn
+picture the same (arm64 NEON and purego; amd64 SSE2 and Go the same as
+amd64 before: amd64 differs from arm64 as before, the planner's float
+sums being fused there); stills 72 of 72 the same. Encode 10.8 -> 9.6 ms
+a frame, decode 1.30 -> 1.14 ms (interleaved, the machine loaded).
+Video against H.264, CPU (300 call frames, 352x288, one thread, a
+frame): Babe smooth q40 10.5 ms to code, 1.1 to decode; q50 13.4 and 1.2;
+x264 at the same bytes 0.23 (ultrafast), 0.45 (veryfast), 1.1-1.4
+(medium) to code, 0.1-0.2 to decode; VideoToolbox some 0.35 ms of the
+process's CPU. Of the coder's time the planner (planSplit) is some 60%
+(textured leaves 21%, shifts and luma offsets 12%), keepPlan 10%, the
+copy tables and the shift search 11%, the reconstruction 10%; all the
+SIMD kernels together some 4%. Of the planner's own instructions: memory
+43%, integer 27%, float 19% (no division, root or Pow in the hot path),
+branches 11%: integer arithmetic would not pay.
+Exact, the same files: a shift's two copies (plain and with an offset)
+not weighed when even their least cost (no chroma error, the least luma
+error any offset leaves, the fewest bits) is as dear as the best (79% of
+them); kept plans in an arena reused from frame to frame (a slice a tile
+was most of keepPlan); copyBlock's rows filled from template rows: code
+-6-8%, decode -8%.
+Tried, not kept: an early skip as H.264's (the unmoved copy first, good
+enough: nothing below weighed). A threshold a node as the cheapest leaf:
+only small blocks passed (the copy's error grows with the area). A
+threshold a pixel, the variance a leaf of the size keeps unsplit times k,
+each quarter too: k 0.05: BD -76.8% (-78.2% without), 0.1: -74.6%, 0.2:
+-70.6%, 0.5: -59.7%, 1: -45.5% (2.3x faster), 2: -23.4%. Skipping stops
+the still parts' refinement from frame to frame, which much of the
+video's gain is. MinSide for video: 4: BD -77.7%, -11% time; 8: -76.3%,
+-24%. Of the planned nodes 80% are 2x2 and 4x4 (some 16 000 a frame).
+The textured leaves' fits from the tile's 2x2 cells (asked: the cells
+summed once, the leaves grouping them): the 2x2 masks were already built
+from the tabulated cell sums (cell2); the enlarged mask's error
+(btcBlurFit, the pixels of some 5-7 frames a frame) tried from per-tile
+tables of the cells' luma weighted 1, 3, 3, 1 each way and of the pixel
+rows so weighted, the leaf's clipped sides corrected, ΣA² from pairs of
+neighbouring cells' bits: the same files, no faster (0.76 -> 0.80 s of
+600 frames): the leaves fitted are mostly 4x4 to 8x8, nearly all their
+cells at a side; not kept. Textured leaves off for video: BD -78.3%
+(-78.2% with), but slower (5.6 ms against 3.6: more splits planned
+instead); the pixel-cell masks off: the same BD, -3% time.
+Timing on a loaded machine: CPU time drifts 8-12% from run to run even
+of one binary (cores of two kinds, their clocks), pinned to the
+efficiency cores too; the process's cycles and instructions (/usr/bin/time
+-l) hold to 1% and 0.2%: comparisons since by the least cycles of runs
+interleaved (scratch ab.sh). By them the 2x2-cell blur fit above: cycles
++0.3%, instructions -1.5%: rightly not kept.
+The planner's video copies: the block's corners in the tile's tables
+found once a node, the source's luma sum once a node, the shifted
+reference's once a shift (twice before), the unshifted copy's error once:
+-7.4% cycles, the same files. Textured leaves weighed after the splits,
+where even a leaf with no error left could beat the best (17% of the fits
+skippable; 99.5% of the 1.9 million fits a 300-frame run makes are not
+kept): not the same plan (the planned nodes are kept by rectangle, the
+first path's depth deciding a node reached by several: any change of the
+pruning changes which comes first), BD the same, cycles +4.1% (the splits
+pruned less without the texture's cost): not kept. All the exact changes
+of this round against the code before them: cycles -20.2%, instructions
+-26.5%, the same files (arm64 and amd64, stills 72 of 72).
+Textured leaves for video, narrower (Encoder.BTCNarrow, off by default):
+the fits on a recorded call (300 frames, q50) by the leaf's area and its
+plain error a pixel in lambdas, against those kept: 3.2 million fits,
+60 000 kept; the large leaves with a large error almost never keep one
+(98 000 fits, 69 kept), the small with a very small error never. Tried
+by area only where a texture was kept in about 1% of the fits or more
+(btcNarrowRange): 47% of the fits gone, 2.5% of the kept textures:
+cycles -10.2%, BD -78.1% (-78.2%: +0.5% bytes); by eye the same at q40
+and q50 (356/357 B, 639/638 B a frame).
+MinSide 4 for video: cycles -32.5%, BD -77.7% (+2.3% bytes); q50: 562 B
+against 639, 36.7 dB against 37.5; q40: 335 B against 356, 35.2 against
+35.6 dB; the eyes and the beard a little coarser. Both: cycles -39.3%
+(coding q40 9.0 -> 5.5 ms a frame, q50 11.9 -> 6.2 ms), BD -77.7%.
+SIMD (NEON, SSE2) for the enlarged mask's rows (btcBlurFit): the same
+files, cycles -0.9% (with both switches 0%): the leaves fitted are 4 to
+8 pixels wide (a 4-wide row has no 8-pixel step); not kept.
+Fast against fine by curves (recorded call: q10-70; photos 4, 1, 2, 3,
+6: q10-90): the fast mode's (MinSide 4, narrow textures) quality stops
+growing near q50 and falls after it (the photos' best 28-38 dB against
+45-49): a q scale fitted to the sizes cannot bring it back. Small splits
+eased instead (Encoder.SmallSplitK, the plan only, the stream as without
+it): below a side of 4 only where the luma errs K times what a split
+needs. A constant K (2, 4, 8) does not meet fine at high q (K 2: -0.6 to
+-2 dB from q60 on the photos). By the quality (Encoder.SmallSplitAuto, K
+= 2^((60-q)/7.5), none from q60), with narrow textures: the best quality
+as fine's, at the same size about 0 dB from q60, -0.1 to -0.4 dB at q20
+to q50 (photo 2: -0.8 at q40); video coding cycles at q40 and q50 -20%
+(fast -40%).

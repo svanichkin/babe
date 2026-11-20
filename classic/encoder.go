@@ -12,6 +12,11 @@ import (
 )
 
 type Encoder struct {
+	// Ref is the reference frame's Y, Cb and Cr planes for a frame of video
+	// (VideoEncoder, error-split -smooth only): a block may copy them. Nil:
+	// a picture alone.
+	Ref [3][]byte
+
 	// Parallel enables plane extraction, per-channel encoding and entropy workers.
 	// Set to false to reduce goroutine overhead and allocations.
 	Parallel bool

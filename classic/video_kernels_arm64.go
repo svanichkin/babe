@@ -1,0 +1,43 @@
+//go:build arm64 && !purego
+
+package classic
+
+//go:noescape
+func sadNEON(a, b *byte, stride, n16, rows int) uint32
+
+//go:noescape
+func satSqDiffNEON(src, ref *byte, W int, sat *uint32, rows int)
+
+//go:noescape
+func satSumNEON(src *byte, W int, sat *uint32, rows int)
+
+// sadRows is the sum of |a - b| over rows rows of w bytes (a multiple of
+// 16, at most 64), stride apart.
+func sadRows(a, b []byte, stride, w, rows int) int {
+	if rows <= 0 {
+		return 0
+	}
+	last := (rows-1)*stride + w - 1
+	_, _ = a[last], b[last]
+	return int(sadNEON(&a[0], &b[0], stride, w/16, rows))
+}
+
+// satSqDiff fills rows 1..rows of a tile's table (see copyTable): 64 pixels
+// a row, src against ref, rows W apart.
+func satSqDiff(src, ref []byte, W int, sat *[65 * 65]uint32, rows int) {
+	if rows <= 0 {
+		return
+	}
+	last := (rows-1)*W + 63
+	_, _ = src[last], ref[last]
+	satSqDiffNEON(&src[0], &ref[0], W, &sat[1], rows)
+}
+
+// satSum fills rows 1..rows of a tile's table with the pixels of p.
+func satSum(p []byte, W int, sat *[65 * 65]uint32, rows int) {
+	if rows <= 0 {
+		return
+	}
+	_ = p[(rows-1)*W+63]
+	satSumNEON(&p[0], W, &sat[1], rows)
+}
