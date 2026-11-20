@@ -500,23 +500,30 @@ func (c *sayCodec) netStatus() string {
 	return c.net.status()
 }
 
-// drawCells draws the cells as pixels, stretched to w x h (nearest).
+// drawCells draws the cells as pixels over w x h (drawCellsInto).
 func drawCells(tf *say.TextFrame, w, h int) *image.RGBA {
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	drawCellsInto(out, tf, 0, h)
 	return out
 }
 
-// drawCellsInto draws the cells stretched over rows y0 to y1 of out, its
-// whole width (nearest).
+// drawCellsInto draws the cells over rows y0 to y1 of out, its whole width,
+// where Say's encoder took them from: it covers the cells' shape with the
+// frame and crops the rest (as its buildCellData), so each pixel is the
+// cell's pixel its place maps to (nearest); the cropped edges repeat the
+// edge cells. (Stretched over the whole frame, the picture was a little
+// out of place against the camera's.)
 func drawCellsInto(out *image.RGBA, tf *say.TextFrame, y0, y1 int) {
 	cps := say.GlyphCodepoints()
 	w, h := out.Rect.Dx(), y1-y0
 	cw, ch := tf.Cols*4, tf.Rows*8
+	scale := max(float64(cw)/float64(w), float64(ch)/float64(h))
+	sw, sh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
+	xo, yo := max(0, (sw-cw)/2), max(0, (sh-ch)/2)
 	for y := 0; y < h; y++ {
-		sy := y * ch / h
+		sy := max(0, min(ch-1, y*sh/h-yo))
 		for x := 0; x < w; x++ {
-			sx := x * cw / w
+			sx := max(0, min(cw-1, x*sw/w-xo))
 			i := (sy/8)*tf.Cols + sx/4
 			pat, _ := say.GlyphPattern(cps[tf.Glyphs[i]])
 			px := tf.BgYCbCr[3*i:]
