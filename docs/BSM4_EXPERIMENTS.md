@@ -2857,3 +2857,17 @@ call; the profile's 21% in memclr and madvise was mostly the benchmark's
 own (a 526 MB file of frames, new frames for each size, hashes). The ring
 reuse was dropped (no gain, in the recovery code); the pool and the edge
 rows kept.
+
+Colour conversion rounded (2026-11-20, kept: 38bd25c). RGB -> YCbCr took
+(77R + 150G + 29B)>>8 and the chroma likewise, YCbCr -> RGB each term
+>>16: all truncated. The round trip alone (no coding) capped R, G, B at
+43.1, 50.8, 42.1 dB (RGB 44.0), the picture 1.7 levels darker in R and B;
+rounded both ways (+128 into Y, +127 into the chroma, so the SIMD kernels'
+16-bit sums stay under 65536; +32768 back) 52.4, 54.6, 51.0 (52.4). The
+Go, NEON and SSE2 kernels agree on all 2^24 inputs both ways. This was why
+-smooth's q93-99 cells lost to the classic mode (4.jpg q99: R 42.6, B 43.1
+dB; now -smooth 52.46 dB RGB against 44.25 before, the classic mode 48.67
+against 46.30). Kodak -smooth, BD-rate at the same RGB PSNR: q10-50 -1.9%,
+q50-90 -9.0%, q90-99 -31.9% (q99 +7.3 dB), all -10.9%; the same sizes at
+each q (±0.3%), decoding +0.2 to +1.8% (load 5; equal quality: faster).
+Video's references (planes) do not change; its pictures show truer.
