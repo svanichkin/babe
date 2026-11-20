@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"math"
 	"math/bits"
 )
 
@@ -28,7 +29,8 @@ import (
 // the end).
 //
 // A changed tile may instead be a copy: the frame shown's pixels shifted by
-// up to ClassicCopyReach (a moving head), a few bits in the map.
+// up to ClassicCopyReach (a moving head), its luma perhaps moved by an
+// offset (the exposure), a few bits in the map.
 //
 // A frame: its type (classicVideoKey or classicVideoChange); a keyframe
 // the picture; a change frame the map's length (uvarint), the map (tileMap),
@@ -168,8 +170,20 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 				}
 				continue
 			case ClassicVideoCopies:
-				if dx, dy, ok := d.bestCopy(frame, tx, ty, l); ok {
-					v.tiles.mode[i], v.tiles.shift[i] = tileCopy, [2]int8{int8(dx), int8(dy)}
+				dx, dy, ok := d.bestCopy(frame, tx, ty, l)
+				off := 0
+				if !ok && ClassicVideoOffsets {
+					// The exposure changed: the best copy, or the tile in
+					// place, with its luma moved.
+					for _, s := range [][2]int{{dx, dy}, {0, 0}} {
+						if o := d.lumaOffset(frame, tx, ty, s[0], s[1]); o != 0 && d.tileMeanOff(frame, tx, ty, s[0], s[1], o) <= l {
+							dx, dy, off, ok = s[0], s[1], o, true
+							break
+						}
+					}
+				}
+				if ok {
+					v.tiles.mode[i], v.tiles.shift[i], v.tiles.off[i] = tileCopy, [2]int8{int8(dx), int8(dy)}, int8(off)
 					copies++
 					v.age[i] = 0
 					continue
@@ -220,6 +234,8 @@ type ClassicVideoDecoder struct {
 	tilesW, tilesH int
 	tiles          tileMap
 	prev           []byte // the frame shown before a change frame's copies
+	prevY, prevCb  []byte // and its planes
+	prevCr         []byte
 	lastAtlas      []byte // the last atlas (the classic picture), the next one's dictionary
 }
 
@@ -288,6 +304,9 @@ func (d *ClassicVideoDecoder) Decode(data []byte) error {
 		}
 		// Copies take the frame as it was before this one's tiles.
 		d.prev = append(d.prev[:0], d.shown.Pix...)
+		d.prevY = append(d.prevY[:0], d.y...)
+		d.prevCb = append(d.prevCb[:0], d.cb...)
+		d.prevCr = append(d.prevCr[:0], d.cr...)
 		slot := 0
 		for i, mode := range d.tiles.mode {
 			if mode == tileKeep {
@@ -299,6 +318,13 @@ func (d *ClassicVideoDecoder) Decode(data []byte) error {
 				dx, dy := int(d.tiles.shift[i][0]), int(d.tiles.shift[i][1])
 				if x0+dx < 0 || y0+dy < 0 || x1+dx > d.w || y1+dy > d.h {
 					return fmt.Errorf("classic video: a copy from outside the frame")
+				}
+				if off := int(d.tiles.off[i]); off != 0 {
+					d.copyOffset(x0, y0, x1, y1, dx, dy, off)
+					continue
+				}
+				if dx == 0 && dy == 0 {
+					return fmt.Errorf("classic video: a copy in place without an offset")
 				}
 				for y := y0; y < y1; y++ {
 					o := y*d.shown.Stride + 4*x0
@@ -324,6 +350,20 @@ func (d *ClassicVideoDecoder) Decode(data []byte) error {
 		return nil
 	}
 	return fmt.Errorf("classic video: unknown frame type %q", data[0])
+}
+
+// copyOffset draws a copy with a luma offset from the frame before's planes.
+func (d *ClassicVideoDecoder) copyOffset(x0, y0, x1, y1, dx, dy, off int) {
+	for y := y0; y < y1; y++ {
+		out := d.shown.Pix[y*d.shown.Stride:]
+		for x := x0; x < x1; x++ {
+			r, i := (y+dy)*d.w+x+dx, y*d.w+x
+			yy, cb, cr := videoClamp(int(d.prevY[r])+off), d.prevCb[r], d.prevCr[r]
+			d.y[i], d.cb[i], d.cr[i] = yy, cb, cr
+			R, G, B := color.YCbCrToRGB(yy, cb, cr)
+			out[4*x], out[4*x+1], out[4*x+2], out[4*x+3] = R, G, B, 255
+		}
+	}
 }
 
 // toYCbCr brings the rectangle of the frame shown into d.y, d.cb, d.cr.
@@ -383,13 +423,18 @@ func inflateDict(z, dict []byte) ([]byte, error) {
 // tileMean is the summed |dY| + |dCb| + |dCr| of a tile of frame against
 // the frame shown (a part tile scaled up to a whole one).
 func (d *ClassicVideoDecoder) tileMean(frame *image.YCbCr, tx, ty, dx, dy int) int {
+	return d.tileMeanOff(frame, tx, ty, dx, dy, 0)
+}
+
+// tileMeanOff is tileMean against the frame shown's luma plus off (clamped).
+func (d *ClassicVideoDecoder) tileMeanOff(frame *image.YCbCr, tx, ty, dx, dy, off int) int {
 	x0, y0 := tx*classicTile, ty*classicTile
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
 	s := 0
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
 			i := (y+dy)*d.w + x + dx
-			s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(d.y[i]))
+			s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(videoClamp(int(d.y[i])+off)))
 			ci := frame.COffset(x, y)
 			s += absInt(int(frame.Cb[ci]) - int(d.cb[i]))
 			s += absInt(int(frame.Cr[ci]) - int(d.cr[i]))
@@ -397,6 +442,25 @@ func (d *ClassicVideoDecoder) tileMean(frame *image.YCbCr, tx, ty, dx, dy int) i
 	}
 	return s * classicTile * classicTile / ((x1 - x0) * (y1 - y0))
 }
+
+// lumaOffset is the mean luma of a tile of frame less the frame shown's
+// shifted, rounded to an even number within the offsets a copy codes.
+func (d *ClassicVideoDecoder) lumaOffset(frame *image.YCbCr, tx, ty, dx, dy int) int {
+	x0, y0 := tx*classicTile, ty*classicTile
+	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
+	s := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			s += int(frame.Y[frame.YOffset(x, y)]) - int(d.y[(y+dy)*d.w+x+dx])
+		}
+	}
+	n := (x1 - x0) * (y1 - y0)
+	o := int(math.Round(float64(s)/float64(n)/2)) * 2
+	return max(-copyOffsetMax, min(copyOffsetMax-2, o))
+}
+
+// videoClamp is v within 0-255.
+func videoClamp(v int) byte { return byte(max(0, min(255, v))) }
 
 // makeAtlas lays the changed tiles of frame side by side in reading order,
 // tw slots a row (the frame's tiles across), a part tile's missing pixels
@@ -499,27 +563,40 @@ const (
 	tileCopy
 )
 
-// tileMap is a change frame's tiles: each one's mode and a copy's shift.
-// Range coded: whether it changed (its context the tiles left and above),
-// then whether a copy (its context the tile left), then a copy's shift
-// across and down (each a value of 0 to 2 ClassicCopyReach in
-// classicShiftBits bits).
+// tileMap is a change frame's tiles: each one's mode, a copy's shift and
+// luma offset. Range coded: whether it changed (its context the tiles left
+// and above), then whether a copy (its context the tile left), then a
+// copy's shift across and down (each a value of 0 to 2 ClassicCopyReach in
+// classicShiftBits bits), whether it has an offset, the offset (5 bits,
+// by twos from -copyOffsetMax; a copy in place has one).
 type tileMap struct {
 	mode  []byte
 	shift [][2]int8
+	off   []int8 // a copy's luma offset (even, -copyOffsetMax to copyOffsetMax-2)
 }
 
 func (t *tileMap) resize(n int) {
 	if len(t.mode) != n {
-		t.mode, t.shift = make([]byte, n), make([][2]int8, n)
+		t.mode, t.shift, t.off = make([]byte, n), make([][2]int8, n), make([]int8, n)
 	}
 }
+
+// copyOffsetMax bounds a copy's luma offset (coded in 5 bits, by twos).
+const copyOffsetMax = 32
+
+// ClassicVideoOffsets: a copy may add a luma offset (the camera's exposure
+// changing), and copy in place with one. On the call (hold 25 / 40):
+// classic q12 759 / 288 -> 737 / 274 B a frame, q26 589 / 296 -> 556 / 281,
+// q50 3536 / 1103 -> 3443 / 1026.
+var ClassicVideoOffsets = true
 
 // tileModels are the map's probabilities.
 type tileModels struct {
 	changed [4]uint16
 	copy    [2]uint16
 	shift   [2][]uint16
+	hasOff  uint16
+	off     [32]uint16
 }
 
 func newTileModels() *tileModels {
@@ -529,6 +606,10 @@ func newTileModels() *tileModels {
 	}
 	for i := range m.copy {
 		m.copy[i] = 1024
+	}
+	m.hasOff = 1024
+	for i := range m.off {
+		m.off[i] = 1024
 	}
 	for k := range m.shift {
 		m.shift[k] = make([]uint16, 1<<classicShiftBits())
@@ -570,6 +651,15 @@ func (t *tileMap) encode(tw int) []byte {
 			for bit := classicShiftBits() - 1; bit >= 0; bit-- {
 				b := uint32(v>>bit) & 1
 				e.bit(&m.shift[a][node], b)
+				node = node*2 + int(b)
+			}
+		}
+		e.bit(&m.hasOff, b2u(t.off[i] != 0))
+		if t.off[i] != 0 {
+			v, node := (int(t.off[i])+copyOffsetMax)/2, 1
+			for bit := 4; bit >= 0; bit-- {
+				b := uint32(v>>bit) & 1
+				e.bit(&m.off[node], b)
 				node = node*2 + int(b)
 			}
 		}
@@ -642,6 +732,14 @@ func (t *tileMap) decode(src []byte, tw int) error {
 				return fmt.Errorf("classic video: a bad copy shift")
 			}
 			t.shift[i][a] = int8(v)
+		}
+		t.off[i] = 0
+		if r.bit(&m.hasOff) == 1 {
+			node := 1
+			for bit := 0; bit < 5; bit++ {
+				node = node*2 + int(r.bit(&m.off[node]))
+			}
+			t.off[i] = int8((node-32)*2 - copyOffsetMax)
 		}
 		if r.err != nil {
 			return r.err
