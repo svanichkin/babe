@@ -286,7 +286,12 @@ func (s *bsm3Search) emit(x, y, lev, ix, iy int, out []bsm3Token) []bsm3Token {
 func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byte, error) {
 	if magic == bsm4Magic && e.Blend {
 		defer e.applyBlend(quality)()
-		quality = blendTreeQ(quality)
+		if quality >= 100 {
+			// Lossless: our cells take everything; the tree at its top.
+			e.lossless = true
+			defer func() { e.lossless = false }()
+		}
+		quality = min(99, blendTreeQ(quality))
 	}
 	// BSM4 extends the low end of the scale (see bsm4Quality): sq drives
 	// the split thresholds, qi the level steps.
@@ -637,7 +642,11 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			nq = e.hybridQ
 		}
 		useNN := e.TextNN && (!e.Blend || nq < blendTop)
-		if labelForce == 1 {
+		if e.lossless {
+			// -smooth q100: every cell ours, exact.
+			screenTol, screenCC = 0, true
+			m = allCells(w, h)
+		} else if labelForce == 1 {
 			// Labelling (TextNNCellCosts): every cell ours, the quality's
 			// tolerance.
 			hq := p.quality
@@ -752,10 +761,10 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 					// capped Y, Cb, Cr at ~47.9 dB.
 					rgb := rgbPlanes(e.srcImg, w, h)
 					out := [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}
-					e.bsm4Hyb = encodeCellColours(masks, rgb[:], out, w, h, screenTol&255, screenTol>>8&255, true, e.Parallel)
+					e.bsm4Hyb = encodeCellColours(masks, rgb[:], out, w, h, screenTol&255, screenTol>>8&255, true, e.lossless, e.Parallel)
 					cellsRGBToYCC(out, recs, masks, w, h)
 				} else {
-					e.bsm4Hyb = encodeCellColours(masks, planes, recs, w, h, screenTol&255, screenTol>>8&255, false, e.Parallel)
+					e.bsm4Hyb = encodeCellColours(masks, planes, recs, w, h, screenTol&255, screenTol>>8&255, false, e.lossless, e.Parallel)
 				}
 			} else {
 				e.bsm4Hyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.ClassicSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.HybridCtxSecond, e.HybridBlocks, e.Parallel)
@@ -873,6 +882,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 				}
 			}
 			pc.releasePlan()
+			pc.releaseModels()
 		}
 		if e.Parallel {
 			for w := 0; w < workers; w++ {
@@ -1001,6 +1011,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			}
 		}
 		cd.releasePlan()
+		cd.releaseModels()
 		if shared == nil {
 			streams[b] = enc.finishShort()
 		}

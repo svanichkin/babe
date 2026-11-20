@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
+	"sync"
 )
 
 // BSM3 stores a lossy -smooth image as one adaptive quadtree per channel.
@@ -231,7 +232,33 @@ type bsm3Models struct {
 	// blocks' modes, levels, contrasts and mask bits by size class, chroma.
 }
 
+// bsm3ModelsInit is a coder's models as they start (initBSM3Models);
+// newBSM3Models copies it into models from bsm3ModelsPool, so a frame of
+// video does not allocate, clear and set some 40 KB a band anew.
+var bsm3ModelsInit = *initBSM3Models()
+
+var bsm3ModelsPool sync.Pool
+
+// newBSM3Models is a coder's models as they start.
 func newBSM3Models() *bsm3Models {
+	m, _ := bsm3ModelsPool.Get().(*bsm3Models)
+	if m == nil {
+		m = new(bsm3Models)
+	}
+	*m = bsm3ModelsInit
+	return m
+}
+
+// releaseModels returns the coder's models to the pool once it is done
+// (not while bsm4TrainHook is to read them).
+func (c *bsm3Coder) releaseModels() {
+	if c.m != nil && bsm4TrainHook == nil {
+		bsm3ModelsPool.Put(c.m)
+		c.m = nil
+	}
+}
+
+func initBSM3Models() *bsm3Models {
 	m := &bsm3Models{}
 	for _, s := range [][]bitModel{m.split[:], m.notFlat[:], m.grad[:], m.line[:], m.side[:], m.zero[:], m.sign[:], m.gzero[:], m.gsign[:], m.pattern[:], m.dsign[:], m.bsplit[:], m.bzero[:], m.bsign[:], m.bdir[:]} {
 		resetBitModels(s)
@@ -1319,6 +1346,7 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]by
 			}
 		}
 		errs[i] = d.err()
+		cd.releaseModels()
 	})
 	for _, e := range errs {
 		if e != nil {

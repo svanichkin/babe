@@ -3,6 +3,7 @@ package classic
 import (
 	"errors"
 	"image"
+	"math"
 	"math/bits"
 	"sync"
 )
@@ -21,7 +22,9 @@ import (
 //     of which neighbours agree;
 //   - else a hit in a cache of recent colours by hash;
 //   - else the channels exactly, as residuals from the median prediction,
-//     chroma in the context of whether luma's was 0.
+//     chroma in the context of luma's (without loss also of the local
+//     activity, R and B by their difference from green, and a cache hit
+//     only when cheaper: ccPixel).
 //
 // A candidate is taken when every channel is within the tolerance of the
 // source; a pixel coded outright is exact (residuals quantized as JPEG-LS
@@ -49,13 +52,17 @@ const (
 // ms; without runs 2.9 s).
 const ccRunMin = 32
 
+// ccActBuckets is how many contexts of the local activity the residuals of
+// the pixels coded outright have (ccActBucket).
+const ccActBuckets = 8
+
 type ccModels struct {
 	cand   [5][1024]bitModel
 	hit    [2]bitModel
 	recent [16]bitModel
 	idx    [2 << ccCacheBits]bitModel
-	z, sg  [3][3]bitModel
-	mag    [3][3]uintModel
+	z, sg  [3][5 * ccActBuckets]bitModel
+	mag    [3][5 * ccActBuckets]uintModel
 	lz     [8]bitModel
 	rep    [1]bitModel
 	dist   uintModel
@@ -127,6 +134,29 @@ type ccState struct {
 	tol           [3]int
 	rgb           bool    // the planes are R, G, B: residuals green first, R and B less G's, mod 256
 	actMap        []uint8 // encoder: act of the band's rows, from yLo
+	lossless      bool    // the lossless coding of the pixels coded outright (the stream's flag 64: q100)
+}
+
+// ccActBucket is the context of a residual by the local activity a (the
+// sum of the neighbours' differences), as JPEG-LS's gradients.
+func ccActBucket(a int) int {
+	switch {
+	case a == 0:
+		return 0
+	case a <= 2:
+		return 1
+	case a <= 5:
+		return 2
+	case a <= 10:
+		return 3
+	case a <= 20:
+		return 4
+	case a <= 40:
+		return 5
+	case a <= 80:
+		return 6
+	}
+	return 7
 }
 
 // in reports whether (x, y) is a cell pixel of the band.
@@ -253,7 +283,7 @@ func (c *ccState) near(a, b [3]byte) bool {
 // decodes into out. tol is each channel's tolerance for the candidates and
 // references; pixels coded outright are exact. Only the cell rows cy0
 // to cy1 are coded, as if alone (a band: the bands go in parallel).
-func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int, rgb, border bool, cy0, cy1 int) error {
+func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int, rgb, border, lossless bool, cy0, cy1 int) error {
 	n := len(out)
 	enc := s.e != nil
 	cw, ch := ccGridSize(w, h, border)
@@ -286,7 +316,7 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 		}
 	}
 	yLo := cy0 * bsm4HybridSide
-	cs := &ccState{n: n, grid: grid, cw: cw, w: w, yLo: yLo, yHi: min(h, ch*bsm4HybridSide), xHi: min(w, cw*bsm4HybridSide), tol: tol, rgb: rgb && n == 3}
+	cs := &ccState{n: n, grid: grid, cw: cw, w: w, yLo: yLo, yHi: min(h, ch*bsm4HybridSide), xHi: min(w, cw*bsm4HybridSide), tol: tol, rgb: rgb && n == 3, lossless: lossless}
 	copy(cs.out[:], out)
 	copy(cs.tgt[:], tgt)
 	if enc && tol != [3]int{} {
@@ -658,17 +688,136 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 			return list[at]
 		}
 	}
+	// The pixel coded outright: each channel as its residual from the
+	// median prediction (JPEG-LS's), in contexts of the channel and of the
+	// first channel's residual; in RGB green first.
+	//
+	// Lossless (the stream's flag 64: -smooth q100) also in contexts of
+	// the local activity, R and B as green as coded plus the
+	// median prediction of their difference from green, mod 256 (as the
+	// classic mode's planes G, B-G and R-G), and a cache hit only when
+	// cheaper: lossless 8-48% smaller than the classic mode's (23% over
+	// Kodak and photos) but 15-30 times slower, kept for lossless only.
+	// Otherwise R and B are their own residuals less green's, as before:
+	// the new coding made call video 1-2% larger and screens at q99
+	// (tolerance 0) 5-7% slower.
+	exact := cs.lossless
+	order := [3]int{0, 1, 2}
+	if cs.rgb {
+		order = [3]int{1, 0, 2} // green first
+	}
+	// val is neighbour j's value of channel k as predicted from: in RGB R's
+	// and B's difference from green.
+	val := func(j, k int) int {
+		if exact && cs.rgb && k != 1 {
+			return int(nb[j][k]) - int(nb[j][1])
+		}
+		return int(nb[j][k])
+	}
+	// predict is channel k's prediction, g green as coded (RGB).
+	predict := func(k, g int) int {
+		var p int
+		switch {
+		case ok[0] && ok[1] && ok[3]:
+			l, t, d := val(0, k), val(1, k), val(3, k)
+			switch {
+			case d >= max(l, t):
+				p = min(l, t)
+			case d <= min(l, t):
+				p = max(l, t)
+			default:
+				p = l + t - d
+			}
+		case ok[0]:
+			p = val(0, k)
+		case ok[1]:
+			p = val(1, k)
+		default:
+			p = int(prev[k])
+			if exact && cs.rgb && k != 1 {
+				p -= int(prev[1])
+			}
+		}
+		if exact && cs.rgb && k != 1 {
+			p += g
+		}
+		return p
+	}
+	// ctxOf is the residual's context: the channel's local activity (as
+	// JPEG-LS's gradients) and, after the first, the first's residual.
+	ctxOf := func(i, k, yz int) int {
+		if !exact {
+			if i > 0 {
+				return (1 + min(1, yz)) * ccActBuckets
+			}
+			return 0
+		}
+		a := 0
+		switch {
+		case ok[0] && ok[1] && ok[3]:
+			l, t, d := val(0, k), val(1, k), val(3, k)
+			a = absInt(l-d) + absInt(t-d)
+			if ok[2] {
+				a += absInt(val(2, k) - t)
+			}
+		case ok[0] && ok[1]:
+			a = 2 * absInt(val(0, k)-val(1, k))
+		}
+		cx := 0
+		if i > 0 {
+			cx = 1 + min(3, ccActBucket(yz))
+		}
+		return cx*ccActBuckets + ccActBucket(a)
+	}
+	residual := func(i, k, p, r0 int) int {
+		q := int(c[k]) - p
+		if cs.rgb {
+			if !exact && i > 0 {
+				q -= r0 // less green's residual
+			}
+			q = int(int8(q)) // exact mod 256
+		}
+		return q
+	}
+
 	hk := 0
 	hitV := uint32(0)
+	hm := &m.hit[*lastHit]
 	if enc {
 		kc := ccKey(c)
 		hk = ccHash(kc)
 		if cacheOK[hk] && cache[hk] == kc {
 			hitV = 1
 		}
+		if hitV == 1 && exact {
+			// A hit only when it costs less than the pixel outright (on
+			// grey photos the cache catches almost every level, at 8 bits
+			// of index each).
+			hit := bitCost(hm, 1)
+			node := 1
+			for b := ccCacheBits - 1; b >= 0; b-- {
+				bit := uint32(hk>>b) & 1
+				hit += bitCost(&m.idx[node], bit)
+				node = node<<1 | int(bit)
+			}
+			lit := bitCost(hm, 0)
+			yz := 0
+			for i := 0; i < n; i++ {
+				k := order[i]
+				cx := ctxOf(i, k, yz)
+				q := residual(i, k, predict(k, int(c[1])), 0)
+				lit += signedCost(&m.z[i][cx], &m.sg[i][cx], &m.mag[i][cx], q)
+				if i == 0 {
+					yz = absInt(q)
+				}
+			}
+			if lit < hit {
+				hitV = 0
+			}
+		}
 	}
 	statsCat = statCCCache
-	if s.bit(&m.hit[*lastHit], hitV) == 1 {
+	if s.bit(hm, hitV) == 1 {
 		*lastHit = 1
 		node := 1
 		for b := ccCacheBits - 1; b >= 0; b-- {
@@ -682,50 +831,18 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 	statsCat = statCCLit
 	var o [3]byte
 	yz, r0 := 0, 0
-	order := [3]int{0, 1, 2}
-	if cs.rgb {
-		order = [3]int{1, 0, 2} // green first
-	}
 	for i := 0; i < n; i++ {
 		k := order[i]
-		var p int
-		switch {
-		case ok[0] && ok[1] && ok[3]:
-			l, t, d := int(nb[0][k]), int(nb[1][k]), int(nb[3][k])
-			switch {
-			case d >= max(l, t):
-				p = min(l, t)
-			case d <= min(l, t):
-				p = max(l, t)
-			default:
-				p = l + t - d
-			}
-		case ok[0]:
-			p = int(nb[0][k])
-		case ok[1]:
-			p = int(nb[1][k])
-		default:
-			p = int(prev[k])
-		}
+		cx := ctxOf(i, k, yz)
+		p := predict(k, int(o[1]))
 		q := 0
 		if enc {
-			q = int(c[k]) - p
-			if cs.rgb {
-				// Exact mod 256: R and B less green's residual.
-				if i > 0 {
-					q -= r0
-				}
-				q = int(int8(q))
-			}
-		}
-		cx := 0
-		if i > 0 {
-			cx = 1 + min(1, yz)
+			q = residual(i, k, p, r0)
 		}
 		q = s.signed(&m.z[i][cx], &m.sg[i][cx], &m.mag[i][cx], q)
 		if i == 0 {
 			yz, r0 = absInt(q), q
-		} else if cs.rgb {
+		} else if cs.rgb && !exact {
 			q += r0
 		}
 		o[k] = byte(p + q)
@@ -733,11 +850,66 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 	return o
 }
 
+// bitCostTab is -log2 of a bit model's probability (by its top 12 bits) in
+// 1/256 bits: the encoder's estimates of what a choice costs.
+var bitCostTab = func() [4096]uint16 {
+	var t [4096]uint16
+	for i := range t {
+		t[i] = uint16(math.Round(-256 * math.Log2((float64(i)+0.5)/4096)))
+	}
+	return t
+}()
+
+// bitCost is what coding bit in m costs, in 1/256 bits.
+func bitCost(m *bitModel, bit uint32) int {
+	p := m.p()
+	if bit == 0 {
+		p = 65536 - p
+	}
+	return int(bitCostTab[min(p, 65535)>>4])
+}
+
+// uintCost is what coding v in m costs (encodeUint's bits), in 1/256 bits.
+func uintCost(m *uintModel, v uint32) int {
+	k := uintClass(v)
+	c := 0
+	for i := 0; i < k; i++ {
+		c += bitCost(&m[i], 1)
+	}
+	if k < uintClasses-1 {
+		c += bitCost(&m[k], 0)
+	}
+	if k < 2 {
+		return c
+	}
+	bits := k - 1
+	c += bitCost(&m[uintClasses+2*k], (v>>(bits-1))&1)
+	if bits >= 2 {
+		c += bitCost(&m[uintClasses+2*k+1], (v>>(bits-2))&1)
+		c += 256 * (bits - 2)
+	}
+	return c
+}
+
+// signedCost is what symCoder.signed costs for v, in 1/256 bits.
+func signedCost(zero, sign *bitModel, mag *uintModel, v int) int {
+	if v == 0 {
+		return bitCost(zero, 0)
+	}
+	c := bitCost(zero, 1)
+	if v < 0 {
+		c += bitCost(sign, 1)
+	} else {
+		c += bitCost(sign, 0)
+	}
+	return c + uintCost(mag, uint32(absInt(v)-1))
+}
+
 // encodeCellColours codes the cells of masks of the planes src (drawn into
 // recs) with our colour coder, candidates within tolY (luma) and tolC
 // (chroma), each 0 to 255, pixels coded outright exact: the classic layer
 // with flag 64.
-func encodeCellColours(masks []uint64, src, recs [][]byte, w, h int, tolY, tolC int, rgb, parallel bool) []byte {
+func encodeCellColours(masks []uint64, src, recs [][]byte, w, h int, tolY, tolC int, rgb, lossless, parallel bool) []byte {
 	// In RGB the part cells along the border are ours too (so lossless is
 	// lossless at any size); the tree still codes them, a strip.
 	border := rgb
@@ -753,10 +925,11 @@ func encodeCellColours(masks []uint64, src, recs [][]byte, w, h int, tolY, tolC 
 		e := newCtxEncoder(nil)
 		_, gh := ccGridSize(w, h, border)
 		cy0, cy1 := ccBandRows(gh, nb, b)
-		_ = ccCode(&symCoder{e: e}, masks, src, recs, w, h, tol, rgb, border, cy0, cy1)
+		_ = ccCode(&symCoder{e: e}, masks, src, recs, w, h, tol, rgb, border, lossless, cy0, cy1)
 		bands[b] = e.finishShort()
 	})
-	out := []byte{byte(tolY), byte(len(recs) | int(b2u(rgb))<<4 | int(b2u(border))<<5), 64, byte(tolC)}
+	// Flags: planes, 16 RGB, 32 the border's part cells, 64 lossless.
+	out := []byte{byte(tolY), byte(len(recs) | int(b2u(rgb))<<4 | int(b2u(border))<<5 | int(b2u(lossless))<<6), 64, byte(tolC)}
 	out = appendUvarintBytes(out, cellMap)
 	statPart("cell map", len(cellMap))
 	for _, b := range bands {
@@ -809,8 +982,8 @@ func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbO
 		return nil, errCellColours
 	}
 	tol := [3]int{int(data[0]), int(data[3]), int(data[3])}
-	rgb, border := data[1]&16 != 0, data[1]&32 != 0
-	if int(data[1]&15) != len(recs) || data[1]&192 != 0 || rgb && (len(recs) != 3 || rgbOut == nil) || border && !rgb {
+	rgb, border, lossless := data[1]&16 != 0, data[1]&32 != 0, data[1]&64 != 0
+	if int(data[1]&15) != len(recs) || data[1]&128 != 0 || lossless && tol != [3]int{} || rgb && (len(recs) != 3 || rgbOut == nil) || border && !rgb {
 		return nil, errCellColours
 	}
 	if rgb {
@@ -869,7 +1042,7 @@ func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbO
 		d := newCtxDecoder(bands[b])
 		_, gh := ccGridSize(w, h, border)
 		cy0, cy1 := ccBandRows(gh, nb, b)
-		if errs[b] = ccCode(&symCoder{d: d}, masks, nil, planes, w, h, tol, rgb, border, cy0, cy1); errs[b] == nil {
+		if errs[b] = ccCode(&symCoder{d: d}, masks, nil, planes, w, h, tol, rgb, border, lossless, cy0, cy1); errs[b] == nil {
 			errs[b] = d.err()
 		}
 	})
