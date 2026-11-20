@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -212,6 +213,14 @@ type glyphClassic struct {
 	shown *image.RGBA // the classic video's picture, copied
 }
 
+// classicFrom0 is the classic quality BabeCam's Classic takes at ladder
+// step q (43-99): the classic mode from its q0 (the ladder's own from q15),
+// to see its bottom.
+func classicFrom0(q int) int {
+	const from = 43 // the ladder's first classic step (classic.Ladder)
+	return int(math.Round(float64(q-from) * 99 / float64(99-from)))
+}
+
 // runVideo codes the frame as the classic mode's video at its quality q.
 func (c *glyphClassic) runVideo(frame *image.YCbCr, q int) (*image.RGBA, int, error) {
 	c.cells, c.src = nil, frame.Y
@@ -273,10 +282,26 @@ func (c *glyphClassic) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGB
 			return c.cells.runGrid(frame, cols, rows)
 		}
 	} else {
+		if q < 100 {
+			inner = classicFrom0(q)
+		}
 		c.mode = fmt.Sprintf(" (q%d)", inner)
 		if c.video {
 			return c.runVideo(frame, inner)
 		}
+		// The classic part at its own quality (from q0, not the ladder's).
+		c.cells, c.src = nil, frame.Y
+		c.enc.ClassicLadder = false
+		b, err := c.enc.Encode(frame, inner, false)
+		c.enc.ClassicLadder = true
+		if err != nil {
+			return nil, 0, err
+		}
+		im, err := c.dec.Decode(b, false)
+		if err != nil {
+			return nil, 0, err
+		}
+		return toRGBA(im), len(b), nil
 	}
 	c.cells, c.src = nil, frame.Y
 	b, err := c.enc.Encode(frame, q, false)
