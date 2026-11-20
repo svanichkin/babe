@@ -139,6 +139,24 @@ func subAt(plane []byte, w, x, y, hx, hy int, round bool) int {
 	return v
 }
 
+// subRow is subAt (rounded) for len(dst) pixels of row y from x0 on.
+func subRow(dst, plane []byte, w, x0, y, hx, hy int) {
+	ix, iy, fx, fy := hx>>2, hy>>2, hx&3, hy&3
+	r := (y+iy)*w + x0 + ix
+	n := len(dst)
+	if fx == 0 && fy == 0 {
+		copy(dst, plane[r:r+n])
+		return
+	}
+	bx, by := min(fx, 1), min(fy, 1)
+	w00, w01, w10, w11 := (4-fx)*(4-fy), fx*(4-fy), (4-fx)*fy, fx*fy
+	a, b := plane[r:][:n], plane[r+bx:][:n]
+	c, e := plane[r+by*w:][:n], plane[r+by*w+bx:][:n]
+	for k := range dst {
+		dst[k] = byte((w00*int(a[k]) + w01*int(b[k]) + w10*int(c[k]) + w11*int(e[k]) + 8) >> 4)
+	}
+}
+
 // copyInside: a copy shifted by hx, hy (quarter pixels) of the rectangle
 // x0-x1, y0-y1 takes pixels of a w x h frame only.
 func copyInside(x0, y0, x1, y1, hx, hy, w, h int) bool {
@@ -435,13 +453,20 @@ func (d *ClassicVideoDecoder) shownPlanes() *videoPlanes {
 // copyFrom draws a copy from a kept frame's planes shifted by dx, dy
 // quarter pixels, its luma plus off.
 func (d *ClassicVideoDecoder) copyFrom(p *videoPlanes, x0, y0, x1, y1, dx, dy, off int) {
+	n := x1 - x0
 	for y := y0; y < y1; y++ {
 		out := d.shown.Pix[y*d.shown.Stride:]
-		for x := x0; x < x1; x++ {
-			i := y*d.w + x
-			yy := videoClamp(subAt(p.y, d.w, x, y, dx, dy, true) + off)
-			cb, cr := byte(subAt(p.cb, d.w, x, y, dx, dy, true)), byte(subAt(p.cr, d.w, x, y, dx, dy, true))
-			d.y[i], d.cb[i], d.cr[i] = yy, cb, cr
+		i0 := y*d.w + x0
+		ry, rcb, rcr := d.y[i0:i0+n], d.cb[i0:i0+n], d.cr[i0:i0+n]
+		subRow(ry, p.y, d.w, x0, y, dx, dy)
+		subRow(rcb, p.cb, d.w, x0, y, dx, dy)
+		subRow(rcr, p.cr, d.w, x0, y, dx, dy)
+		for k := range ry {
+			x := x0 + k
+			if off != 0 {
+				ry[k] = videoClamp(int(ry[k]) + off)
+			}
+			yy, cb, cr := ry[k], rcb[k], rcr[k]
 			R, G, B := color.YCbCrToRGB(yy, cb, cr)
 			out[4*x], out[4*x+1], out[4*x+2], out[4*x+3] = R, G, B, 255
 		}
@@ -516,13 +541,20 @@ func (d *ClassicVideoDecoder) tileMeanOff(p *videoPlanes, frame *image.YCbCr, tx
 	}
 	x0, y0 := tx*classicTile, ty*classicTile
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
+	n := x1 - x0
+	var by, bcb, bcr [64]byte // a row of p shifted (tiles are at most 64 across)
+	ry, rcb, rcr := by[:n], bcb[:n], bcr[:n]
 	s := 0
 	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(videoClamp(subAt(p.y, d.w, x, y, dx, dy, true)+off)))
+		subRow(ry, p.y, d.w, x0, y, dx, dy)
+		subRow(rcb, p.cb, d.w, x0, y, dx, dy)
+		subRow(rcr, p.cr, d.w, x0, y, dx, dy)
+		for k := range ry {
+			x := x0 + k
+			s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(videoClamp(int(ry[k])+off)))
 			ci := frame.COffset(x, y)
-			s += absInt(int(frame.Cb[ci]) - subAt(p.cb, d.w, x, y, dx, dy, true))
-			s += absInt(int(frame.Cr[ci]) - subAt(p.cr, d.w, x, y, dx, dy, true))
+			s += absInt(int(frame.Cb[ci]) - int(rcb[k]))
+			s += absInt(int(frame.Cr[ci]) - int(rcr[k]))
 		}
 	}
 	return s * classicTile * classicTile / ((x1 - x0) * (y1 - y0))
