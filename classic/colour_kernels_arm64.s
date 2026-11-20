@@ -22,12 +22,13 @@ p2done:
 	RET
 
 // CONV computes R, G, B (int32, V10-V12) of four pixels from luma Y and
-// signed chroma CB, CR (int32), as ycbcrPixel: R = Y + (91881·Cr)>>16,
-// G = Y - (22554·Cb + 46802·Cr)>>16, B = Y + (116130·Cb)>>16.
+// signed chroma CB, CR (int32), as ycbcrPixel: R = Y + (91881·Cr +
+// 32768)>>16, G = Y - (22554·Cb + 46802·Cr + 32768)>>16, B = Y + (116130·Cb
+// + 32768)>>16 (V9: 32768s).
 #define CONV(Y, CB, CR) \
-	VMUL	V28.S4, CR, V10.S4; VSSHR $16, V10.S4, V10.S4; VADD Y, V10.S4, V10.S4; \
-	VMUL	V29.S4, CB, V11.S4; VMUL V30.S4, CR, V13.S4; VADD V13.S4, V11.S4, V11.S4; VSSHR $16, V11.S4, V11.S4; VSUB V11.S4, Y, V11.S4; \
-	VMUL	V31.S4, CB, V12.S4; VSSHR $16, V12.S4, V12.S4; VADD Y, V12.S4, V12.S4
+	VMUL	V28.S4, CR, V10.S4; VADD V9.S4, V10.S4, V10.S4; VSSHR $16, V10.S4, V10.S4; VADD Y, V10.S4, V10.S4; \
+	VMUL	V29.S4, CB, V11.S4; VMUL V30.S4, CR, V13.S4; VADD V13.S4, V11.S4, V11.S4; VADD V9.S4, V11.S4, V11.S4; VSSHR $16, V11.S4, V11.S4; VSUB V11.S4, Y, V11.S4; \
+	VMUL	V31.S4, CB, V12.S4; VADD V9.S4, V12.S4, V12.S4; VSSHR $16, V12.S4, V12.S4; VADD Y, V12.S4, V12.S4
 
 // func ycc2rgbaNEON(y, cb, cr, dst *byte, n int)
 TEXT ·ycc2rgbaNEON(SB), NOSPLIT, $0-40
@@ -45,6 +46,8 @@ TEXT ·ycc2rgbaNEON(SB), NOSPLIT, $0-40
 	VDUP	R5, V30.S4
 	MOVW	$116130, R5
 	VDUP	R5, V31.S4
+	MOVW	$32768, R5
+	VDUP	R5, V9.S4
 	MOVW	$128, R5
 	VDUP	R5, V27.H8
 	VMOVI	$255, V26.B16
@@ -111,8 +114,9 @@ ycdone:
 	RET
 
 // func rgba2yccNEON(pix, y, cb, cr *byte, n int)
-// Sixteen pixels a step in 16-bit lanes; chroma carries +32768 so that the
-// modular sums stay exact and a logical >>8 gives the +128 offset.
+// Sixteen pixels a step in 16-bit lanes, as rgba2yccGo: luma +128 (V29);
+// chroma carries +32768+127 (V28) so that the modular sums stay exact (at
+// most 65535) and a logical >>8 gives the +128 offset.
 TEXT ·rgba2yccNEON(SB), NOSPLIT, $0-40
 	MOVD	pix+0(FP), R0
 	MOVD	y+8(FP), R1
@@ -136,8 +140,10 @@ TEXT ·rgba2yccNEON(SB), NOSPLIT, $0-40
 	VDUP	R5, V26.B16
 	MOVW	$21, R5
 	VDUP	R5, V27.B16
-	MOVW	$0x8000, R5
+	MOVW	$0x807f, R5
 	VDUP	R5, V28.H8
+	MOVW	$0x80, R5
+	VDUP	R5, V29.H8
 ryloop:
 	VLD4.P	64(R0), [V0.B16, V1.B16, V2.B16, V3.B16]
 	// Y, low and high eight.
@@ -146,14 +152,16 @@ ryloop:
 	VADD	V5.H8, V4.H8, V4.H8
 	VUMULL	V22.B8, V2.B8, V5.H8
 	VADD	V5.H8, V4.H8, V4.H8
+	VADD	V29.H8, V4.H8, V4.H8
 	VSHRN	$8, V4.H8, V6.B8
 	VUMULL2	V20.B16, V0.B16, V4.H8
 	VUMULL2	V21.B16, V1.B16, V5.H8
 	VADD	V5.H8, V4.H8, V4.H8
 	VUMULL2	V22.B16, V2.B16, V5.H8
 	VADD	V5.H8, V4.H8, V4.H8
+	VADD	V29.H8, V4.H8, V4.H8
 	VSHRN2	$8, V4.H8, V6.B16
-	// Cb = 128B + 32768 − 43R − 85G.
+	// Cb = 128B + 32768 + 127 − 43R − 85G.
 	VUMULL	V25.B8, V2.B8, V4.H8
 	VADD	V28.H8, V4.H8, V4.H8
 	VUMULL	V23.B8, V0.B8, V5.H8
@@ -168,7 +176,7 @@ ryloop:
 	VUMULL2	V24.B16, V1.B16, V5.H8
 	VSUB	V5.H8, V4.H8, V4.H8
 	VSHRN2	$8, V4.H8, V7.B16
-	// Cr = 128R + 32768 − 107G − 21B.
+	// Cr = 128R + 32768 + 127 − 107G − 21B.
 	VUMULL	V25.B8, V0.B8, V4.H8
 	VADD	V28.H8, V4.H8, V4.H8
 	VUMULL	V26.B8, V1.B8, V5.H8

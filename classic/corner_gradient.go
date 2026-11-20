@@ -162,9 +162,9 @@ func (g cornerGrid) writeRGB(pix []byte, stride, y0, y1 int) {
 		for x := 0; x < g.width; x++ {
 			v := g.at(x, y)
 			Y, Cb, Cr := int32(v[0]), int32(v[1])-128, int32(v[2])-128
-			R := Y + ((91881 * Cr) >> 16)
-			G := Y - ((22554*Cb + 46802*Cr) >> 16)
-			B := Y + ((116130 * Cb) >> 16)
+			R := Y + ((91881*Cr + 32768) >> 16)
+			G := Y - ((22554*Cb + 46802*Cr + 32768) >> 16)
+			B := Y + ((116130*Cb + 32768) >> 16)
 			o := y*stride + x*4
 			pix[o], pix[o+1], pix[o+2], pix[o+3] = byte(max(0, min(255, R))), byte(max(0, min(255, G))), byte(max(0, min(255, B))), 255
 		}
@@ -393,7 +393,7 @@ func (d *Decoder) writeStoredCorners(g, baseline cornerGrid, luma func(x, y int)
 								d.dst.Pix[o], d.dst.Pix[o+1], d.dst.Pix[o+2], d.dst.Pix[o+3] = byte(Y), byte(Cb+128), byte(Cr+128), 255
 								continue
 							}
-							R, G, B := Y+((91881*Cr)>>16), Y-((22554*Cb+46802*Cr)>>16), Y+((116130*Cb)>>16)
+							R, G, B := Y+((91881*Cr+32768)>>16), Y-((22554*Cb+46802*Cr+32768)>>16), Y+((116130*Cb+32768)>>16)
 							d.dst.Pix[o], d.dst.Pix[o+1], d.dst.Pix[o+2], d.dst.Pix[o+3] = byte(max(0, min(255, R))), byte(max(0, min(255, G))), byte(max(0, min(255, B))), 255
 							continue
 						}
@@ -442,9 +442,9 @@ func (d *Decoder) writeStoredCorners(g, baseline cornerGrid, luma func(x, y int)
 							d.dst.Pix[o], d.dst.Pix[o+1], d.dst.Pix[o+2], d.dst.Pix[o+3] = byte(Y), byte(Cb+128), byte(Cr+128), 255
 							continue
 						}
-						R := Y + ((91881 * Cr) >> 16)
-						G := Y - ((22554*Cb + 46802*Cr) >> 16)
-						B := Y + ((116130 * Cb) >> 16)
+						R := Y + ((91881*Cr + 32768) >> 16)
+						G := Y - ((22554*Cb + 46802*Cr + 32768) >> 16)
+						B := Y + ((116130*Cb + 32768) >> 16)
 						d.dst.Pix[o], d.dst.Pix[o+1], d.dst.Pix[o+2], d.dst.Pix[o+3] = byte(max(0, min(255, R))), byte(max(0, min(255, G))), byte(max(0, min(255, B))), 255
 					}
 				}

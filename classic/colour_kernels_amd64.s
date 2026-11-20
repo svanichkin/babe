@@ -43,8 +43,9 @@ p2done:
 
 // func ycc2rgbaSSE(y, cb, cr, dst *byte, n int): eight pixels a step, as
 // ycbcrPixel in 16-bit lanes (exact for all inputs):
-// R = Y + Cr + (26345·Cr)>>16, B = Y + 2Cb + (-14942·Cb)>>16,
-// G = Y - Cr - (22554·Cb - 18734·Cr)>>16, with Cb, Cr less 128.
+// R = Y + Cr + (26345·Cr + 32768)>>16, B = Y + 2Cb + (-14942·Cb + 32768)>>16,
+// G = Y - Cr - (22554·Cb - 18734·Cr + 32768)>>16, with Cb, Cr less 128. The
+// rounding of a 16-bit product's high half is its low half's top bit.
 TEXT ·ycc2rgbaSSE(SB), NOSPLIT, $0-40
 	MOVQ	y+0(FP), SI
 	MOVQ	cb+8(FP), BX
@@ -79,11 +80,19 @@ ycloop:
 	// R
 	MOVOA	X2, X3
 	PMULHW	X13, X3
+	MOVOA	X2, X9
+	PMULLW	X13, X9
+	PSRLW	$15, X9
+	PADDW	X9, X3
 	PADDW	X2, X3
 	PADDW	X0, X3
 	// B
 	MOVOA	X1, X4
 	PMULHW	X12, X4
+	MOVOA	X1, X9
+	PMULLW	X12, X9
+	PSRLW	$15, X9
+	PADDW	X9, X4
 	PADDW	X1, X4
 	PADDW	X1, X4
 	PADDW	X0, X4
@@ -94,6 +103,11 @@ ycloop:
 	PUNPCKHWL	X2, X6 // 4-7
 	PMADDWL	X11, X5
 	PMADDWL	X11, X6
+	MOVL	$0x8000, AX
+	MOVQ	AX, X9
+	PSHUFL	$0, X9, X9
+	PADDL	X9, X5
+	PADDL	X9, X6
 	PSRAL	$16, X5
 	PSRAL	$16, X6
 	PACKSSLW	X6, X5
@@ -129,8 +143,9 @@ ycdone:
 	MOVOA	X0, X2; PMADDWL X12, X2; MOVOA X1, X3; PMADDWL X12, X3; MOVOA X2, X4; SHUFPS $0x88, X3, X2; SHUFPS $0xDD, X3, X4; PADDL X4, X2; MOVOA X2, OR
 
 // func rgba2yccSSE(pix, y, cb, cr *byte, n int)
-// Eight pixels a step: word products by PMADDWL, chroma as signed bytes
-// flipped by 0x80 for the +128 offset.
+// Eight pixels a step: word products by PMADDWL, luma +128 and chroma +127
+// before the shifts (as rgba2yccGo), chroma as signed bytes flipped by 0x80
+// for the +128 offset.
 TEXT ·rgba2yccSSE(SB), NOSPLIT, $0-40
 	MOVQ	pix+0(FP), SI
 	MOVQ	y+8(FP), DI
@@ -155,6 +170,18 @@ TEXT ·rgba2yccSSE(SB), NOSPLIT, $0-40
 ryloop:
 	RYGROUP(0, X5, X6, X7)
 	RYGROUP(16, X8, X9, X10)
+	MOVL	$128, AX
+	MOVQ	AX, X0
+	PSHUFL	$0, X0, X0
+	PADDL	X0, X5
+	PADDL	X0, X8
+	MOVL	$127, AX
+	MOVQ	AX, X1
+	PSHUFL	$0, X1, X1
+	PADDL	X1, X6
+	PADDL	X1, X9
+	PADDL	X1, X7
+	PADDL	X1, X10
 	PSRLL	$8, X5
 	PSRLL	$8, X8
 	PACKSSLW	X8, X5
