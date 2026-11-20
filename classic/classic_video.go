@@ -534,6 +534,13 @@ func (d *ClassicVideoDecoder) tileMeanWhole(p *videoPlanes, frame *image.YCbCr, 
 	x0, y0 := tx*classicTile, ty*classicTile
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
 	n, s := x1-x0, 0
+	if off == 0 && n%16 == 0 && n <= 64 {
+		// Whole rows of 16: the SIMD sums (sadRows).
+		o, r := y0*d.w+x0, (y0+dy)*d.w+x0+dx
+		s = sadRows(frame.Y[o:], p.y[r:], d.w, n, y1-y0) + sadRows(frame.Cb[o:], p.cb[r:], d.w, n, y1-y0) +
+			sadRows(frame.Cr[o:], p.cr[r:], d.w, n, y1-y0)
+		return s * classicTile * classicTile / ((x1 - x0) * (y1 - y0))
+	}
 	for y := y0; y < y1; y++ {
 		o, r := y*d.w+x0, (y+dy)*d.w+x0+dx
 		fy, fcb, fcr := frame.Y[o:o+n], frame.Cb[o:o+n], frame.Cr[o:o+n]
@@ -629,6 +636,7 @@ func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, t
 	x0, y0 := tx*classicTile, ty*classicTile
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
 	n := x1 - x0
+	whole := n%16 == 0 && n <= 64 && frame.SubsampleRatio == image.YCbCrSubsampleRatio444 && frame.YStride == d.w && frame.Rect.Min == (image.Point{})
 	best, bx, by := -1, 0, 0
 	// rows: every rows-th row (the coarse step every other one).
 	rows := 1
@@ -638,11 +646,16 @@ func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, t
 			return
 		}
 		s := 0
-		for y := y0; y < y1 && (best < 0 || s < best); y += rows {
-			src := frame.Y[frame.YOffset(x0, y):][:n]
-			ref := p.y[(y+dy)*d.w+x0+dx:][:n]
-			for x, v := range src {
-				s += absInt(int(v) - int(ref[x]))
+		if whole {
+			// The SIMD sums (sadRows): the same sum, no early stop.
+			s = sadRows(frame.Y[y0*d.w+x0:], p.y[(y0+dy)*d.w+x0+dx:], rows*d.w, n, (y1-y0+rows-1)/rows)
+		} else {
+			for y := y0; y < y1 && (best < 0 || s < best); y += rows {
+				src := frame.Y[frame.YOffset(x0, y):][:n]
+				ref := p.y[(y+dy)*d.w+x0+dx:][:n]
+				for x, v := range src {
+					s += absInt(int(v) - int(ref[x]))
+				}
 			}
 		}
 		if best < 0 || s < best {
