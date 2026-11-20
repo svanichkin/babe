@@ -50,6 +50,16 @@ const (
 // frame, 490 -> 489 B; q50 2.75 -> 2.47 ms, 2185 -> 2198 B).
 var ClassicVideoFastSearch = true
 
+// ClassicVideoEdges: a tile beside one that changed is judged by its
+// worst 4x4 square too, against the hold times ClassicVideoEdges tenths
+// (0: not). On the call (hold 25): 0 / 10 / 20 / 40, classic q12 462 /
+// 417 / 455 / 466 B a frame at 30.06 / 31.20 / 30.59 / 30.10 dB, q26 396 /
+// 322 / 376 / 398 B at 30.21 / 31.35 / 30.62 / 30.16 dB; at 10 the tails
+// of held tiles behind a moving head gone by eye (the tiles beside the
+// motion go as copies early instead of standing until they cost a coded
+// tile).
+var ClassicVideoEdges = 10
+
 // ClassicVideoAtlasDrop: the change frames' tiles are coded this many
 // classic qualities below the keyframe's (motion hides the detail; a tile
 // standing is sent again in the end by its age).
@@ -180,6 +190,8 @@ type ClassicVideoEncoder struct {
 	forceKey   bool
 	age        []uint16 // frames each tile has stood
 	tiles      tileMap
+	moved      []bool // this frame's tiles that changed
+	near       []bool
 	atlas      *image.YCbCr
 	flate      videoFlate
 }
@@ -220,6 +232,33 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 		hold = v.Hold
 	}
 	limit := classicScale(q).YStep * hold * 16 / 10 * (classicTile * classicTile / 16)
+	// Which tiles changed: by their mean; and beside a tile that changed (a
+	// moving head's edge), also by their worst 4x4 square (an edge that
+	// moved a pixel or two, which the mean hides: tails of held tiles).
+	if len(v.moved) != tw*th {
+		v.moved = make([]bool, tw*th)
+	}
+	for i := range v.moved {
+		l := limit
+		if v.age[i] >= classicVideoAge {
+			l /= 2
+		}
+		v.moved[i] = d.tileMean(frame, i%tw, i/tw, 0, 0) > l
+	}
+	if ClassicVideoEdges > 0 {
+		sq := classicScale(q).YStep * hold * 16 / 10 * ClassicVideoEdges / 10 // a 4x4 square's
+		near := append(v.near[:0], v.moved...)
+		v.near = near
+		for i, m := range near {
+			if m {
+				continue
+			}
+			x, y := i%tw, i/tw
+			if (x > 0 && near[i-1]) || (x+1 < tw && near[i+1]) || (y > 0 && near[i-tw]) || (y+1 < th && near[i+tw]) {
+				v.moved[i] = d.worstSquare(frame, x, y) > sq
+			}
+		}
+	}
 	coded, copies := 0, 0
 	for ty := 0; ty < th; ty++ {
 		for tx := 0; tx < tw; tx++ {
@@ -228,10 +267,9 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 			if v.age[i] >= classicVideoAge {
 				l /= 2
 			}
-			diff := d.tileMean(frame, tx, ty, 0, 0)
 			v.tiles.mode[i] = tileKeep
 			switch {
-			case diff <= l:
+			case !v.moved[i]:
 				if v.age[i] < 1<<15 {
 					v.age[i]++
 				}
@@ -558,6 +596,28 @@ func (f *videoFlate) inflateDict(z, dict []byte) ([]byte, error) {
 
 // Tried and dropped: whether a tile changed judged by every other row of
 // it (no faster, 0.15-0.35 dB worse).
+
+// worstSquare is the largest summed |dY| + |dCb| + |dCr| of a whole 4x4
+// square of a tile of frame against the frame shown.
+func (d *ClassicVideoDecoder) worstSquare(frame *image.YCbCr, tx, ty int) int {
+	x0, y0 := tx*classicTile, ty*classicTile
+	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
+	worst := 0
+	for sy := y0; sy+4 <= y1; sy += 4 {
+		for sx := x0; sx+4 <= x1; sx += 4 {
+			s := 0
+			for y := sy; y < sy+4; y++ {
+				for x := sx; x < sx+4; x++ {
+					i, ci := y*d.w+x, frame.COffset(x, y)
+					s += absInt(int(frame.Y[frame.YOffset(x, y)])-int(d.y[i])) + absInt(int(frame.Cb[ci])-int(d.cb[i])) +
+						absInt(int(frame.Cr[ci])-int(d.cr[i]))
+				}
+			}
+			worst = max(worst, s)
+		}
+	}
+	return worst
+}
 
 // tileMean is the summed |dY| + |dCb| + |dCr| of a tile of frame against
 // the frame shown (a part tile scaled up to a whole one).
