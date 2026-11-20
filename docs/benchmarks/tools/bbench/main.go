@@ -52,8 +52,11 @@ func main() {
 			e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
 			e.GlyphDownscaleAuto, e.PatternLines = true, true
 			e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
-			// As the command line's -smooth: no 1:2:1 splits, textured leaves.
+			// As the command line's -smooth: no 1:2:1 splits, textured leaves,
+			// the screen's text cells found by the text network, the means
+			// blended along the quality scale.
 			e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
+			e.TextNN, e.Blend = true, true
 		}
 		t0 := time.Now()
 		data, err = e.Encode(src, q, false)

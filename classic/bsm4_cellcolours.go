@@ -205,6 +205,39 @@ func (c *ccState) nearAt(a, b [3]byte, o int) bool {
 	return true
 }
 
+// ccTol is a pixel's tolerance, a channel each (nearAt's), once known.
+type ccTol struct {
+	t   [3]int
+	set bool
+}
+
+// dist is a's squared error from the source b at offset o when within the
+// tolerance there (nearAt), else -1; tk holds the tolerance once worked out.
+func (c *ccState) dist(a, b [3]byte, tk *ccTol, o int) int {
+	if a == b {
+		return 0
+	}
+	if c.tol == [3]int{} {
+		return -1
+	}
+	if !tk.set {
+		t := c.act(o)
+		for k := 0; k < c.n; k++ {
+			tk.t[k] = min(c.tol[k], t)
+		}
+		tk.set = true
+	}
+	d := 0
+	for k := 0; k < c.n; k++ {
+		e := int(a[k]) - int(b[k])
+		if e > tk.t[k] || -e > tk.t[k] {
+			return -1
+		}
+		d += e * e
+	}
+	return d
+}
+
 // near reports whether a is within the tolerance of b in every channel.
 func (c *ccState) near(a, b [3]byte) bool {
 	for k := 0; k < c.n; k++ {
@@ -373,6 +406,10 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 			}
 		}
 		hard := enc && !cs.easy(int(o))
+		h3k := -1 // the hash of the three pixels from i (h3), once
+		if hard && i+3 <= len(pos) {
+			h3k = h3(i)
+		}
 		if left == 0 {
 			bestL, bestD, rep := 0, 0, false
 			// Only from a hard pixel: an easy one costs a flag anyway.
@@ -385,7 +422,7 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 					}
 				}
 				if i+3 <= len(pos) && bestL < ccProbe {
-					j := head[h3(i)]
+					j := head[h3k]
 					for k := 0; k < ccChain && j >= 0 && bestL < ccProbe; k++ {
 						if l := srcRun(i, i-int(j), ccProbe); l > bestL+2 {
 							bestL, bestD, rep = l, i-int(j), false
@@ -444,9 +481,8 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 				left, dist = bestL, bestD
 			}
 		}
-		if hard && i+3 <= len(pos) {
-			k := h3(i)
-			link[i], head[k] = head[k], int32(i)
+		if h3k >= 0 {
+			link[i], head[h3k] = head[h3k], int32(i)
 		}
 		var c [3]byte
 		if enc {
@@ -536,6 +572,10 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 	if ok[2] && cs.in(x+1, y-2) && cs.get((y-2)*w+x+1) == nb[2] {
 		ctx |= 512
 	}
+	// The candidates' distance from the source within the tolerance at
+	// this pixel (nearAt's; -1 outside it), the tolerance worked out once,
+	// when first needed.
+	var tk ccTol
 	var tried [4][3]byte
 	nt := 0
 	isTried := func(v [3]byte) bool {
@@ -546,6 +586,26 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 		}
 		return false
 	}
+	// Of the neighbours within the tolerance the one nearest the source,
+	// not the first in their order: the letters' strokes kept their
+	// tones instead of sliding to an antialiased neighbour's (GB82-SC and
+	// a text screenshot: 0 to -14% bytes at the same quality, none more;
+	// +1.5% coding time at the same size). A later duplicate is never
+	// nearer; an exact one ends the search.
+	pick := -1
+	if enc {
+		best := 1 << 30
+		for k := 0; k < 4; k++ {
+			if ok[k] {
+				if d := cs.dist(nb[k], c, &tk, y*w+x); d >= 0 && d < best {
+					best, pick = d, k
+					if d == 0 {
+						break
+					}
+				}
+			}
+		}
+	}
 	for k := 0; k < 4; k++ {
 		if !ok[k] || isTried(nb[k]) {
 			continue
@@ -553,7 +613,7 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 		tried[nt] = nb[k]
 		nt++
 		v := uint32(0)
-		if enc && cs.nearAt(nb[k], c, y*w+x) {
+		if enc && k == pick {
 			v = 1
 		}
 		if s.bit(&m.cand[k][ctx], v) == 1 {
@@ -571,8 +631,10 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 	if nl > 0 {
 		at := -1
 		if enc {
+			// The first within the tolerance (the nearest instead moved the
+			// list's order about: +0.4 to +11% bytes).
 			for r := 0; r < nl; r++ {
-				if cs.nearAt(list[r], c, y*w+x) {
+				if cs.dist(list[r], c, &tk, y*w+x) >= 0 {
 					at = r
 					break
 				}
