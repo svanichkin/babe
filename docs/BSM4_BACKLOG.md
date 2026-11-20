@@ -7,36 +7,34 @@ numbers) and taken off this list.
 
 ## Screens (our cell colour coder)
 
-1. **Trained starting models for the bands.** Each band of a megapixel
-   learns its models afresh (bands cost 3% on GB82-SC).
-2. **Block copy with a residual with losses for screens** (2D vectors; the
+1. **Block copy with a residual with losses for screens** (2D vectors; the
    cell coder's backward references are exact only).
 
 ## Photos (the tree)
 
-3. **Weigh leaves as the decoder draws them** (shared vertices, Coons
+2. **Weigh leaves as the decoder draws them** (shared vertices, Coons
    patches) instead of flat, when planning.
-4. **Tree coding in bands** (parallel coding; a format change, 1-3% of the
+3. **Tree coding in bands** (parallel coding; a format change, 1-3% of the
    size).
-5. **The hybrid layer's coder at q93-99** (3.4x the classic mode's time for
+4. **The hybrid layer's coder at q93-99** (3.4x the classic mode's time for
     16% smaller files). 2026-11-20: at q99 on 4.jpg -smooth gives 60.0 KB
     at 44.25 dB, the classic mode 61.0 KB at 46.30 (R -2.5, G -1.2, B -1.8
     dB): the layer's cells (all first values of small blocks, no masks)
     lose colour. The user's intent: from q93 on photos the classic mode
     itself (screens keep our cell colour coder).
-6. **Curves' keys and budget picked from the quality** (now -curves=4
+5. **Curves' keys and budget picked from the quality** (now -curves=4
    -curvemin=32 -curvecalm=60 -curvebudget=100 by hand), then the
    experimental curve keys dropped.
 
 ## Speed
 
-7. **cblur only outside our coder's cells** (now the whole plane is blurred
+6. **cblur only outside our coder's cells** (now the whole plane is blurred
     and the cells put back).
-8. **The hybrid share's threshold by quickselect** instead of sorting.
-9. **The decoder's many small blocks at high qualities** (drawing them is
+7. **The hybrid share's threshold by quickselect** instead of sorting.
+8. **The decoder's many small blocks at high qualities** (drawing them is
    most of decoding there).
-10. **Memory at high qualities** (3-4 GB for a 40 MP picture).
-11. **cblur by NEON/SSE2** (+1.7 ms per 2 MP at q20 and below).
+9. **Memory at high qualities** (3-4 GB for a 40 MP picture).
+10. **cblur by NEON/SSE2** (+1.7 ms per 2 MP at q20 and below).
 
 ## Networks
 
@@ -49,7 +47,7 @@ user's local images, `$HOME/Downloads` (~500 pictures) and
 recorded calls; private: trained locally, never committed. Training and
 data collection are heavy: asked for before they run.
 
-12. **A post-filter as VVC's neural filters.** After the decoder draws (out
+11. **A post-filter as VVC's neural filters.** After the decoder draws (out
     of the reference loop, so no drift), a network per pixel over a 3x3 or
     5x5 window of luma (and chroma), with the block's size and level as
     inputs, adds a correction: Babe's artefacts are flat leaves' edges,
@@ -62,7 +60,7 @@ data collection are heavy: asked for before they run.
     CDEF strengths) so that it never costs, which is a format change (in
     the stream, not the header). Expected +0.3-1 dB at low qualities. —
     open
-13. **Generative prediction for video (talking heads).** Both sides
+12. **Generative prediction for video (talking heads).** Both sides
     predict the next frame from the last ones and a few transmitted
     numbers (face keypoints, as first-order motion models / NVIDIA
     Maxine), and only the correction is coded. Large traffic savings are
@@ -71,7 +69,7 @@ data collection are heavy: asked for before they run.
     CPU), and their integer inference must agree bit for bit across
     platforms. First an offline estimate on recorded calls: how much a
     keypoint-warped prediction saves against our copies.
-14. **The classic mode's blocking taken out by a small network** (the
+13. **The classic mode's blocking taken out by a small network** (the
     user's idea). The classic mode's flat and two-tone blocks show their
     edges at low and middle qualities; a post-filter network in the
     decoder (the text network's int8 shape, NEON/SSE2) over each block
@@ -85,14 +83,14 @@ data collection are heavy: asked for before they run.
 
 ## Tidying
 
-15. Drop experimental keys and switches no longer needed (-hybhf,
+14. Drop experimental keys and switches no longer needed (-hybhf,
    -nohcchroma, the classic video's ClassicVideoCopies, Dict, Sub,
    AtlasDrop, FastSearch; temporary helpers).
-16. A time chart for GB82-SC.
+15. A time chart for GB82-SC.
 
 ## Last
 
-17. **Babe smooth video's speed.** x264 codes the call's frames in 0.4-0.8
+16. **Babe smooth video's speed.** x264 codes the call's frames in 0.4-0.8
    ms, Babe smooth in 4.7-17 ms (decoding 0.13-0.27 against 0.8-2.6 ms):
    profile the encoder and the decoder in one thread, then SIMD kernels,
    row-wise paths and less searching where it changes nothing, as the
