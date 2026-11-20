@@ -196,7 +196,9 @@ func newSmoothCoders() (*classic.Encoder, *classic.Decoder) {
 // cells at q0-q42, the classic mode's q15-q99 above. Glyph tiles and predicted values (-cglyph -cpred) were dropped
 // from the classic part: from its q15 they saved 3-8% for twice the time.
 // As video, the cells go as Say's video (sayCodec: the cell hold, change
-// frames, the simulated path); the classic part is still a picture a frame.
+// frames, the simulated path), the classic part as the classic mode's
+// video (classic.ClassicVideoEncoder: a keyframe, then the changed tiles;
+// through the simulated path still a picture a frame).
 type glyphClassic struct {
 	label string
 	video bool
@@ -205,6 +207,33 @@ type glyphClassic struct {
 	dec   *classic.Decoder
 	cells *sayCodec // video: Say's cells while the ladder is on them (nil above)
 	src   []byte    // the luma of the frame the picture shown was made of
+	cv    *classic.ClassicVideoEncoder
+	cvd   *classic.ClassicVideoDecoder
+	shown *image.RGBA // the classic video's picture, copied
+}
+
+// runVideo codes the frame as the classic mode's video at its quality q.
+func (c *glyphClassic) runVideo(frame *image.YCbCr, q int) (*image.RGBA, int, error) {
+	c.cells, c.src = nil, frame.Y
+	if c.cv == nil {
+		c.cv = classic.NewClassicVideoEncoder(c.enc)
+		c.cvd = classic.NewClassicVideoDecoder(classic.NewDecoder())
+	}
+	b, err := c.cv.Encode(frame, q)
+	if err != nil {
+		return nil, 0, err
+	}
+	if b != nil {
+		if err := c.cvd.Decode(b); err != nil {
+			return nil, 0, err
+		}
+	}
+	p := c.cvd.Picture()
+	if c.shown == nil || c.shown.Rect != p.Rect {
+		c.shown = image.NewRGBA(p.Rect)
+	}
+	copy(c.shown.Pix, p.Pix)
+	return c.shown, len(b), nil
 }
 
 // stream: the video's cells go through the simulated path as Say's stream.
@@ -245,6 +274,9 @@ func (c *glyphClassic) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGB
 		}
 	} else {
 		c.mode = fmt.Sprintf(" (q%d)", inner)
+		if c.video {
+			return c.runVideo(frame, inner)
+		}
 	}
 	c.cells, c.src = nil, frame.Y
 	b, err := c.enc.Encode(frame, q, false)

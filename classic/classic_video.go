@@ -1,0 +1,554 @@
+package classic
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"io"
+)
+
+// Video with the classic mode (experimental, BabeCam's Classic (видео)
+// above Say's cells). A keyframe is a picture of the classic mode alone. A
+// change frame codes only the tiles (classicTile x classicTile pixels) that
+// differ from the frame the decoder shows: a map of the changed tiles (one
+// bit a tile, range coded, its context the tiles left and above), then
+// those tiles side by side in reading order as one picture of the classic
+// mode (an atlas as wide as the frame, its spare slots flat grey); the
+// other tiles stay as they were. A frame with no changed tile is not sent.
+//
+// A tile changes when the mean colour difference from the frame shown
+// (|dY| + |dCb| + |dCr| a pixel) of one of its 4x4 squares passes the hold (Encoder: the classic
+// quality's luma step times ClassicVideoHold, in tenths), or half of it
+// once the tile has stood classicVideoAge frames (a slow change is sent in
+// the end).
+//
+// A changed tile may instead be a copy: the frame shown's pixels shifted by
+// up to classicCopyReach (a moving head), a few bits in the map.
+//
+// A frame: its type (classicVideoKey or classicVideoChange); a keyframe
+// the picture; a change frame the map's length (uvarint), the map (tileMap),
+// the atlas (absent when no tile is coded: all copies).
+const (
+	classicVideoKey    byte = 'k'
+	classicVideoChange byte = 'c'
+	classicTile             = 16
+	classicVideoAge         = 8
+)
+
+// ClassicVideoHold is the change frames' hold in tenths of the luma step.
+// On the call at classic q26 (BabeCam's Classic q50, a picture alone 4409
+// B a frame): 10 took 3424 B a frame, 25 778 B, 40 487 B (with copies).
+var ClassicVideoHold = 25
+
+// ClassicVideoSquares: a tile changes by its worst 4x4 square (no tails
+// behind a moving head, more tiles sent) instead of its mean.
+var ClassicVideoSquares = false
+
+// ClassicVideoStats adds up the change frames' parts: tiles sent, the
+// maps' bytes, the atlases' bytes.
+var ClassicVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
+
+// ClassicVideoCopies: a changed tile may be the frame shown's pixels
+// shifted by up to classicCopyReach (a moving head) instead of coded. On
+// the call at classic q26: hold 25 1356 -> 778 B a frame, hold 40 910 ->
+// 487 B (29 and 19 tiles a frame copied).
+var ClassicVideoCopies = true
+
+// classicCopyReach is the farthest a copied tile's pixels come from.
+const classicCopyReach = 3
+
+// ClassicVideoEncoder codes frames as the classic mode's video.
+type ClassicVideoEncoder struct {
+	Enc      *Encoder
+	dec      ClassicVideoDecoder // what the receiver shows
+	forceKey bool
+	age      []uint16 // frames each tile has stood
+	tiles    tileMap
+	atlas    *image.YCbCr
+}
+
+// NewClassicVideoEncoder codes with enc (the classic mode: its ladder off).
+func NewClassicVideoEncoder(enc *Encoder) *ClassicVideoEncoder {
+	return &ClassicVideoEncoder{Enc: enc, dec: ClassicVideoDecoder{Dec: NewDecoder()}}
+}
+
+// ForceKeyframe makes the next frame a keyframe.
+func (v *ClassicVideoEncoder) ForceKeyframe() { v.forceKey = true }
+
+// Shown is the frame the receiver shows after the last frame coded.
+func (v *ClassicVideoEncoder) Shown() *image.RGBA { return v.dec.shown }
+
+// Encode codes frame at the classic mode's quality q (15-99); nil: nothing
+// changed, nothing to send.
+func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	d := &v.dec
+	if v.forceKey || d.shown == nil || d.w != w || d.h != h {
+		v.forceKey = false
+		b, err := v.Enc.encode(frame, q, false, v.Enc.ClassicChromaQ)
+		if err != nil {
+			return nil, err
+		}
+		out := append([]byte{classicVideoKey}, b...)
+		if err := d.Decode(out); err != nil {
+			return nil, err
+		}
+		v.age = make([]uint16, d.tilesW*d.tilesH)
+		return out, nil
+	}
+	tw, th := d.tilesW, d.tilesH
+	v.tiles.resize(tw * th)
+	limit := classicScale(q).YStep * ClassicVideoHold * 16 / 10 // a 4x4 square's
+	if !ClassicVideoSquares {
+		limit *= classicTile * classicTile / 16
+	}
+	coded, copies := 0, 0
+	for ty := 0; ty < th; ty++ {
+		for tx := 0; tx < tw; tx++ {
+			i := ty*tw + tx
+			l := limit
+			if v.age[i] >= classicVideoAge {
+				l /= 2
+			}
+			var diff int
+			if ClassicVideoSquares {
+				diff = d.tileDiff(frame, tx, ty, 0, 0)
+			} else {
+				diff = d.tileMean(frame, tx, ty, 0, 0)
+			}
+			v.tiles.mode[i] = tileKeep
+			switch {
+			case diff <= l:
+				if v.age[i] < 1<<15 {
+					v.age[i]++
+				}
+				continue
+			case ClassicVideoCopies:
+				if dx, dy, ok := d.bestCopy(frame, tx, ty, l); ok {
+					v.tiles.mode[i], v.tiles.shift[i] = tileCopy, [2]int8{int8(dx), int8(dy)}
+					copies++
+					v.age[i] = 0
+					continue
+				}
+			}
+			v.tiles.mode[i] = tileCode
+			coded++
+			v.age[i] = 0
+		}
+	}
+	if coded+copies == 0 {
+		return nil, nil
+	}
+	out := []byte{classicVideoChange}
+	m := v.tiles.encode(tw)
+	out = binary.AppendUvarint(out, uint64(len(m)))
+	out = append(out, m...)
+	var b []byte
+	if coded > 0 {
+		v.atlas = makeAtlas(v.atlas, frame, v.tiles.mode, tw, w, h)
+		var err error
+		if b, err = v.Enc.encode(v.atlas, q, false, v.Enc.ClassicChromaQ); err != nil {
+			return nil, err
+		}
+		out = append(out, b...)
+	}
+	st := &ClassicVideoStats
+	st.Frames, st.Tiles, st.Copies, st.Map, st.Atlas = st.Frames+1, st.Tiles+coded, st.Copies+copies, st.Map+len(m), st.Atlas+len(b)
+	if err := d.Decode(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ClassicVideoDecoder decodes the classic mode's video.
+type ClassicVideoDecoder struct {
+	Dec            *Decoder
+	shown          *image.RGBA
+	y, cb, cr      []byte // the frame shown in Y Cb Cr (the encoder's: what changed)
+	w, h           int
+	tilesW, tilesH int
+	tiles          tileMap
+	prev           []byte // the frame shown before a change frame's copies
+}
+
+// NewClassicVideoDecoder decodes with dec.
+func NewClassicVideoDecoder(dec *Decoder) *ClassicVideoDecoder {
+	return &ClassicVideoDecoder{Dec: dec}
+}
+
+// Picture is the frame shown (kept: the next change frame draws over it).
+func (d *ClassicVideoDecoder) Picture() *image.RGBA { return d.shown }
+
+// errClassicVideoNoKey: a change frame before any keyframe.
+var errClassicVideoNoKey = errors.New("classic video: a change frame without a keyframe before")
+
+// Decode decodes a frame over the one shown.
+func (d *ClassicVideoDecoder) Decode(data []byte) error {
+	if len(data) < 1 {
+		return io.ErrUnexpectedEOF
+	}
+	switch data[0] {
+	case classicVideoKey:
+		im, err := d.Dec.Decode(data[1:], false)
+		if err != nil {
+			return err
+		}
+		d.w, d.h = im.Rect.Dx(), im.Rect.Dy()
+		d.tilesW, d.tilesH = (d.w+classicTile-1)/classicTile, (d.h+classicTile-1)/classicTile
+		// The decoder's picture may be its own buffer, used again.
+		d.shown = &image.RGBA{Pix: append([]byte(nil), im.Pix...), Stride: im.Stride, Rect: im.Rect}
+		d.y, d.cb, d.cr = make([]byte, d.w*d.h), make([]byte, d.w*d.h), make([]byte, d.w*d.h)
+		d.toYCbCr(0, 0, d.w, d.h)
+		return nil
+	case classicVideoChange:
+		if d.shown == nil {
+			return errClassicVideoNoKey
+		}
+		n, k := binary.Uvarint(data[1:])
+		if k <= 0 || uint64(len(data)-1-k) < n {
+			return fmt.Errorf("classic video: a bad tile map")
+		}
+		m := data[1+k : 1+k+int(n)]
+		tw, th := d.tilesW, d.tilesH
+		d.tiles.resize(tw * th)
+		if err := d.tiles.decode(m, tw); err != nil {
+			return err
+		}
+		var im *image.RGBA
+		if rest := data[1+k+int(n):]; len(rest) > 0 {
+			var err error
+			if im, err = d.Dec.Decode(rest, false); err != nil {
+				return err
+			}
+		}
+		// Copies take the frame as it was before this one's tiles.
+		d.prev = append(d.prev[:0], d.shown.Pix...)
+		slot := 0
+		for i, mode := range d.tiles.mode {
+			if mode == tileKeep {
+				continue
+			}
+			x0, y0 := (i%tw)*classicTile, (i/tw)*classicTile
+			x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
+			if mode == tileCopy {
+				dx, dy := int(d.tiles.shift[i][0]), int(d.tiles.shift[i][1])
+				if x0+dx < 0 || y0+dy < 0 || x1+dx > d.w || y1+dy > d.h {
+					return fmt.Errorf("classic video: a copy from outside the frame")
+				}
+				for y := y0; y < y1; y++ {
+					o := y*d.shown.Stride + 4*x0
+					copy(d.shown.Pix[o:o+4*(x1-x0)], d.prev[o+dy*d.shown.Stride+4*dx:])
+				}
+			} else {
+				if im == nil {
+					return fmt.Errorf("classic video: coded tiles without an atlas")
+				}
+				sx, sy := (slot%tw)*classicTile, (slot/tw)*classicTile
+				if sx+classicTile > im.Rect.Dx() || sy+classicTile > im.Rect.Dy() {
+					return fmt.Errorf("classic video: the atlas is too small")
+				}
+				for y := y0; y < y1; y++ {
+					copy(d.shown.Pix[y*d.shown.Stride+4*x0:y*d.shown.Stride+4*x1],
+						im.Pix[(sy+y-y0)*im.Stride+4*sx:])
+				}
+				slot++
+			}
+			d.toYCbCr(x0, y0, x1, y1)
+		}
+		_ = th
+		return nil
+	}
+	return fmt.Errorf("classic video: unknown frame type %q", data[0])
+}
+
+// toYCbCr brings the rectangle of the frame shown into d.y, d.cb, d.cr.
+func (d *ClassicVideoDecoder) toYCbCr(x0, y0, x1, y1 int) {
+	for y := y0; y < y1; y++ {
+		row := d.shown.Pix[y*d.shown.Stride:]
+		for x := x0; x < x1; x++ {
+			i := y*d.w + x
+			d.y[i], d.cb[i], d.cr[i] = color.RGBToYCbCr(row[4*x], row[4*x+1], row[4*x+2])
+		}
+	}
+}
+
+// tileDiff is the largest summed |dY| + |dCb| + |dCr| of the 4x4 squares
+// of a tile of frame against the frame shown (a part square scaled up to a
+// whole one): an edge that moved changes a few squares much, which the
+// tile's mean hid (tails of tiles left behind a moving head).
+func (d *ClassicVideoDecoder) tileDiff(frame *image.YCbCr, tx, ty, dx, dy int) int {
+	worst := 0
+	for sy := ty * classicTile; sy < min(d.h, (ty+1)*classicTile); sy += 4 {
+		for sx := tx * classicTile; sx < min(d.w, (tx+1)*classicTile); sx += 4 {
+			x1, y1 := min(d.w, sx+4), min(d.h, sy+4)
+			s := 0
+			for y := sy; y < y1; y++ {
+				for x := sx; x < x1; x++ {
+					i := (y+dy)*d.w + x + dx
+					s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(d.y[i]))
+					ci := frame.COffset(x, y)
+					s += absInt(int(frame.Cb[ci]) - int(d.cb[i]))
+					s += absInt(int(frame.Cr[ci]) - int(d.cr[i]))
+				}
+			}
+			worst = max(worst, s*16/((x1-sx)*(y1-sy)))
+		}
+	}
+	return worst
+}
+
+// tileMean is the summed |dY| + |dCb| + |dCr| of a tile of frame against
+// the frame shown (a part tile scaled up to a whole one).
+func (d *ClassicVideoDecoder) tileMean(frame *image.YCbCr, tx, ty, dx, dy int) int {
+	x0, y0 := tx*classicTile, ty*classicTile
+	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
+	s := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := (y+dy)*d.w + x + dx
+			s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(d.y[i]))
+			ci := frame.COffset(x, y)
+			s += absInt(int(frame.Cb[ci]) - int(d.cb[i]))
+			s += absInt(int(frame.Cr[ci]) - int(d.cr[i]))
+		}
+	}
+	return s * classicTile * classicTile / ((x1 - x0) * (y1 - y0))
+}
+
+// makeAtlas lays the changed tiles of frame side by side in reading order,
+// tw slots a row (the frame's tiles across), a part tile's missing pixels
+// its edge's, the spare slots flat grey.
+func makeAtlas(a *image.YCbCr, frame *image.YCbCr, modes []byte, tw, w, h int) *image.YCbCr {
+	n := 0
+	for _, m := range modes {
+		if m == tileCode {
+			n++
+		}
+	}
+	aw, ah := min(n, tw)*classicTile, (n+tw-1)/tw*classicTile
+	if a == nil || a.Rect.Dx() != aw || a.Rect.Dy() != ah {
+		a = image.NewYCbCr(image.Rect(0, 0, aw, ah), image.YCbCrSubsampleRatio444)
+	}
+	for i := range a.Y {
+		a.Y[i], a.Cb[i], a.Cr[i] = 128, 128, 128
+	}
+	slot := 0
+	for i, m := range modes {
+		if m != tileCode {
+			continue
+		}
+		sx, sy := (slot%tw)*classicTile, (slot/tw)*classicTile
+		x0, y0 := (i%tw)*classicTile, (i/tw)*classicTile
+		for y := 0; y < classicTile; y++ {
+			fy := min(h-1, y0+y)
+			for x := 0; x < classicTile; x++ {
+				fx := min(w-1, x0+x)
+				o := (sy+y)*aw + sx + x
+				ci := frame.COffset(fx, fy)
+				a.Y[o], a.Cb[o], a.Cr[o] = frame.Y[frame.YOffset(fx, fy)], frame.Cb[ci], frame.Cr[ci]
+			}
+		}
+		slot++
+	}
+	return a
+}
+
+// bestCopy is the shift (within classicCopyReach, not 0, the source
+// inside the frame) whose pixels of the frame shown match the tile of
+// frame best by luma, if its colour difference (as the hold's) is within
+// limit.
+func (d *ClassicVideoDecoder) bestCopy(frame *image.YCbCr, tx, ty, limit int) (int, int, bool) {
+	x0, y0 := tx*classicTile, ty*classicTile
+	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
+	best, bx, by := -1, 0, 0
+	for dy := -classicCopyReach; dy <= classicCopyReach; dy++ {
+		if y0+dy < 0 || y1+dy > d.h {
+			continue
+		}
+		for dx := -classicCopyReach; dx <= classicCopyReach; dx++ {
+			if dx == 0 && dy == 0 || x0+dx < 0 || x1+dx > d.w {
+				continue
+			}
+			s := 0
+			for y := y0; y < y1 && (best < 0 || s < best); y++ {
+				src := frame.Y[frame.YOffset(x0, y):]
+				ref := d.y[(y+dy)*d.w+x0+dx:]
+				for x := 0; x < x1-x0; x++ {
+					s += absInt(int(src[x]) - int(ref[x]))
+				}
+			}
+			if best < 0 || s < best {
+				best, bx, by = s, dx, dy
+			}
+		}
+	}
+	if best < 0 {
+		return 0, 0, false
+	}
+	var diff int
+	if ClassicVideoSquares {
+		diff = d.tileDiff(frame, tx, ty, bx, by)
+	} else {
+		diff = d.tileMean(frame, tx, ty, bx, by)
+	}
+	return bx, by, diff <= limit
+}
+
+// A tile of a change frame: kept, coded in the atlas, or copied from the
+// frame shown shifted.
+const (
+	tileKeep byte = iota
+	tileCode
+	tileCopy
+)
+
+// tileMap is a change frame's tiles: each one's mode and a copy's shift.
+// Range coded: whether it changed (its context the tiles left and above),
+// then whether a copy (its context the tile left), then a copy's shift
+// across and down (each a value of 0 to 2 classicCopyReach in three bits).
+type tileMap struct {
+	mode  []byte
+	shift [][2]int8
+}
+
+func (t *tileMap) resize(n int) {
+	if len(t.mode) != n {
+		t.mode, t.shift = make([]byte, n), make([][2]int8, n)
+	}
+}
+
+// tileModels are the map's probabilities.
+type tileModels struct {
+	changed [4]uint16
+	copy    [2]uint16
+	shift   [2][8]uint16
+}
+
+func newTileModels() *tileModels {
+	m := new(tileModels)
+	for i := range m.changed {
+		m.changed[i] = 1024
+	}
+	for i := range m.copy {
+		m.copy[i] = 1024
+	}
+	for k := range m.shift {
+		for i := range m.shift[k] {
+			m.shift[k][i] = 1024
+		}
+	}
+	return m
+}
+
+func (t *tileMap) ctx(i, tw int) (changed, copied int) {
+	if i%tw > 0 && t.mode[i-1] != tileKeep {
+		changed = 1
+	}
+	if i >= tw && t.mode[i-tw] != tileKeep {
+		changed += 2
+	}
+	if i%tw > 0 && t.mode[i-1] == tileCopy {
+		copied = 1
+	}
+	return changed, copied
+}
+
+func (t *tileMap) encode(tw int) []byte {
+	e := rangeEncoder{span: ^uint32(0)}
+	m := newTileModels()
+	for i, mode := range t.mode {
+		c, k := t.ctx(i, tw)
+		e.bit(&m.changed[c], b2u(mode != tileKeep))
+		if mode == tileKeep {
+			continue
+		}
+		e.bit(&m.copy[k], b2u(mode == tileCopy))
+		if mode != tileCopy {
+			continue
+		}
+		for a := 0; a < 2; a++ {
+			v, node := int(t.shift[i][a])+classicCopyReach, 1
+			for bit := 2; bit >= 0; bit-- {
+				b := uint32(v>>bit) & 1
+				e.bit(&m.shift[a][node], b)
+				node = node*2 + int(b)
+			}
+		}
+	}
+	for i := 0; i < 5; i++ {
+		e.shift()
+	}
+	return e.out
+}
+
+// tileDecoder reads a rangeEncoder's bits.
+type tileDecoder struct {
+	span, code uint32
+	src        []byte
+	pos        int
+	err        error
+}
+
+func (r *tileDecoder) bit(p *uint16) uint32 {
+	bound := (r.span >> 11) * uint32(*p)
+	var b uint32
+	if r.code < bound {
+		r.span = bound
+		*p += (2048 - *p) >> 5
+	} else {
+		b = 1
+		r.code -= bound
+		r.span -= bound
+		*p -= *p >> 5
+	}
+	if r.span < 1<<24 {
+		if r.pos == len(r.src) {
+			r.err = io.ErrUnexpectedEOF
+			return 0
+		}
+		r.span <<= 8
+		r.code = r.code<<8 | uint32(r.src[r.pos])
+		r.pos++
+	}
+	return b
+}
+
+func (t *tileMap) decode(src []byte, tw int) error {
+	if len(src) < 5 || src[0] != 0 {
+		return fmt.Errorf("classic video: a bad tile map")
+	}
+	r := tileDecoder{span: ^uint32(0), src: src, pos: 5}
+	for _, b := range src[:5] {
+		r.code = r.code<<8 | uint32(b)
+	}
+	m := newTileModels()
+	for i := range t.mode {
+		c, k := t.ctx(i, tw)
+		t.mode[i] = tileKeep
+		if r.bit(&m.changed[c]) == 0 {
+			continue
+		}
+		t.mode[i] = tileCode
+		if r.bit(&m.copy[k]) == 0 {
+			continue
+		}
+		t.mode[i] = tileCopy
+		for a := 0; a < 2; a++ {
+			node := 1
+			for bit := 0; bit < 3; bit++ {
+				node = node*2 + int(r.bit(&m.shift[a][node]))
+			}
+			v := node - 8 - classicCopyReach
+			if v < -classicCopyReach || v > classicCopyReach {
+				return fmt.Errorf("classic video: a bad copy shift")
+			}
+			t.shift[i][a] = int8(v)
+		}
+		if r.err != nil {
+			return r.err
+		}
+	}
+	return r.err
+}
