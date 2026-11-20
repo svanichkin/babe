@@ -3108,3 +3108,24 @@ stripe moved, still there); 16 and up: 116 / 178 / 318 B at 32.07 / 33.71
 / 35.42, the stripe gone by eye; even with the curve at q20 and q30, about
 6% worse at q40. Kept: 16 and up below q35, any above (copyOffMinAt):
 116 / 178 / 323 B at 32.07 / 33.71 / 35.67 dB.
+
+### Trained starting models for the cell coder's bands (2026-11-20)
+
+Each band of our cell colour coder learns its ~12 600 bit models from a
+half. Tried: the bands start from the models' weighted mean at the end
+of the bands of 300 screenshots coded at q22-97 (the user's, private; the
+table 25 KB), as if each had seen n bits, a flag of the layer saying so.
+GB82-SC (left out of the training), -smooth, bytes at the same PSNR:
+
+| | q22 | q40 | q60 | q80 | q97 |
+|---|---|---|---|---|---|
+| none | 328498 | 457677 | 642795 | 836630 | 1141772 |
+| n 1 | -0.35% | -0.40% | -0.40% | -0.34% | -0.26% |
+| n 2 | -0.40% | -0.50% | -0.50% | -0.42% | -0.33% |
+| n 4 | -0.30% | -0.49% | -0.54% | -0.45% | -0.35% |
+| n 8 | +0.03% | -0.31% | -0.45% | -0.38% | -0.27% |
+| n 16 | +0.60% | +0.06% | -0.23% | -0.20% | -0.09% |
+
+At most half a percent (the "3% the bands cost" was mostly the picture's
+own statistics, which no table knows), for a format flag and a 25 KB
+table: dropped.
