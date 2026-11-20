@@ -13,8 +13,10 @@ import (
 	"github.com/svanichkin/Babe/classic"
 )
 
-// bbench in.ppm quality runs [classic]: Babe -smooth (or, with classic,
-// the default mode without -smooth) encode and decode in memory,
+// bbench in.ppm quality runs [classic|plain|say]: Babe -smooth (or, with
+// classic, the default mode without -smooth on its ladder; plain, the
+// classic mode at its own quality; say, Say's cells, from the coarsest at
+// q0 to the picture's 4x8 blocks at q100) encode and decode in memory,
 // best of runs, plus RGB PSNR and luma SSIM of the decoded image.
 // DECODED_OUT=path also writes the decoded image as PPM.
 func main() {
@@ -37,11 +39,12 @@ func main() {
 	}
 	q, _ := strconv.Atoi(os.Args[2])
 	runs, _ := strconv.Atoi(os.Args[3])
-	smooth := len(os.Args) < 5 || os.Args[4] != "classic"
-	name := "babe"
-	if !smooth {
-		name = "babe-classic"
+	mode := "smooth"
+	if len(os.Args) >= 5 {
+		mode = os.Args[4]
 	}
+	smooth := mode == "smooth"
+	name := map[string]string{"smooth": "babe", "classic": "babe-classic", "plain": "babe-plain", "say": "babe-say"}[mode]
 	bestE, bestD := time.Hour, time.Hour
 	var data []byte
 	var psnr, ss float64
@@ -49,7 +52,12 @@ func main() {
 		e := classic.NewEncoder()
 		// As the command line: the classic mode's quality through its
 		// ladder (without it q99's file came out at q95).
-		e.ClassicLadder = true
+		e.ClassicLadder = mode == "classic" || mode == "smooth"
+		if mode == "say" {
+			// Say's cells at the ladder's scale for q (its 43 steps over 0-100).
+			s, _ := classic.Ladder(q*42/100, w, h)
+			e.ClassicSay = s
+		}
 		if smooth {
 			// As the command line's -smooth.
 			e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
@@ -62,7 +70,11 @@ func main() {
 			e.TextNN, e.Blend = true, true
 		}
 		t0 := time.Now()
-		data, err = e.Encode(src, q, false)
+		eq := q
+		if mode == "say" {
+			eq = min(q, 99) // q100 is the classic mode's lossless
+		}
+		data, err = e.Encode(src, eq, false)
 		bestE = min(bestE, time.Since(t0))
 		if err != nil {
 			panic(err)
