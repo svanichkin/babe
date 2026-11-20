@@ -23,6 +23,7 @@ int uiQuality(void);
 int uiCodec(void);
 int uiNetwork(void);
 int uiGrain(void);
+int uiScale(void);
 int uiFilter(void);
 void uiAddFilter(const char*);
 void uiAddNetwork(const char*);
@@ -111,6 +112,7 @@ func capture(ctx context.Context, p *processor) {
 	cur := -1
 	glyphsWas := false
 	var cpu cpuMeter
+	scaleWas, scaled := 100, []byte(nil)
 	for {
 		select {
 		case <-ctx.Done():
@@ -134,8 +136,17 @@ func capture(ctx context.Context, p *processor) {
 				// Another path: the counts anew.
 				netChoice, m = n, meter{}
 			}
+			// Temporary: every codec gets the frame scaled (the scale
+			// slider), the counts anew when it moves.
+			data, fw, fh := f.Data, f.Width, f.Height
+			if s := int(C.uiScale()); s != scaleWas {
+				scaleWas, m = s, meter{}
+			}
+			if scaleWas < 100 {
+				data, fw, fh = shrinkPacked(f.Data, f.Width, f.Height, scaleWas, &scaled)
+			}
 			q := int(C.uiQuality())
-			im, size, err := p.process(f.Data, f.Width, f.Height, q)
+			im, size, err := p.process(data, fw, fh, q)
 			if err != nil {
 				// A codec's failure (a missing program) leaves the others usable.
 				showError(fmt.Sprintf("%s: %v", p.codecName(), err))

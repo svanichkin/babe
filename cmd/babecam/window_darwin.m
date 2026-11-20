@@ -8,6 +8,11 @@ static NSString *pendingError;
 static NSTextField *metrics, *qualityLabel, *glyphLabel;
 static NSSlider *qualitySlider, *glyphSlider;
 static NSButton *glyphsBox;
+// Temporary: the camera's frame scaled down (percent across and down)
+// before every codec.
+static NSTextField *scaleLabel;
+static NSSlider *scaleSlider;
+static atomic_int scalePct = 100;
 static NSPopUpButton *codecMenu, *netMenu, *filterMenu;
 static NSMutableArray<NSString *> *codecNames, *netNames, *filterNames;
 static atomic_int quality = 20;
@@ -96,6 +101,18 @@ static void showQuality(int q) {
     filterMenu.action = @selector(filterChanged:);
     filterMenu.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:filterMenu];
+    // Temporary: the frame every codec gets, scaled (10-100%).
+    int sp = [[NSUserDefaults standardUserDefaults] objectForKey:@"scale"] ? (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"scale"] : 100;
+    atomic_store(&scalePct,sp);
+    scaleLabel = [NSTextField labelWithString:[NSString stringWithFormat:@"Масштаб: %d%%",sp]];
+    scaleLabel.frame = NSMakeRect(410,82,110,22);
+    scaleLabel.autoresizingMask = NSViewMaxYMargin;
+    [root addSubview:scaleLabel];
+    scaleSlider = [NSSlider sliderWithValue:sp minValue:10 maxValue:100 target:self action:@selector(scaleChanged:)];
+    scaleSlider.frame = NSMakeRect(525,80,255,26);
+    scaleSlider.numberOfTickMarks = 0;
+    scaleSlider.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
+    [root addSubview:scaleSlider];
     // Babe smooth: film grain (coded, laid by the decoder).
     NSButton *grain = [NSButton checkboxWithTitle:@"Зерно (-grain)" target:self action:@selector(grainToggled:)];
     grain.frame = NSMakeRect(410,112,200,22);
@@ -162,6 +179,12 @@ static void showQuality(int q) {
 - (void)filterChanged:(NSPopUpButton *)sender {
     atomic_store(&filter,(int)sender.indexOfSelectedItem);
 }
+- (void)scaleChanged:(NSSlider *)sender {
+    int v = (int)(sender.doubleValue + 0.5);
+    atomic_store(&scalePct,v);
+    scaleLabel.stringValue = [NSString stringWithFormat:@"Масштаб: %d%%",v];
+    [[NSUserDefaults standardUserDefaults] setInteger:v forKey:@"scale"];
+}
 - (void)grainToggled:(NSButton *)sender {
     atomic_store(&grainOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
@@ -181,6 +204,7 @@ int uiQuality(void) { return atomic_load(&quality); }
 int uiCodec(void) { return atomic_load(&codec); }
 int uiNetwork(void) { return atomic_load(&network); }
 int uiGrain(void) { return atomic_load(&grainOn); }
+int uiScale(void) { return atomic_load(&scalePct); }
 int uiFilter(void) { return atomic_load(&filter); }
 void uiAddFilter(const char *name) {
     if (!filterNames) filterNames = [NSMutableArray new];

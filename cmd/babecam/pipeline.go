@@ -206,3 +206,34 @@ func (m *meter) add(now time.Time, n int, ssim, mse float64, q bool) {
 		m.start = now
 	}
 }
+
+// shrinkPacked averages a packed Y Cb Cr frame down to pct percent across
+// and down (even sizes, 16 at least) into buf: each pixel the mean of the
+// frame's it covers.
+func shrinkPacked(src []byte, w, h, pct int, buf *[]byte) ([]byte, int, int) {
+	sw, sh := max(16, w*pct/100)&^1, max(16, h*pct/100)&^1
+	if sw >= w || sh >= h {
+		return src, w, h
+	}
+	if cap(*buf) < sw*sh*3 {
+		*buf = make([]byte, sw*sh*3)
+	}
+	dst := (*buf)[:sw*sh*3]
+	for y := 0; y < sh; y++ {
+		y0, y1 := y*h/sh, max(y*h/sh+1, (y+1)*h/sh)
+		for x := 0; x < sw; x++ {
+			x0, x1 := x*w/sw, max(x*w/sw+1, (x+1)*w/sw)
+			var a [3]int
+			for yy := y0; yy < y1; yy++ {
+				row := src[(yy*w+x0)*3 : (yy*w+x1)*3]
+				for i := 0; i < len(row); i += 3 {
+					a[0], a[1], a[2] = a[0]+int(row[i]), a[1]+int(row[i+1]), a[2]+int(row[i+2])
+				}
+			}
+			n := (y1 - y0) * (x1 - x0)
+			o := dst[(y*sw+x)*3:]
+			o[0], o[1], o[2] = byte((a[0]+n/2)/n), byte((a[1]+n/2)/n), byte((a[2]+n/2)/n)
+		}
+	}
+	return dst, sw, sh
+}
