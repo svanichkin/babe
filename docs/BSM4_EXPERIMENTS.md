@@ -3244,3 +3244,21 @@ value; now the k-th is found by quickselect (nthFloat). The files the same
 bit for bit (Kodak 01-08 and GB82, q94-99, 132 files). GB82 coding, sum of
 best of 5, two rounds in turn (load 3.1-4.6): q96 446.3 → 442.9 ms (noise),
 q99 245.9 → 239.0 ms (−2.8%, lower in both rounds). Kept (the user's call).
+
+### The decoder's small blocks: no zeroed arrays a block (2026-11-21)
+
+drawSplitBlock declared its four sides ([65]int each, about 2 KB) a block
+and the bump's row terms ([64]float64 twice, 1 KB) a row, all zeroed by
+Go: for a block of a few pixels most of its work. They now live in a
+scratch kept across a batch of 64 blocks (drawScratch); every entry read
+is written first. The pixels the same bit for bit (165 pictures: Kodak
+01-06, two screens, GB82, q60-99; amd64 under Rosetta). Decoding, sum of
+best of 5, best of two rounds in turn (load 3.2 rising to 7.3):
+
+| | q80 | q90 | q95 | q99 |
+|---|---|---|---|---|
+| GB82 | 285.6 → 273.7 ms | 346.1 → 329.6 | 347.0 → 336.5 | 235.7 → 236.2 |
+| Kodak (24) | 381.0 → 349.9 | 462.9 → 438.7 | 462.7 → 445.5 | 297.4 → 297.4 |
+
+−3 to −8% at q80-95 (faster in every round), q99 (mostly classic cells)
+unchanged. Kept (the user's call); the backlog item stays for a profile.
