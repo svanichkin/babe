@@ -3235,3 +3235,12 @@ and GB82-SC, q0-30, arm64; amd64 under Rosetta). Decoding, sum of best of
 
 −3 to −6% decoding at q0-20 (about 0.8 ms per 2 MP; q30 hardly blurs,
 within noise). Kept (the user's call).
+
+### The hybrid share's threshold by quickselect (2026-11-21)
+
+hybridMasksShare (the classic cells' share at the top of -smooth on
+photos, q above 93) sorted every candidate cell's noise ratio for one
+value; now the k-th is found by quickselect (nthFloat). The files the same
+bit for bit (Kodak 01-08 and GB82, q94-99, 132 files). GB82 coding, sum of
+best of 5, two rounds in turn (load 3.1-4.6): q96 446.3 → 442.9 ms (noise),
+q99 245.9 → 239.0 ms (−2.8%, lower in both rounds). Kept (the user's call).
