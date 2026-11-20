@@ -3160,3 +3160,23 @@ Decoding within noise. Under 0.6% fewer bytes for 4-8% more coding time:
 the exact hash finds the exact repeats the backward references already
 take, not the near ones. Dropped (the user's call); a search in a window
 around the cell (slower still) not tried.
+
+### The top of -smooth on photos: the hybrid layer or the classic mode (2026-11-20)
+
+The user's earlier intent was the classic mode itself from q93 on photos.
+Measured on the 12 comparison pictures (photo5, a screenshot, left out),
+bbench, totals over 11 photos (bytes, mean RGB PSNR, coding / decoding ms):
+-smooth q92 2.98 MB 44.78 dB 421 / 287, q95 3.68 MB 46.41 dB 389 / 286, q97
+4.28 MB 48.51 dB 296 / 239, q99 4.70 MB 52.08 dB 145 / 147; the classic mode
+at its own scale q85 3.22 MB 37.73 dB 49 / 54, q90 3.69 MB 42.80 dB 54 /
+65, q95 and q99 the same file 5.06 MB 47.66 dB 57 / 70. At equal bytes the
+classic mode is 3-4 dB lower (since the colour conversion's rounding the
+hybrid layer's classic cells are exact enough to carry the top to 52 dB);
+it is 3-8 times faster. Kept as it is (the user's call).
+Profile (kodim01 and photo3, one thread): coding at q92 736 ms, q95 596
+ms: the tree's planning 43-51%, its tiles' coding 21-29%, the hybrid layer
+7%; decoding q92 467 ms, q95 393 ms: the tree's unpacking about half, the
+drawing about 40%. The top is slow because the tree is at its finest
+there (q93 is where it stops gaining and the classic cells take over:
+the more of them, the less tree, so q99 is fast); faster planning is the
+same work as Babe smooth video's speed (backlog, last).

@@ -10,25 +10,16 @@ numbers) and taken off this list.
    patches) instead of flat, when planning.
 2. **Tree coding in bands** (parallel coding; a format change, 1-3% of the
    size).
-3. **The hybrid layer's coder at q93-99** (3.4x the classic mode's time for
-    16% smaller files). 2026-11-20: at q99 on 4.jpg -smooth gives 60.0 KB
-    at 44.25 dB, the classic mode 61.0 KB at 46.30 (R -2.5, G -1.2, B -1.8
-    dB): the layer's cells (all first values of small blocks, no masks)
-    lose colour. The user's intent: from q93 on photos the classic mode
-    itself (screens keep our cell colour coder).
-4. **Curves' keys and budget picked from the quality** (now -curves=4
-   -curvemin=32 -curvecalm=60 -curvebudget=100 by hand), then the
-   experimental curve keys dropped.
 
 ## Speed
 
-5. **cblur only outside our coder's cells** (now the whole plane is blurred
+3. **cblur only outside our coder's cells** (now the whole plane is blurred
     and the cells put back).
-6. **The hybrid share's threshold by quickselect** instead of sorting.
-7. **The decoder's many small blocks at high qualities** (drawing them is
+4. **The hybrid share's threshold by quickselect** instead of sorting.
+5. **The decoder's many small blocks at high qualities** (drawing them is
    most of decoding there).
-8. **Memory at high qualities** (3-4 GB for a 40 MP picture).
-9. **cblur by NEON/SSE2** (+1.7 ms per 2 MP at q20 and below).
+6. **Memory at high qualities** (3-4 GB for a 40 MP picture).
+7. **cblur by NEON/SSE2** (+1.7 ms per 2 MP at q20 and below).
 
 ## Networks
 
@@ -41,7 +32,7 @@ user's local images, `$HOME/Downloads` (~500 pictures) and
 recorded calls; private: trained locally, never committed. Training and
 data collection are heavy: asked for before they run.
 
-10. **A post-filter as VVC's neural filters.** After the decoder draws (out
+8. **A post-filter as VVC's neural filters.** After the decoder draws (out
     of the reference loop, so no drift), a network per pixel over a 3x3 or
     5x5 window of luma (and chroma), with the block's size and level as
     inputs, adds a correction: Babe's artefacts are flat leaves' edges,
@@ -54,7 +45,7 @@ data collection are heavy: asked for before they run.
     CDEF strengths) so that it never costs, which is a format change (in
     the stream, not the header). Expected +0.3-1 dB at low qualities. —
     open
-11. **Generative prediction for video (talking heads).** Both sides
+9. **Generative prediction for video (talking heads).** Both sides
     predict the next frame from the last ones and a few transmitted
     numbers (face keypoints, as first-order motion models / NVIDIA
     Maxine), and only the correction is coded. Large traffic savings are
@@ -63,7 +54,7 @@ data collection are heavy: asked for before they run.
     CPU), and their integer inference must agree bit for bit across
     platforms. First an offline estimate on recorded calls: how much a
     keypoint-warped prediction saves against our copies.
-12. **The classic mode's blocking taken out by a small network** (the
+10. **The classic mode's blocking taken out by a small network** (the
     user's idea). The classic mode's flat and two-tone blocks show their
     edges at low and middle qualities; a post-filter network in the
     decoder (the text network's int8 shape, NEON/SSE2) over each block
@@ -77,15 +68,17 @@ data collection are heavy: asked for before they run.
 
 ## Tidying
 
-13. Drop experimental keys and switches no longer needed (-hybhf,
+11. Drop experimental keys and switches no longer needed (the curves'
+   -curvemin, -curvecalm, -curvebudget: the blend sets them by quality; -hybhf,
    -nohcchroma, the classic video's ClassicVideoCopies, Dict, Sub,
    AtlasDrop, FastSearch; temporary helpers).
-14. A time chart for GB82-SC.
+12. A time chart for GB82-SC.
 
 ## Last
 
-15. **Babe smooth video's speed.** x264 codes the call's frames in 0.4-0.8
+13. **Babe smooth's speed (video and the photos' top).** x264 codes the call's frames in 0.4-0.8
    ms, Babe smooth in 4.7-17 ms (decoding 0.13-0.27 against 0.8-2.6 ms):
    profile the encoder and the decoder in one thread, then SIMD kernels,
    row-wise paths and less searching where it changes nothing, as the
-   classic video's (3.1 -> 0.67 ms).
+   classic video's (3.1 -> 0.67 ms). The photos' top (q92-95) is slow for
+   the same reason: the tree's planning 43-51% of coding there.
