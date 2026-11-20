@@ -113,7 +113,10 @@ data collection are heavy: asked for before they run.
     partition networks): -30 to -50% planner time for at most ~1% bytes,
     checked by BD-rate and cycles. The format and the decoder stay. The
     quality-eased small splits (smallSplitKAt) are its hand-made first
-    version. — open
+    version. 2026-11-20 first try (the skip of the search below a node of 8x8
+    and up): +5 to +9% coding time on video, the network weighs ~1 million
+    nodes to skip 1-4% (docs/BSM4_EXPERIMENTS.md); not kept, the tools
+    (cmd/planlog, cmd/trainplannet, classic.PlanLog) stay. — open
 19. **A post-filter as VVC's neural filters.** After the decoder draws (out
     of the reference loop, so no drift), a network per pixel over a 3x3 or
     5x5 window of luma (and chroma), with the block's size and level as
