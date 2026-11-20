@@ -14,3 +14,8 @@ measured 2026-11-20 on an Apple M3:
   left out.
 
 PSNR is the luma's, averaged over the frames, against the source frames.
+
+`call2_decode.txt`: `codec setting decode-ms-a-frame`, the same points' decoding CPU a frame, one
+thread, least of 3: ffmpeg decoding to nothing (`run_decode.sh`, `time -p`: 10 ms a run, about
+0.03 ms a frame; ffmpeg's start included), Babe's video decoder (planes, no RGB) at q10-70 by 5
+(scratchpad tool bdec). Say's decoding is not measured.
