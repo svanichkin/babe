@@ -47,6 +47,9 @@ func main() {
 	var psnr, ss float64
 	for run := 0; run < runs; run++ {
 		e := classic.NewEncoder()
+		// As the command line: the classic mode's quality through its
+		// ladder (without it q99's file came out at q95).
+		e.ClassicLadder = true
 		if smooth {
 			// As the command line's -smooth.
 			e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
