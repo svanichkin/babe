@@ -66,6 +66,12 @@ var ClassicVideoCopies = true
 // bytes (call, hold 25: classic q12 759 -> 897 B a frame, q26 589 -> 823
 // B), the differences no cheaper to the classic mode than the tiles.
 
+// Tried and dropped too: a copy's shift as a bit for its neighbour's (the
+// copy left's or above's), with the encoder taking the neighbour's shift
+// when it passes: the map 3-5 B smaller, the atlas as much larger (call,
+// classic q12 and q26, hold 25 and 40: 758 -> 757, 588 -> 587, 295 -> 305
+// B a frame); alone (the best shift each) the neighbours' shifts differ.
+
 // ClassicCopyReach is the farthest a copied tile's pixels come from (the
 // same on both sides: a shift is coded in classicShiftBits bits).
 // On the call at classic q26 (hold 25 / 40, the search every other shift
