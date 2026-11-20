@@ -3204,3 +3204,15 @@ bytes but more lost in quality: the guessed junctions stand badly for the
 real ones (the neighbours' quantized levels), so the plan keeps large
 leaves the decoder draws worse than it expected. Coding 1.4-1.7 times
 slower (the windows summed directly). Dropped (the user's call).
+
+### Chroma blur outside our coder's cells only (2026-11-21)
+
+The decoder blurs coarse chroma over the whole plane, then puts our coder's
+cells back from a copy. Tried: the blur skipping tiles that are cells
+throughout (their rows only where a tile within the radius needs them) and
+not writing into cells, so neither the copy nor the putting back. The
+pixels the same bit for bit (GB82-SC and kodim01-04, q10-70). It runs only
+at low qualities (a radius above 0: 1 at q20), and whole tiles of cells
+are rare (gui 0 of 396, windows 34 of 880). GB82-SC (10), decoding, sum of
+best of 5 in turn (load 4.3-6.2): q10 197.8 → 197.9 ms, q20 200.2 → 199.2,
+q30 171.3 → 170.2: within noise for +100 lines. Dropped (the user's call).
