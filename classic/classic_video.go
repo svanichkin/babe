@@ -72,6 +72,11 @@ var ClassicVideoCopies = true
 // classic q12 and q26, hold 25 and 40: 758 -> 757, 588 -> 587, 295 -> 305
 // B a frame); alone (the best shift each) the neighbours' shifts differ.
 
+// Tried and dropped: the atlas as the frame's rows (the rows with a coded
+// tile, each tile across where it is, the gaps flat grey): 25-40% more
+// bytes (call, hold 25: classic q12 758 -> 1033 B a frame, q26 588 -> 765,
+// q50 3535 -> 4439), the grey costing more than the neighbours save.
+
 // ClassicCopyReach is the farthest a copied tile's pixels come from (the
 // same on both sides: a shift is coded in classicShiftBits bits).
 // On the call at classic q26 (hold 25 / 40, the search every other shift
