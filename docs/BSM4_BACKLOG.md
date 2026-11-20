@@ -4,8 +4,6 @@ Only what is still to do. Each item is done behind a key or as a measured
 change, then recorded in `BSM4_EXPERIMENTS.md` (kept or dropped, with the
 numbers) and taken off this list.
 
-
-
 ## Photos (the tree)
 
 1. **Weigh leaves as the decoder draws them** (shared vertices, Coons
