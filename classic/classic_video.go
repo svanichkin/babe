@@ -506,6 +506,9 @@ func (d *ClassicVideoDecoder) tileMean(frame *image.YCbCr, tx, ty, dx, dy int) i
 // tileMeanOff is tileMean against p shifted by dx, dy quarter pixels, its luma
 // plus off (clamped).
 func (d *ClassicVideoDecoder) tileMeanOff(p *videoPlanes, frame *image.YCbCr, tx, ty, dx, dy, off int) int {
+	if dx&3 == 0 && dy&3 == 0 && frame.SubsampleRatio == image.YCbCrSubsampleRatio444 && frame.YStride == d.w && frame.CStride == d.w && frame.Rect.Min == (image.Point{}) {
+		return d.tileMeanWhole(p, frame, tx, ty, dx>>2, dy>>2, off)
+	}
 	x0, y0 := tx*classicTile, ty*classicTile
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
 	s := 0
@@ -520,6 +523,29 @@ func (d *ClassicVideoDecoder) tileMeanOff(p *videoPlanes, frame *image.YCbCr, tx
 	return s * classicTile * classicTile / ((x1 - x0) * (y1 - y0))
 }
 
+// tileMeanWhole is tileMeanOff for a whole-pixel shift (dx, dy pixels) of a
+// 4:4:4 frame as wide as the planes, on the slices directly.
+func (d *ClassicVideoDecoder) tileMeanWhole(p *videoPlanes, frame *image.YCbCr, tx, ty, dx, dy, off int) int {
+	x0, y0 := tx*classicTile, ty*classicTile
+	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
+	n, s := x1-x0, 0
+	for y := y0; y < y1; y++ {
+		o, r := y*d.w+x0, (y+dy)*d.w+x0+dx
+		fy, fcb, fcr := frame.Y[o:o+n], frame.Cb[o:o+n], frame.Cr[o:o+n]
+		py, pcb, pcr := p.y[r:r+n], p.cb[r:r+n], p.cr[r:r+n]
+		if off == 0 {
+			for x := range fy {
+				s += absInt(int(fy[x])-int(py[x])) + absInt(int(fcb[x])-int(pcb[x])) + absInt(int(fcr[x])-int(pcr[x]))
+			}
+			continue
+		}
+		for x := range fy {
+			s += absInt(int(fy[x])-int(videoClamp(int(py[x])+off))) + absInt(int(fcb[x])-int(pcb[x])) + absInt(int(fcr[x])-int(pcr[x]))
+		}
+	}
+	return s * classicTile * classicTile / ((x1 - x0) * (y1 - y0))
+}
+
 // lumaOffset is the mean luma of a tile of frame less the frame shown's
 // shifted, rounded to an even number within the offsets a copy codes.
 func (d *ClassicVideoDecoder) lumaOffset(p *videoPlanes, frame *image.YCbCr, tx, ty, dx, dy int) int {
@@ -527,6 +553,15 @@ func (d *ClassicVideoDecoder) lumaOffset(p *videoPlanes, frame *image.YCbCr, tx,
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
 	s := 0
 	for y := y0; y < y1; y++ {
+		if dx&3 == 0 && dy&3 == 0 {
+			// A whole-pixel shift: the rows directly.
+			fy := frame.Y[frame.YOffset(x0, y):][:x1-x0]
+			py := p.y[(y+dy>>2)*d.w+x0+dx>>2:][:x1-x0]
+			for x := range fy {
+				s += int(fy[x]) - int(py[x])
+			}
+			continue
+		}
 		for x := x0; x < x1; x++ {
 			s += int(frame.Y[frame.YOffset(x, y)]) - subAt(p.y, d.w, x, y, dx, dy, true)
 		}
@@ -550,9 +585,12 @@ func makeAtlas(a *image.YCbCr, frame *image.YCbCr, modes []byte, tw, w, h int) *
 		}
 	}
 	aw, ah := min(n, tw)*classicTile, (n+tw-1)/tw*classicTile
-	if a == nil || a.Rect.Dx() != aw || a.Rect.Dy() != ah {
+	// The planes kept from atlas to atlas (their size changes each frame).
+	if a == nil || cap(a.Y) < aw*ah {
 		a = image.NewYCbCr(image.Rect(0, 0, aw, ah), image.YCbCrSubsampleRatio444)
 	}
+	a.Y, a.Cb, a.Cr = a.Y[:aw*ah], a.Cb[:aw*ah], a.Cr[:aw*ah]
+	a.YStride, a.CStride, a.Rect = aw, aw, image.Rect(0, 0, aw, ah)
 	for i := range a.Y {
 		a.Y[i], a.Cb[i], a.Cr[i] = 128, 128, 128
 	}
