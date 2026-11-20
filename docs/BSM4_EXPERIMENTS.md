@@ -2790,3 +2790,28 @@ needs. A constant K (2, 4, 8) does not meet fine at high q (K 2: -0.6 to
 as fine's, at the same size about 0 dB from q60, -0.1 to -0.4 dB at q20
 to q50 (photo 2: -0.8 at q40); video coding cycles at q40 and q50 -20%
 (fast -40%).
+Screens: the cell colour coder takes the neighbour within the tolerance
+nearest the source, not the first in their order (left, top, top-right,
+top-left): with a large tolerance (64 at q20) the letters' strokes slid to
+an antialiased neighbour's tone (a text screenshot at q20: every stroke
+off, the picture 4.5 levels lighter, 24 dB). BD-rate (bytes at the same
+quality) by picture: GB82-SC imessage -13.8%, gmessages -10.2%, gui -9.4%,
+codec_wiki -8.5%, imac_g3 -6.2%, graph -6.1%, imac_dark -5.9%, terminal
+-3.6%, windows -1.5%, windows95 0.0%, a text screenshot -0.2%; text with
+photos in one picture: imessage -13.5%, gmessages -9.8%, codec_wiki
+-8.2%, a messenger post with photos -2.8%; the call's video -1.8%
+(-78.1% against intra, -77.7% before); photos byte for byte as before.
+Coding time at the same size +0.1 to +4.6% on screens (+1.5% over them),
+video cycles +0.8% (within noise): taken as an exception for the size.
+The nearest of the recent colours (its index costs the same) lost: +0.4
+to +11% (the list's order moved about); a threshold for taking the first
+neighbour at once (1/16, 1/4 of the tolerance squared) kept the time.
+Tried and not kept on screens: a pre-filter of the source (8x8 deblocking,
+bilateral, median: +0 to +38% at the same quality against the original),
+AV1's CDEF as a post-filter on the luma (+0.00 to +0.13 dB on photos and
+the text screenshot, +0.1 to +0.4 on gui: Babe's pictures have no
+ringing), two-colour and four-colour palette cells with a JBIG-like map
+(the text screenshot: 44 KB at 22.4 dB, 88-113 KB at 28 dB). The
+benchmark tool (docs/benchmarks/tools/bbench) now codes -smooth as the
+CLI: the text network and the blend (the 2026-11-14 comparison had
+neither: screenshots came out at ~30 dB).
