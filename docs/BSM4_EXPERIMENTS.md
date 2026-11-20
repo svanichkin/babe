@@ -2941,3 +2941,11 @@ kept in the ring with the frames; shifts in another order put in the
 reference's): q20 106.5 -> 107.8 B a change frame (+1.2%), q40 +0.4%; no
 mismatch under loss. The "61% repeat" were mostly empty lists (6092 of
 8925), which cost next to nothing anyway; full lists seldom repeat.
+Tried and dropped (2026-11-20): a copy's shift and luma offset predicted
+from the neighbouring copy's (left, else top; each copy's shift and offset
+kept at its corner): a bit "the neighbour's shift" where it is in the
+tile's list, the offset as its difference from the neighbour's: q20 106.5
+-> 113.1 B a change frame (+6%: offsets 3256 -> 4597 B, choice 4111 ->
+4756), q40 +9% (offsets 15355 -> 21443); no mismatch. Most copies take no
+shift and no offset, which the plain coding (a flag, then the value)
+already makes cheap; the neighbours' are no better a guess than zero.
