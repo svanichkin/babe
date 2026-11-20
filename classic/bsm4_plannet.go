@@ -1,6 +1,9 @@
 package classic
 
-import "math"
+import (
+	"math"
+	"sync"
+)
 
 // Data for the planner's network (docs/BSM4_BACKLOG.md, item 18): a small
 // network is to tell, at a node of 8x8 and up, whether the full search
@@ -101,4 +104,34 @@ func (c *bsm3Coder) planFeatures(s *PlanSample, st splitStats, x, y, w, h, cw, c
 	}
 	f[23] = float32(mean / 128)
 	s.W, s.H, s.Depth = w, h, depth
+}
+
+// VideoLog (analysis), when set, gets every block a frame of video coded
+// against a reference ends as: its size, whether it copies the reference,
+// the planner's estimates (squared error weighed plus lambda times the
+// bits) of the best without a copy and of the best copy, the best copy's
+// luma squared error, and lambda. A pruned copy shows its lower bound. Set
+// it only with a serial encoder; VideoLogReset before each frame.
+var VideoLog func(w, h int, copied bool, inner, bestCopy, bestCopySSE, lam float64)
+
+var (
+	videoLogMu   sync.Mutex
+	videoLogPlan = map[[4]int32][4]float64{}
+)
+
+// VideoLogReset forgets the planner's notes of the frame before.
+func VideoLogReset() {
+	videoLogMu.Lock()
+	clear(videoLogPlan)
+	videoLogMu.Unlock()
+}
+
+func (c *bsm3Coder) videoLog(x, y, w, h, index int, copied bool) {
+	videoLogMu.Lock()
+	v, ok := videoLogPlan[[4]int32{int32(x), int32(y), int32(w), int32(h)}]
+	videoLogMu.Unlock()
+	if !ok {
+		return
+	}
+	VideoLog(min(w, c.ch.w-x), min(h, c.ch.h-y), copied, v[0], v[1], v[2], v[3])
 }

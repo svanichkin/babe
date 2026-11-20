@@ -480,6 +480,13 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 	// Video: copying the reference costs its error and a bit; it wins
 	// where the picture stands still.
 	if c.copyTile && rel == cellNone {
+		inner := node.cost // the best without a copy (VideoLog)
+		best, bestY := math.Inf(1), 0.0
+		note := func(cost, sseY float64) {
+			if cost < best {
+				best, bestY = cost, sseY
+			}
+		}
 		wt := c.curveWeight(x, y, cw, ch)
 		// The block in the tile's tables, found once for all of them.
 		rc := satRectOf(c.tileX, c.tileY, x, y, cw, ch)
@@ -488,6 +495,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 		for k, j := range c.joint {
 			cost += float64(rc.sum(&c.copySat[k+1])) * c.splitT / j.splitT * wt
 		}
+		note(cost, sse0)
 		if cost < node.cost {
 			node.copy, node.copyMV, node.copyOff, node.cost = true, 0, 0, cost
 		}
@@ -511,6 +519,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 			dv := d * st
 			sse := sseY - 2*dv*sum + n*dv*dv
 			cost := sse*wt + rest + lam*(bits+copyOffBits[int(math.Abs(d))])
+			note(cost, sse)
 			if cost < node.cost {
 				node.copy, node.copyMV, node.copyOff, node.cost = true, int8(m+1), int8(d), cost
 			}
@@ -541,10 +550,17 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 			for k, j := range c.joint {
 				rest += float64(rc.sum(&c.copySatMV[m][k+1])) * c.splitT / j.splitT * wt
 			}
-			if cost := sseY*wt + rest + lam*bits; cost < node.cost {
+			cost := sseY*wt + rest + lam*bits
+			note(cost, sseY)
+			if cost < node.cost {
 				node.copy, node.copyMV, node.copyOff, node.cost = true, int8(m+1), 0, cost
 			}
 			offset(m, sseY, rest, bits, sum)
+		}
+		if VideoLog != nil {
+			videoLogMu.Lock()
+			videoLogPlan[[4]int32{int32(x), int32(y), int32(w), int32(h)}] = [4]float64{inner, best, bestY, lam}
+			videoLogMu.Unlock()
 		}
 	}
 	node.gen = pl.cur
