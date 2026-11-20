@@ -2949,3 +2949,10 @@ tile's list, the offset as its difference from the neighbour's: q20 106.5
 4756), q40 +9% (offsets 15355 -> 21443); no mismatch. Most copies take no
 shift and no offset, which the plain coding (a flag, then the value)
 already makes cheap; the neighbours' are no better a guess than zero.
+The plan's prices of a copy's offset and shift (2026-11-20; call2 q20-50,
+BD-rate against the prices as they are): the offset's x1.5 / x2 / x3
++0.51 / +1.25 / +2.99%, the shift's x1.5 / x2 / x3 -0.27 / +0.92 / +1.77%:
+the prices are right; the copies cost what they are, small and many,
+each with its flag, shift and offset. Further savings there need another
+kind of copy (a shift predicted from the neighbours, none sent for a
+skipped block, as H.264).
