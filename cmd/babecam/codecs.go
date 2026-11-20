@@ -31,8 +31,11 @@ type codec interface {
 func codecs() []codec {
 	return append([]codec{
 		&smoothVideo{},
+		newBabe("Smooth (фото)", true, true),
 		&sayCodec{video: true},
+		&sayCodec{},
 		&classicVideo{},
+		newBabe("Classic (фото)", false, false), // the classic mode's own quality, no Say below
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
 			enc: func(q int, src, dst string) []string {
@@ -56,6 +59,44 @@ func codecs() []codec {
 			dec: func(src, dst string) []string { return []string{"djxl", src, dst, "--quiet"} }},
 		&qoiCodec{},
 	}, videoCodecs()...)
+}
+
+// babeCodec is our coder: -smooth (with or without the text network) or the
+// classic mode.
+type babeCodec struct {
+	label  string
+	smooth bool
+	enc    *classic.Encoder
+	dec    *classic.Decoder
+}
+
+func newBabe(label string, smooth, textNN bool) *babeCodec {
+	e := classic.NewEncoder()
+	d := classic.NewDecoder()
+	if smooth {
+		// As the CLI's -smooth; q100 takes its lossless path.
+		e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
+		e.CornerMinSize = 5
+		e.GlyphDownscaleAuto, e.PatternLines = true, true
+		e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
+		e.TextNN = textNN
+		d.Smooth = true
+	}
+	return &babeCodec{label: label, smooth: smooth, enc: e, dec: d}
+}
+
+func (c *babeCodec) name() string { return c.label }
+
+func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+	if c.smooth {
+		smoothSwitches.apply(c.enc, c.dec)
+	}
+	b, err := c.enc.Encode(frame, q, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	im, err := c.dec.Decode(b, false)
+	return im, len(b), err
 }
 
 // smoothVideo is -smooth as video (classic.VideoEncoder): the first frame
@@ -348,7 +389,7 @@ func (c *sayCodec) name() string {
 	if c.video {
 		return "Say (видео)"
 	}
-	return "Say (terminal cells, pictures)"
+	return "Say (фото)"
 }
 
 func (c *sayCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
