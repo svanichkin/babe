@@ -21,6 +21,23 @@ static atomic_int glyphQuality = 50;
 @property(strong) NSWindow *window;
 @end
 static BabeDelegate *appDelegate;
+// Each codec keeps its own quality (by its name, across runs): the slider
+// moves to it when the codec is picked.
+static NSString *qualityKey(int i) {
+    NSString *name = i >= 0 && i < (int)codecNames.count ? codecNames[i] : @"";
+    return [@"quality." stringByAppendingString:name];
+}
+static int savedQuality(int i) {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSString *k = qualityKey(i);
+    return [d objectForKey:k] ? (int)[d integerForKey:k] : 20;
+}
+static void showQuality(int q) {
+    qualitySlider.doubleValue = q;
+    qualityLabel.stringValue = [NSString stringWithFormat:@"Качество: %d",q];
+    atomic_store(&quality,q);
+}
+
 @implementation BabeDelegate
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,800,660)
@@ -79,6 +96,7 @@ static BabeDelegate *appDelegate;
     qualitySlider.numberOfTickMarks = 0;
     qualitySlider.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
     [root addSubview:qualitySlider];
+    showQuality(savedQuality(atomic_load(&codec)));
     // The decoded picture drawn again as Say's glyphs (display only).
     NSButton *glyphs = [NSButton checkboxWithTitle:@"Глифы Say" target:self action:@selector(glyphsToggled:)];
     glyphs.frame = NSMakeRect(16,12,270,22);
@@ -102,6 +120,7 @@ static BabeDelegate *appDelegate;
     int q = (int)(sender.doubleValue + 0.5);
     atomic_store(&quality,q);
     qualityLabel.stringValue = [NSString stringWithFormat:@"Качество: %d",q];
+    [[NSUserDefaults standardUserDefaults] setInteger:q forKey:qualityKey(atomic_load(&codec))];
 }
 - (void)glyphsToggled:(NSButton *)sender {
     BOOL on = sender.state == NSControlStateValueOn;
@@ -114,7 +133,9 @@ static BabeDelegate *appDelegate;
     glyphLabel.stringValue = [NSString stringWithFormat:@"Клетки: %d",q];
 }
 - (void)codecChanged:(NSPopUpButton *)sender {
-    atomic_store(&codec,(int)sender.indexOfSelectedItem);
+    int i = (int)sender.indexOfSelectedItem;
+    showQuality(savedQuality(i)); // each codec its own quality
+    atomic_store(&codec,i);
 }
 - (void)networkChanged:(NSPopUpButton *)sender {
     atomic_store(&network,(int)sender.indexOfSelectedItem);
