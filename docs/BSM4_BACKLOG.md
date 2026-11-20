@@ -105,7 +105,14 @@ q100 (4.jpg 77738 -> 69766 B, Kodak 01 658422 -> 486857, grey 47377 ->
     predicted shift, no offset: the copy flag and a bit), other copies the
     shift's difference and the offset; no lists sent. Stage 2: the planner
     prices shifts by the prediction (two passes a tile), coding time
-    watched. Stage 3: the video codec page again. — open
+    watched. Stage 3: the video codec page again. Stage 0 done
+    (2026-11-20, classic.CopyLog, call2): 134 / 363 copies a frame at q20
+    / q40; the shift is the neighbours' median for 49% / 47% of them, a
+    skip (that and no offset) 46% / 37%; ideal entropy of the median
+    scheme 65.7 / 178.3 B a frame against 36.0 / 75.1 B for the lists and
+    choices now (the shifts alone 62.7 / 186.6): a tile's list is a
+    dictionary of 1-3 shifts and an index into it costs under a bit, the
+    shifts jitter by 1-3 at random. Not built. — dropped
 
 ## Networks (later, after the q93-100 top and the codec charts)
 

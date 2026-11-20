@@ -203,6 +203,9 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 			} else {
 				off = 0
 			}
+			if CopyLog != nil {
+				c.copyLog(x, y, w, h, mv, off)
+			}
 			c.copyBlock(x, y, min(w, ch.w-x), min(h, ch.h-y), depth, mv, off*copyOffStep(ch))
 			if VideoLog != nil && c.sc.e != nil && c.hasPlan() {
 				c.videoLog(x, y, w, h, index, true)
