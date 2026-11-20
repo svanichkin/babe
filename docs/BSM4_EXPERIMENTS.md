@@ -3068,3 +3068,15 @@ On the call (hold 13), not built:
   most a full frame and 0-2 frames with palette patches: 3.2-4.6% of the
   bytes, the patches 0-0.9%. Keyframes only on request were already so
   (the network's and BabeCam's encoders have no interval).
+
+### The video page's VideoToolbox (2026-11-20, measurement)
+
+The video page had VideoToolbox's H.264 at 20.5 dB at every rate: ffmpeg's
+psnr filter pairs the frames by their time, and a raw H.264 stream's
+times put VideoToolbox's out of pair (17.5 dB at 400 kbit/s at frame
+offsets 0-2 alike; the frames themselves match the camera's, mean luma
+157.6 both). Paired by number: 50-1600 kbit/s 225-6733 B a frame at
+32.8-48.4 dB (400 kbit/s 41.9 dB), 0.43-0.53 ms of ffmpeg's CPU a frame
+(the coding is the chip's), decoding 0.33-0.90 ms; BD-rate against Babe
+smooth +5.1%. docs/benchmarks/video: call2_codecs.txt, call2_decode.txt,
+run_vt.sh; Babe's three codecs in call2_babe.json (ourvid.go.txt).

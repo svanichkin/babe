@@ -1,0 +1,249 @@
+// ourvid: Babe's three video codecs on the recorded call (352x288, 300
+// frames): Smooth (classic.VideoEncoder), Say (its cells, hold 13, as Say
+// sends them) and Classic (classic.ClassicVideoEncoder). Each point: bytes
+// a frame, the luma PSNR averaged over frames, coding and decoding CPU a
+// frame in one thread (least of 2 runs). JSON to $OUT.
+package main
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"image"
+	"math"
+	"os"
+	"syscall"
+	"time"
+
+	"github.com/svanichkin/Babe/classic"
+	say "github.com/svanichkin/Babe/third_party/saycodec"
+)
+
+func cpu() time.Duration {
+	var ru syscall.Rusage
+	syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
+}
+
+type point struct {
+	Q     int     `json:"q"`
+	Bytes float64 `json:"bytes"`
+	PSNR  float64 `json:"psnr"`
+	MS    float64 `json:"ms"`
+	Dec   float64 `json:"dec"`
+}
+
+func psnr(a, b []byte, mask []bool) float64 {
+	se, n := 0.0, 0
+	for i := range a {
+		if mask != nil && !mask[i] {
+			continue
+		}
+		d := float64(a[i]) - float64(b[i])
+		se += d * d
+		n++
+	}
+	return 10 * math.Log10(255*255/(max(se, 1e-9)/float64(max(n, 1))))
+}
+
+// lumaOf is the luma of an RGBA picture (BT.601, as the frames').
+func lumaOf(im *image.RGBA, out []byte) {
+	w, h := im.Rect.Dx(), im.Rect.Dy()
+	for y := 0; y < h; y++ {
+		row := im.Pix[y*im.Stride:]
+		for x := 0; x < w; x++ {
+			p := row[4*x:]
+			out[y*w+x] = byte((19595*int(p[0]) + 38470*int(p[1]) + 7471*int(p[2]) + 1<<15) >> 16)
+		}
+	}
+}
+
+// sayY draws the cells' luma over the part of the frame Say's encoder took
+// (it covers the cells' shape and crops), marking it in mask.
+func sayY(tf *say.TextFrame, w, h int, out []byte, mask []bool) {
+	cps := say.GlyphCodepoints()
+	cw, ch := tf.Cols*4, tf.Rows*8
+	scale := max(float64(cw)/float64(w), float64(ch)/float64(h))
+	sw, sh := int(float64(w)*scale), int(float64(h)*scale)
+	xo, yo := max(0, (sw-cw)/2), max(0, (sh-ch)/2)
+	for y := 0; y < h; y++ {
+		cy := y*sh/h - yo
+		for x := 0; x < w; x++ {
+			cx := x*sw/w - xo
+			if cx < 0 || cy < 0 || cx >= cw || cy >= ch {
+				mask[y*w+x] = false
+				continue
+			}
+			mask[y*w+x] = true
+			i := (cy/8)*tf.Cols + cx/4
+			pat, _ := say.GlyphPattern(cps[tf.Glyphs[i]])
+			v := tf.BgYCbCr[3*i]
+			if pat&(1<<(31-((cy%8)*4+cx%4))) != 0 {
+				v = tf.FgYCbCr[3*i]
+			}
+			out[y*w+x] = v
+		}
+	}
+}
+
+func smoothCoders() (*classic.Encoder, *classic.Decoder) {
+	e := classic.NewEncoder()
+	d := classic.NewDecoder()
+	e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
+	e.CornerMinSize = 5
+	e.GlyphDownscaleAuto, e.PatternLines = true, true
+	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
+	d.Smooth = true
+	e.Parallel, d.Parallel = false, false
+	return e, d
+}
+
+func main() {
+	data, _ := os.ReadFile(os.Args[1])
+	var frames []*image.YCbCr
+	var packed [][]byte
+	for len(data) >= 4 && len(frames) < 300 {
+		w, h := int(binary.LittleEndian.Uint16(data)), int(binary.LittleEndian.Uint16(data[2:]))
+		k := w * h * 3
+		im := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio444)
+		for i := 0; i < w*h; i++ {
+			im.Y[i], im.Cb[i], im.Cr[i] = data[4+3*i], data[5+3*i], data[6+3*i]
+		}
+		frames = append(frames, im)
+		packed = append(packed, data[4:4+k])
+		data = data[4+k:]
+	}
+	w, h := frames[0].Rect.Dx(), frames[0].Rect.Dy()
+	n := float64(len(frames))
+	out := map[string][]point{}
+	y := make([]byte, w*h)
+	mask := make([]bool, w*h)
+
+	// Smooth.
+	for q := 10; q <= 70; q += 5 {
+		var p point
+		p.Q = q
+		bestE, bestD := time.Hour, time.Hour
+		for run := range 2 {
+			e, d := smoothCoders()
+			ve := classic.NewVideoEncoder(e, d)
+			_, d2 := smoothCoders()
+			vd := classic.NewVideoDecoder(d2)
+			var et, dt time.Duration
+			b, ps := 0, 0.0
+			for _, f := range frames {
+				t := cpu()
+				pk, _, _, _, err := ve.Encode(f, q)
+				et += cpu() - t
+				if err != nil {
+					panic(err)
+				}
+				b += len(pk)
+				t = cpu()
+				_, _, yy, _, _, err := vd.Decode(pk)
+				dt += cpu() - t
+				if err != nil {
+					panic(err)
+				}
+				ps += psnr(yy, f.Y, nil)
+			}
+			bestE, bestD = min(bestE, et), min(bestD, dt)
+			if run == 0 {
+				p.Bytes, p.PSNR = float64(b)/n, ps/n
+			}
+		}
+		p.MS, p.Dec = bestE.Seconds()*1000/n, bestD.Seconds()*1000/n
+		out["smooth"] = append(out["smooth"], p)
+		fmt.Fprintf(os.Stderr, "smooth q%d %.0f B %.2f dB %.2f ms dec %.2f\n", q, p.Bytes, p.PSNR, p.MS, p.Dec)
+	}
+
+	// Say: the cells' grid by q as Say's codec in BabeCam, hold 13.
+	for q := 10; q <= 100; q += 10 {
+		kmin := max(1.0, float64(w)/(4*say.MaxFrameCols), float64(h)/(8*say.MaxFrameRows))
+		k := kmin * (1 + 2*float64(100-q)/100)
+		cols, rows := max(1, min(say.MaxFrameCols, int(float64(w)/(4*k)))), max(1, min(say.MaxFrameRows, int(float64(h)/(8*k))))
+		var p point
+		p.Q = q
+		bestE, bestD := time.Hour, time.Hour
+		for run := range 2 {
+			enc, dec := say.NewEncoder(false, 0, 0, false), say.NewDecoder()
+			enc.SetShapeHold(13)
+			var et, dt time.Duration
+			b, ps, since, have := 0, 0.0, 0, false
+			for i, f := range frames {
+				enc.SetSkipEmpty(have && since < 6)
+				t := cpu()
+				pk, err := enc.Encode(say.Frame{Data: packed[i], Width: w, Height: h}, cols, rows)
+				et += cpu() - t
+				if err != nil {
+					panic(err)
+				}
+				since++
+				if pk != nil {
+					since, have = 0, true
+					b += len(pk)
+					t := cpu()
+					tf, err := dec.Decode(pk)
+					dt += cpu() - t
+					if err != nil {
+						panic(err)
+					}
+					sayY(tf, w, h, y, mask)
+				}
+				ps += psnr(y, f.Y, mask)
+			}
+			bestE, bestD = min(bestE, et), min(bestD, dt)
+			if run == 0 {
+				p.Bytes, p.PSNR = float64(b)/n, ps/n
+			}
+		}
+		p.MS, p.Dec = bestE.Seconds()*1000/n, bestD.Seconds()*1000/n
+		out["say"] = append(out["say"], p)
+		fmt.Fprintf(os.Stderr, "say q%d %dx%d %.0f B %.2f dB %.2f ms dec %.3f\n", q, cols, rows, p.Bytes, p.PSNR, p.MS, p.Dec)
+	}
+
+	// Classic.
+	for _, q := range []int{0, 5, 10, 15, 20, 26, 30, 40, 50, 60, 70, 80, 90, 99} {
+		var p point
+		p.Q = q
+		bestE, bestD := time.Hour, time.Hour
+		for run := range 2 {
+			e := classic.NewEncoder()
+			e.Parallel = false
+			ve := classic.NewClassicVideoEncoder(e)
+			d := classic.NewDecoder()
+			d.Parallel = false
+			vd := classic.NewClassicVideoDecoder(d)
+			var et, dt time.Duration
+			b, ps := 0, 0.0
+			for _, f := range frames {
+				t := cpu()
+				pk, err := ve.Encode(f, q)
+				et += cpu() - t
+				if err != nil {
+					panic(err)
+				}
+				if pk != nil {
+					b += len(pk)
+					t = cpu()
+					err = vd.Decode(pk)
+					dt += cpu() - t
+					if err != nil {
+						panic(err)
+					}
+				}
+				lumaOf(vd.Picture(), y)
+				ps += psnr(y, f.Y, nil)
+			}
+			bestE, bestD = min(bestE, et), min(bestD, dt)
+			if run == 0 {
+				p.Bytes, p.PSNR = float64(b)/n, ps/n
+			}
+		}
+		p.MS, p.Dec = bestE.Seconds()*1000/n, bestD.Seconds()*1000/n
+		out["classic"] = append(out["classic"], p)
+		fmt.Fprintf(os.Stderr, "classic q%d %.0f B %.2f dB %.2f ms dec %.3f\n", q, p.Bytes, p.PSNR, p.MS, p.Dec)
+	}
+	js, _ := json.MarshalIndent(out, "", " ")
+	os.WriteFile(os.Getenv("OUT"), js, 0o644)
+}
