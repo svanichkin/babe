@@ -134,7 +134,7 @@ type bsm3Channel struct {
 	copied  []uint8
 	copyVal []byte    // what the copies put there (the reference, moved)
 	copyID  []uint32  // the copy each pixel is of (its corner, 1+y*w+x; 0: none)
-	copyMV  [][2]int8 // CopyLog: a copy's shift, at its corner
+	copyMV  [][3]int8 // CopyLog: a copy's shift and offset, at its corner
 }
 
 // startFrame sets the channel's reference for the frame (nil: a picture

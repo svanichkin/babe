@@ -141,13 +141,22 @@ func (c *bsm3Coder) videoLog(x, y, w, h, index int, copied bool) {
 // the neighbouring copies (left, top, top-right or else top-left; none:
 // zero; one: its shift; two: the median with zero, as H.264) and how many
 // there were. Set it only with a serial encoder.
-var CopyLog func(w, h int, mv, pred [2]int, nb, off int)
+var CopyLog func(w, h int, mv, pred [2]int, nb, off int, sameLeft, sameTop bool)
 
 func (c *bsm3Coder) copyLog(x, y, w, h int, mv [2]int, off int) {
 	ch := c.ch
 	if len(ch.copyMV) < ch.w*ch.h {
-		ch.copyMV = make([][2]int8, ch.w*ch.h)
+		ch.copyMV = make([][3]int8, ch.w*ch.h)
 	}
+	me := [3]int8{int8(mv[0]), int8(mv[1]), int8(off)}
+	same := func(px, py int) bool {
+		if !c.avail(px, py) {
+			return false
+		}
+		o := py*ch.w + px
+		return ch.copied[o] != 0 && ch.copyMV[ch.copyID[o]-1] == me
+	}
+	sameLeft, sameTop := same(x-1, y), same(x, y-1)
 	var nbs [][2]int
 	at := func(px, py int) bool {
 		if !c.avail(px, py) {
@@ -180,6 +189,6 @@ func (c *bsm3Coder) copyLog(x, y, w, h int, mv [2]int, off int) {
 			pred[k] = max(min(a, b), min(max(a, b), d))
 		}
 	}
-	ch.copyMV[y*ch.w+x] = [2]int8{int8(mv[0]), int8(mv[1])}
-	CopyLog(min(w, ch.w-x), min(h, ch.h-y), mv, pred, n, off)
+	ch.copyMV[y*ch.w+x] = me
+	CopyLog(min(w, ch.w-x), min(h, ch.h-y), mv, pred, n, off, sameLeft, sameTop)
 }

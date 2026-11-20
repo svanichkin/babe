@@ -2956,3 +2956,10 @@ the prices are right; the copies cost what they are, small and many,
 each with its flag, shift and offset. Further savings there need another
 kind of copy (a shift predicted from the neighbours, none sent for a
 skipped block, as H.264).
+Merging copies (2026-11-20, analysis only, classic.CopyLog): a copy whose
+shift and offset are its left or top copy's: 47.6% / 37.4% of them at q20
+/ q40 (both 18.6% / 12.3%); a copy now costs 1.47 / 2.13 bits on the
+choice of shift and the offset and 0.89 / 1.08 on its flag, so a merge
+flag would cost more than it saves (about +10 / +19 B a change frame).
+The copies' description is dense; their number is what costs (134 / 363
+a frame, 76% / 32% of side 16 and up). Not built.
