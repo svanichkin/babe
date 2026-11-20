@@ -11,3 +11,8 @@ func satRows(src, sm []byte, W int, sat *[65 * 65][2]uint64, cw, ch int) {
 func cell2Sums(src []byte, W int, dst *[32 * 32]uint16, cw, ch int) {
 	cell2SumsGo(src, W, dst, cw, ch)
 }
+
+// hBlurSIMD and vBlurSIMD have no kernels here: Go blurs every pixel.
+func hBlurSIMD(row, out []byte, r, inv int) int { return 0 }
+
+func vBlurSIMD(col []uint16, add, sub, out []byte, inv int) int { return 0 }

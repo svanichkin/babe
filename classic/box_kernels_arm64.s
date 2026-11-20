@@ -202,3 +202,77 @@ c2loop:
 	SUBS	$1, R3, R3
 	BNE	c2loop
 	RET
+
+// BLUROUT writes (the uint16 sums L, H) · inv (V30) + 2^15 >> 16 (V29: 2^15
+// in uint32 lanes) as 16 bytes to (R).
+#define BLUROUT(L, H, R) \
+	VUMULL	V30.H4, L.H4, V12.S4; VUMULL2 V30.H8, L.H8, V13.S4; \
+	VUMULL	V30.H4, H.H4, V14.S4; VUMULL2 V30.H8, H.H8, V15.S4; \
+	VADD	V29.S4, V12.S4, V12.S4; VADD V29.S4, V13.S4, V13.S4; \
+	VADD	V29.S4, V14.S4, V14.S4; VADD V29.S4, V15.S4, V15.S4; \
+	VSHRN	$16, V12.S4, V12.H4; VSHRN2 $16, V13.S4, V12.H8; \
+	VSHRN	$16, V14.S4, V14.H4; VSHRN2 $16, V15.S4, V14.H8; \
+	VXTN	V12.H8, V16.B8; VXTN2 V14.H8, V16.B16; \
+	VST1.P	[V16.B16], 16(R)
+
+// func hBlurNEON(row, out *byte, taps, inv, cnt int): out[i] = (Σ row[i..
+// i+taps-1]·inv + 2^15) >> 16 for i < cnt (a multiple of 16).
+TEXT ·hBlurNEON(SB), NOSPLIT, $0-40
+	MOVD	row+0(FP), R0
+	MOVD	out+8(FP), R1
+	MOVD	taps+16(FP), R2
+	MOVD	inv+24(FP), R3
+	MOVD	cnt+32(FP), R4
+	CBZ	R4, hbdone
+	VDUP	R3, V30.H8
+	MOVW	$32768, R5
+	VDUP	R5, V29.S4
+hbloop:
+	VEOR	V0.B16, V0.B16, V0.B16
+	VEOR	V1.B16, V1.B16, V1.B16
+	MOVD	R0, R6
+	MOVD	R2, R7
+hbtap:
+	VLD1	(R6), [V2.B16]
+	ADD	$1, R6, R6
+	VUADDW	V2.B8, V0.H8, V0.H8
+	VUADDW2	V2.B16, V1.H8, V1.H8
+	SUBS	$1, R7, R7
+	BNE	hbtap
+	BLUROUT(V0, V1, R1)
+	ADD	$16, R0, R0
+	SUBS	$16, R4, R4
+	BNE	hbloop
+hbdone:
+	RET
+
+// func vBlurNEON(col *uint16, add, sub, out *byte, inv, cnt int): out[i] =
+// (col[i]·inv + 2^15) >> 16, then col[i] += add[i] - sub[i], for i < cnt
+// (a multiple of 16).
+TEXT ·vBlurNEON(SB), NOSPLIT, $0-48
+	MOVD	col+0(FP), R0
+	MOVD	add+8(FP), R1
+	MOVD	sub+16(FP), R2
+	MOVD	out+24(FP), R3
+	MOVD	inv+32(FP), R4
+	MOVD	cnt+40(FP), R5
+	CBZ	R5, vbdone
+	VDUP	R4, V30.H8
+	MOVW	$32768, R6
+	VDUP	R6, V29.S4
+vbloop:
+	VLD1	(R0), [V0.H8, V1.H8]
+	BLUROUT(V0, V1, R3)
+	VLD1.P	16(R1), [V2.B16]
+	VLD1.P	16(R2), [V3.B16]
+	VUADDW	V2.B8, V0.H8, V0.H8
+	VUADDW2	V2.B16, V1.H8, V1.H8
+	VUXTL	V3.B8, V4.H8
+	VUXTL2	V3.B16, V5.H8
+	VSUB	V4.H8, V0.H8, V0.H8
+	VSUB	V5.H8, V1.H8, V1.H8
+	VST1.P	[V0.H8, V1.H8], 32(R0)
+	SUBS	$16, R5, R5
+	BNE	vbloop
+vbdone:
+	RET

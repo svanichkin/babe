@@ -165,3 +165,88 @@ c2loop:
 	DECQ	CX
 	JNZ	c2loop
 	RET
+
+// BLUROUT writes (the uint16 sums X0, X1) · inv (X13) + 2^15 >> 16 as 16
+// bytes to (R): the product's high word plus the low word's top bit.
+#define BLUROUT(R) \
+	MOVOA	X0, X2; PMULHUW X13, X2; MOVOA X0, X3; PMULLW X13, X3; PSRLW $15, X3; PADDW X3, X2; \
+	MOVOA	X1, X4; PMULHUW X13, X4; MOVOA X1, X5; PMULLW X13, X5; PSRLW $15, X5; PADDW X5, X4; \
+	PACKUSWB	X4, X2; MOVOU X2, (R)
+
+// func hBlurSSE(row, out *byte, taps, inv, cnt int): as hBlurNEON.
+TEXT ·hBlurSSE(SB), NOSPLIT, $0-40
+	MOVQ	row+0(FP), SI
+	MOVQ	out+8(FP), DI
+	MOVQ	taps+16(FP), BX
+	MOVQ	inv+24(FP), AX
+	MOVQ	cnt+32(FP), DX
+	TESTQ	DX, DX
+	JZ	hbdone
+	PXOR	X15, X15
+	MOVQ	AX, X13
+	PSHUFLW	$0, X13, X13
+	PSHUFL	$0, X13, X13
+hbloop:
+	PXOR	X0, X0
+	PXOR	X1, X1
+	MOVQ	SI, R8
+	MOVQ	BX, CX
+hbtap:
+	MOVOU	(R8), X2
+	MOVOA	X2, X3
+	PUNPCKLBW	X15, X2
+	PUNPCKHBW	X15, X3
+	PADDW	X2, X0
+	PADDW	X3, X1
+	INCQ	R8
+	DECQ	CX
+	JNZ	hbtap
+	BLUROUT(DI)
+	ADDQ	$16, SI
+	ADDQ	$16, DI
+	SUBQ	$16, DX
+	JNZ	hbloop
+hbdone:
+	RET
+
+// func vBlurSSE(col *uint16, add, sub, out *byte, inv, cnt int): as
+// vBlurNEON.
+TEXT ·vBlurSSE(SB), NOSPLIT, $0-48
+	MOVQ	col+0(FP), SI
+	MOVQ	add+8(FP), BX
+	MOVQ	sub+16(FP), CX
+	MOVQ	out+24(FP), DI
+	MOVQ	inv+32(FP), AX
+	MOVQ	cnt+40(FP), DX
+	TESTQ	DX, DX
+	JZ	vbdone
+	PXOR	X15, X15
+	MOVQ	AX, X13
+	PSHUFLW	$0, X13, X13
+	PSHUFL	$0, X13, X13
+vbloop:
+	MOVOU	(SI), X0
+	MOVOU	16(SI), X1
+	BLUROUT(DI)
+	MOVOU	(BX), X2
+	MOVOA	X2, X3
+	PUNPCKLBW	X15, X2
+	PUNPCKHBW	X15, X3
+	PADDW	X2, X0
+	PADDW	X3, X1
+	MOVOU	(CX), X2
+	MOVOA	X2, X3
+	PUNPCKLBW	X15, X2
+	PUNPCKHBW	X15, X3
+	PSUBW	X2, X0
+	PSUBW	X3, X1
+	MOVOU	X0, (SI)
+	MOVOU	X1, 16(SI)
+	ADDQ	$32, SI
+	ADDQ	$16, BX
+	ADDQ	$16, CX
+	ADDQ	$16, DI
+	SUBQ	$16, DX
+	JNZ	vbloop
+vbdone:
+	RET

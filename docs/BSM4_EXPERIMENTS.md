@@ -3216,3 +3216,22 @@ at low qualities (a radius above 0: 1 at q20), and whole tiles of cells
 are rare (gui 0 of 396, windows 34 of 880). GB82-SC (10), decoding, sum of
 best of 5 in turn (load 4.3-6.2): q10 197.8 → 197.9 ms, q20 200.2 → 199.2,
 q30 171.3 → 170.2: within noise for +100 lines. Dropped (the user's call).
+
+### Chroma blur by NEON and SSE2 (2026-11-21)
+
+The decoder's coarse chroma blur (`-cblur`, a box of 3/4 of the level step
+up to 6 px at low qualities) in kernels: the rows by the sums of each
+pixel's window, 16 pixels a step (Go at the edges), the columns by running
+sums in uint16 lanes (radii up to 127; above, the Go code), the reciprocal
+rounded as before (NEON: widening multiply; SSE2: the high word plus the
+low word's top bit). The pixels the same bit for bit as the Go code (Kodak
+and GB82-SC, q0-30, arm64; amd64 under Rosetta). Decoding, sum of best of
+5 in turn (load 3.1-3.4), Go → kernels:
+
+| | q0 | q10 | q20 | q30 |
+|---|---|---|---|---|
+| Kodak (24) | 62.2 → 60.5 ms | 85.3 → 81.5 | 110.9 → 107.2 | 135.2 → 135.2 |
+| GB82-SC (10) | 197.9 → 188.8 | 196.5 → 183.9 | 196.0 → 183.9 | 168.4 → 170.2 |
+
+−3 to −6% decoding at q0-20 (about 0.8 ms per 2 MP; q30 hardly blurs,
+within noise). Kept (the user's call).
