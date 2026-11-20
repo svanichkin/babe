@@ -343,7 +343,7 @@ func runTool(args []string) error {
 // at q100, three times fewer across at q0). As pictures every frame is coded
 // alone (a new encoder and decoder: a keyframe, nothing kept from the frames
 // before). As video it is sent as Say sends it (network/udp in Say): no
-// periodic keyframes (one at the start), the cell hold at 10 (a cell keeps
+// periodic keyframes (one at the start), the cell hold at 13 (a cell keeps
 // its glyph and colours while it changes less: the camera's noise is no
 // change), change frames carrying only the changed cells and palette
 // entries, and a frame without a changed cell not sent at all, but one at
@@ -370,7 +370,7 @@ var netChoice int
 // Say's own settings (network/udp/video.go): the cell hold and the longest
 // time between two video datagrams.
 const (
-	sayShapeHold = 10
+	sayShapeHold = 13
 	sayHeartbeat = 200 * time.Millisecond
 )
 
