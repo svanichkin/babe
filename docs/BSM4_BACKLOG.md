@@ -142,6 +142,18 @@ data collection are heavy: asked for before they run.
     platforms. First an offline estimate on recorded calls: how much a
     keypoint-warped prediction saves against our copies. — open
 
+28. **The classic mode's blocking taken out by a small network** (the
+    user's idea). The classic mode's flat and two-tone blocks show their
+    edges at low and middle qualities; a post-filter network in the
+    decoder (the text network's int8 shape, NEON/SSE2) over each block
+    and its neighbours, out of the reference loop, trained on (decoded,
+    source) pairs from ~/Downloads, Screenshots and the calls at the
+    classic ladder's qualities. Judged by eye on crops first (a
+    least-squares fit flattened -smooth's leaves into squares, see the
+    bump's correction), then its cost: the classic mode decodes at about
+    5 ms a megapixel, so the filter must stay cheap (only along block
+    edges). — open
+
 ## Tidying
 
 16. Drop experimental keys no longer needed (-hybhf, -nohcchroma, ...). — open
