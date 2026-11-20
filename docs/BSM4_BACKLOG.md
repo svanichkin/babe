@@ -79,7 +79,7 @@ q100 (4.jpg 77738 -> 69766 B, Kodak 01 658422 -> 486857, grey 47377 ->
     41791 / 45634 / 40262; time unknown at q100 (lossy, earlier: -cctx
     coding x1.4-3.1, decoding up to x2.2; -cpred +37% at q15). If -cpred
     is cheap there, the classic mode's q100 could take it by default. —
-    open
+    dropped (the user's: not wanted)
 25. **Screens at q99** (tolerance 0, the new coding): -1.7% bytes, +7%
     coding, +5% decoding: left as before (the new coding only at q100). —
     done
