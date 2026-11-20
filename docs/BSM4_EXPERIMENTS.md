@@ -3262,3 +3262,20 @@ best of 5, best of two rounds in turn (load 3.2 rising to 7.3):
 
 −3 to −8% at q80-95 (faster in every round), q99 (mostly classic cells)
 unchanged. Kept (the user's call); the backlog item stays for a profile.
+
+### The decoder at high qualities: a profile, the merged block list (2026-11-21)
+
+Profile of -smooth decoding in one thread (Kodak 01-08 and GB82): q90 the
+tree's unpacking (splitNode/splitLeaf, the arithmetic decoder) about 49%,
+drawSplitBlock 18% and splitSide 6.5%, the junctions 10.5%, the garbage
+collector and the heap's growth (madvise, threads woken) about 16%; q95
+46%, 15% and 6%, 7.4%, about 9%. The decoder allocates about 45 MB a
+picture, nearly all of it block lists: each band's grows by append, then
+the bands are appended into the channel's list (copied at every doubling,
+about 30% of all allocations). Tried: the channel's list allocated once by
+the bands' total. The pixels the same (132 pictures, q20-95). Decoding
+(parallel, best of 5, best of two rounds in turn, load 2.7 rising to 6.6):
+GB82 q80 272.3 → 264.6 ms, q90 324.7 → 321.5, q95 327.9 →323.9; Kodak q80
+354.4 → 355.7, q90 446.4 → 441.8, q95 454.1 → 443.2: within noise (the
+second GB82 round slower). Dropped (the user's call). Not tried: the
+bands' lists sized from their streams' lengths.
