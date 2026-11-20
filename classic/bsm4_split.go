@@ -158,6 +158,7 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 				}
 			}
 			var mv [2]int
+			statsCat = statCopyUse
 			if len(c.tileMVs) > 0 {
 				use, which := uint32(0), 0
 				if c.sc.e != nil && c.hasPlan() {

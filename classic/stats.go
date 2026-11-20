@@ -31,6 +31,7 @@ const (
 	statCopy
 	statCopyMV
 	statCopyOff
+	statCopyUse
 	statKinds
 )
 
@@ -53,8 +54,9 @@ var statNames = [statKinds]string{
 	"cell colours: cache",
 	"cell colours: pixels coded outright",
 	"video: copy flags",
-	"video: copies' shifts",
+	"video: the tiles' lists of shifts",
 	"video: copies' luma offsets",
+	"video: copies' choice of shift",
 }
 
 var (
