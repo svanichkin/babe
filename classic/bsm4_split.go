@@ -1006,9 +1006,59 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool, s int) {
 }
 
 // boxBlurPlane blurs the w x h plane p by a (2r+1)^2 box, edges clamped,
-// in integers (a sum times a reciprocal, rounded): rows by running sums,
-// then columns by running sums of whole rows, both in parallel bands.
+// in integers (a sum times a reciprocal, rounded): rows by their windows'
+// sums (the kernels, 16 pixels a step; Go at the edges), then columns by
+// running sums of whole rows in uint16 lanes, both in parallel bands.
 func boxBlurPlane(p []byte, w, h, r int, parallel bool) {
+	if r > 127 {
+		// Sums of more than 255 bytes do not fit the kernels' uint16 lanes.
+		boxBlurPlaneGo(p, w, h, r, parallel)
+		return
+	}
+	n := 2*r + 1
+	inv := (1<<16 + n/2) / n // 1/n in 1/65536
+	tmp := make([]byte, w*h)
+	parallelRows(parallel, w, h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row, out := p[y*w:(y+1)*w], tmp[y*w:(y+1)*w]
+			// The kernel takes the pixels whose window lies within the row
+			// (from x = r), Go the rest.
+			k := hBlurSIMD(row, out, r, inv)
+			for x := 0; x < w; x++ {
+				if x == r && k > 0 {
+					x += k - 1
+					continue
+				}
+				s := 0
+				for i := x - r; i <= x+r; i++ {
+					s += int(row[min(w-1, max(0, i))])
+				}
+				out[x] = byte((s*inv + 1<<15) >> 16)
+			}
+		}
+	})
+	parallelRows(parallel, w, h, func(y0, y1 int) {
+		col := make([]uint16, w)
+		for i := y0 - r; i <= y0+r; i++ {
+			row := tmp[min(h-1, max(0, i))*w:]
+			for x := range col {
+				col[x] += uint16(row[x])
+			}
+		}
+		for y := y0; y < y1; y++ {
+			out := p[y*w : (y+1)*w]
+			add, sub := tmp[min(h-1, y+r+1)*w:], tmp[max(0, y-r)*w:]
+			for x := vBlurSIMD(col, add, sub, out, inv); x < w; x++ {
+				out[x] = byte((int(col[x])*inv + 1<<15) >> 16)
+				col[x] += uint16(add[x]) - uint16(sub[x])
+			}
+		}
+	})
+}
+
+// boxBlurPlaneGo is boxBlurPlane without the kernels, for radii whose sums
+// overflow their lanes.
+func boxBlurPlaneGo(p []byte, w, h, r int, parallel bool) {
 	n := 2*r + 1
 	inv := (1<<16 + n/2) / n // 1/n in 1/65536
 	tmp := make([]byte, w*h)

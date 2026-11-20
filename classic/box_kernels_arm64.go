@@ -42,3 +42,32 @@ func cell2Sums(src []byte, W int, dst *[32 * 32]uint16, cw, ch int) {
 	}
 	cell2SumsGo(src, W, dst, cw, ch)
 }
+
+//go:noescape
+func hBlurNEON(row, out *byte, taps, inv, cnt int)
+
+// hBlurSIMD blurs row into out from x = r, 16 pixels a step while the
+// window stays within the row, by the sum of the 2r+1 pixels around x times
+// inv (1/(2r+1) in 1/65536, rounded): the pixels done.
+func hBlurSIMD(row, out []byte, r, inv int) int {
+	cnt := (len(row) - 2*r) &^ 15
+	if cnt > 0 {
+		_, _ = row[cnt+2*r-1], out[r+cnt-1]
+		hBlurNEON(&row[0], &out[r], 2*r+1, inv, cnt)
+	}
+	return max(0, cnt)
+}
+
+//go:noescape
+func vBlurNEON(col *uint16, add, sub, out *byte, inv, cnt int)
+
+// vBlurSIMD writes the column sums col times inv to out and moves them a
+// row down (+add, -sub), 16 pixels a step: the pixels done.
+func vBlurSIMD(col []uint16, add, sub, out []byte, inv int) int {
+	cnt := len(out) &^ 15
+	if cnt > 0 {
+		_, _, _, _ = col[cnt-1], add[cnt-1], sub[cnt-1], out[cnt-1]
+		vBlurNEON(&col[0], &add[0], &sub[0], &out[0], inv, cnt)
+	}
+	return cnt
+}
