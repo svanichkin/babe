@@ -50,6 +50,11 @@ const (
 // frame, 490 -> 489 B; q50 2.75 -> 2.47 ms, 2185 -> 2198 B).
 var ClassicVideoFastSearch = true
 
+// ClassicVideoAtlasDrop: the change frames' tiles are coded this many
+// classic qualities below the keyframe's (motion hides the detail; a tile
+// standing is sent again in the end by its age).
+var ClassicVideoAtlasDrop = 0
+
 // ClassicVideoHold is the change frames' hold in tenths of the luma step.
 // On the call at classic q26 (BabeCam's Classic q50, a picture alone 4409
 // B a frame): 10 took 3424 B a frame, 25 778 B, 40 487 B (with copies).
@@ -171,13 +176,16 @@ var ClassicVideoDict = true
 
 // ClassicVideoEncoder codes frames as the classic mode's video.
 type ClassicVideoEncoder struct {
-	Enc      *Encoder
-	dec      ClassicVideoDecoder // what the receiver shows
-	forceKey bool
-	age      []uint16 // frames each tile has stood
-	tiles    tileMap
-	atlas    *image.YCbCr
-	flate    videoFlate
+	// Hold and Drop, when set, stand for ClassicVideoHold and
+	// ClassicVideoAtlasDrop (EncodeLadder sets them).
+	Hold, Drop int
+	Enc        *Encoder
+	dec        ClassicVideoDecoder // what the receiver shows
+	forceKey   bool
+	age        []uint16 // frames each tile has stood
+	tiles      tileMap
+	atlas      *image.YCbCr
+	flate      videoFlate
 }
 
 // NewClassicVideoEncoder codes with enc (the classic mode: its ladder off).
@@ -211,7 +219,11 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 	}
 	tw, th := d.tilesW, d.tilesH
 	v.tiles.resize(tw * th)
-	limit := classicScale(q).YStep * ClassicVideoHold * 16 / 10 // a 4x4 square's
+	hold := ClassicVideoHold
+	if v.Hold > 0 {
+		hold = v.Hold
+	}
+	limit := classicScale(q).YStep * hold * 16 / 10 // a 4x4 square's
 	if !ClassicVideoSquares {
 		limit *= classicTile * classicTile / 16
 	}
@@ -282,7 +294,7 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 	if coded > 0 {
 		v.atlas = makeAtlas(v.atlas, frame, v.tiles.mode, tw, w, h)
 		var err error
-		if b, err = v.Enc.encode(v.atlas, q, false, v.Enc.ClassicChromaQ); err != nil {
+		if b, err = v.Enc.encode(v.atlas, max(0, q-max(v.Drop, ClassicVideoAtlasDrop)), false, v.Enc.ClassicChromaQ); err != nil {
 			return nil, err
 		}
 		if z := v.flate.deflateDict(b, d.lastAtlas); ClassicVideoDict && len(d.lastAtlas) > 0 && len(z) < len(b) {
@@ -311,6 +323,29 @@ type videoPlanes struct{ y, cb, cr []byte }
 // 559 / 283 -> 531 / 270, q50 3443 / 1030 -> 3348 / 975, the coding up to
 // 1.9 times as long (each frame searched).
 var ClassicVideoRefs = 4
+
+// classicVideoLadder is the video's quality in steps of 5 (0-100): the
+// classic quality, the hold (tenths of its luma step) and the change
+// tiles' quality drop. From the call (classic q 0-99 x hold 1-5 steps x
+// drop 0/15/30): the best quality for its bytes, the steps about even in
+// bytes, 17 B a frame (19 dB) to 45 KB (56 dB).
+var classicVideoLadder = [21][3]int{{0, 50, 0}, {0, 35, 0}, {0, 25, 0}, {0, 20, 0}, {15, 50, 0}, {20, 50, 15}, {15, 35, 0},
+	{5, 35, 0}, {35, 50, 15}, {26, 20, 0}, {40, 35, 15}, {26, 15, 0}, {45, 25, 15}, {70, 50, 15}, {65, 20, 15}, {50, 15, 0},
+	{70, 10, 15}, {70, 20, 0}, {95, 25, 15}, {90, 10, 0}, {95, 10, 0}}
+
+// ClassicVideoLadder is the classic quality, hold and drop of the video's
+// quality q (0-100, the nearest step of 5).
+func ClassicVideoLadder(q int) (classicQ, hold, drop int) {
+	l := classicVideoLadder[(max(0, min(100, q))+2)/5]
+	return l[0], l[1], l[2]
+}
+
+// EncodeLadder is Encode at the video's quality q (ClassicVideoLadder).
+func (v *ClassicVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, error) {
+	cq, hold, drop := ClassicVideoLadder(q)
+	v.Hold, v.Drop = hold, drop
+	return v.Encode(frame, cq)
+}
 
 // ClassicVideoDecoder decodes the classic mode's video.
 type ClassicVideoDecoder struct {
