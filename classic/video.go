@@ -15,8 +15,9 @@ import (
 // costs about a bit a block.
 //
 // A frame is its type (videoKey, videoDelta), its number (two bytes), for a
-// change frame its reference's number (two bytes), then the BSM4 image (its
-// header the picture's). The reference is the frame before unless the
+// change frame its reference's number (two bytes) and whether its image's
+// header is the reference's (0: the image follows from its checksum on; 1:
+// the whole image), then the BSM4 image (its header the picture's). The reference is the frame before unless the
 // sender is told otherwise: after a loss the receiver asks to recover from
 // the newest frame it has (VideoDecoder.LastGood, VideoEncoder.RecoverFrom),
 // and may acknowledge every frame, so that each is coded against the newest
@@ -43,7 +44,15 @@ type videoFrame struct {
 	id     uint16
 	w, h   int
 	planes [3][]byte
+	head   [videoHead]byte // its image's header but the checksum
 }
+
+// videoHead is how much of a frame's image header (bsm3HeaderSize less the
+// checksum) a change frame takes from its reference's when the same: a
+// change frame is then its type, number, reference's number, a 0 and the
+// image from the checksum on (19 bytes fewer); else a 1 and the whole
+// image. On the call at q20 the headers were 20% of the bytes.
+const videoHead = bsm3HeaderSize - 4
 
 // videoRing is the frames kept: the last videoKeep, and the marks.
 type videoRing struct {
@@ -65,11 +74,25 @@ func keep(fs []videoFrame, n int, f videoFrame) []videoFrame {
 	return append(fs, f)
 }
 
-func (r *videoRing) put(id uint16, w, h int, p [3][]byte) {
-	r.f = keep(r.f, videoKeep, videoFrame{id, w, h, p})
+func (r *videoRing) put(id uint16, w, h int, p [3][]byte, head []byte) {
+	f := videoFrame{id: id, w: w, h: h, planes: p}
+	copy(f.head[:], head)
+	r.f = keep(r.f, videoKeep, f)
 	if id%videoMarkEvery == 0 {
-		r.marks = keep(r.marks, videoMarks, videoFrame{id, w, h, p})
+		r.marks = keep(r.marks, videoMarks, f)
 	}
+}
+
+// head is frame id's image header but the checksum (false: not kept).
+func (r *videoRing) head(id uint16) ([videoHead]byte, bool) {
+	for _, fs := range [][]videoFrame{r.f, r.marks} {
+		for i := len(fs) - 1; i >= 0; i-- {
+			if fs[i].id == id {
+				return fs[i].head, true
+			}
+		}
+	}
+	return [videoHead]byte{}, false
 }
 
 // get is frame id as a reference for a frame of w x h (false: not kept,
@@ -181,7 +204,11 @@ func (v *VideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, cb, cr
 		return nil, nil, nil, nil, fmt.Errorf("video: decoded %dx%d of %dx%d", dw, dh, w, h)
 	}
 	id := v.id
-	v.ring.put(id, w, h, [3][]byte{y, cb, cr})
+	if len(b) < bsm3HeaderSize {
+		return nil, nil, nil, nil, fmt.Errorf("video: a short image")
+	}
+	refHead, _ := v.ring.head(refID)
+	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, b[:videoHead])
 	v.w, v.h, v.prev, v.lastKey = w, h, id, key
 	v.id++
 	v.n++
@@ -190,6 +217,10 @@ func (v *VideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, cb, cr
 	if !key {
 		head[0] = videoDelta
 		head = binary.BigEndian.AppendUint16(head, refID)
+		if string(b[:videoHead]) == string(refHead[:]) {
+			return append(append(head, 0), b[videoHead:]...), y, cb, cr, nil
+		}
+		head = append(head, 1)
 	}
 	return append(head, b...), y, cb, cr, nil
 }
@@ -237,7 +268,22 @@ func (v *VideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err erro
 			return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
 		}
 		refID, img := binary.BigEndian.Uint16(body), body[2:]
-		if len(img) < 12 {
+		if len(img) < 1 {
+			return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
+		}
+		switch img[0] {
+		case 0: // the header as the reference's
+			rh, ok := v.ring.head(refID)
+			if !ok {
+				return 0, 0, nil, nil, nil, ErrVideoNoRef
+			}
+			img = append(append(make([]byte, 0, len(rh)+len(img)-1), rh[:]...), img[1:]...)
+		case 1:
+			img = img[1:]
+		default:
+			return 0, 0, nil, nil, nil, fmt.Errorf("video: an unknown header")
+		}
+		if len(img) < bsm3HeaderSize {
 			return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
 		}
 		// The frame's size, from its image's header: a reference of
@@ -254,6 +300,6 @@ func (v *VideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err erro
 	if err != nil {
 		return 0, 0, nil, nil, nil, err
 	}
-	v.ring.put(id, w, h, [3][]byte{y, cb, cr})
+	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, body[:videoHead])
 	return w, h, y, cb, cr, nil
 }

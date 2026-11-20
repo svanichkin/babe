@@ -2912,3 +2912,26 @@ context of the neighbours being coded outright (±0.5%). The same coding at
 tolerance 0 (screens at q99) gave -1.7% bytes for +7% coding and +5%
 decoding: left as before (the flag). Also the coders' models from a pool
 (no change in speed, less garbage).
+
+Video: where a change frame's bytes go (2026-11-20; classic.VideoLog and
+the copies' own statistics, call2 at q20 / q40, 125 / 328 B a change
+frame): the copies cover 98-99% of the area; their description is 51% /
+54% of the bytes (the tiles' lists of shifts 18% / 9%, the copies' choice
+of shift 11% / 14%, copy flags 12% / 15%, luma offsets 9% / 16%), split
+flags 13% / 15%, the image header 20% / 7%; the blocks coded anew 1-2% of
+the area. A residual on copies (the plan before) would have had little to
+work on. Tried and dropped: each shift of a tile's list against the tile
+row's last first shift and the one before in the list (+2.2%: the shifts
+are small, |d| up to 3, and jitter; 61% of the tiles repeat the list of
+the frame before); keeping fewer shifts (a shift kept where its SAD is
+under 8, 7, 6 tenths of no shift's instead of 9): +0 / +5 / +18 / +25%
+bytes at q20-50 and lower PSNR: the shifts pay.
+Kept: a change frame takes its image header (all but the checksum) from
+its reference's when the same: its type, number, reference's number, a 0
+and the image from the checksum on (a 1 and the whole image otherwise; the
+ring keeps each frame's header beside its planes, so recovery takes the
+same reference's): q20 125.5 -> 106.5 B a change frame (-15.1%), q40
+328.7 -> 309.7 (-5.8%), the same pictures; the encoder and a separate
+decoder agree on every frame; losscheck (600 frames, 0/5/20% lost, the
+word back at once, after 3 or 40, 14 size changes): no mismatch. A video
+format change: both sides of a call need it.
