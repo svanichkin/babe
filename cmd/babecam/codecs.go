@@ -33,7 +33,8 @@ func codecs() []codec {
 		newBabe("Babe smooth", true, true),
 		newBabe("Babe smooth, no text network", true, false),
 		&smoothVideo{},
-		&glyphClassic{label: "Babe classic + Say"}, // the classic mode as BabeCam's
+		&glyphClassic{label: "Classic"}, // the classic mode as BabeCam's
+		&glyphClassic{label: "Classic (видео)", video: true},
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
 			enc: func(q int, src, dst string) []string {
@@ -55,8 +56,6 @@ func codecs() []codec {
 				return []string{"cjxl", src, dst, "-q", fmt.Sprint(max(1, q)), "-e", "3", "--quiet"}
 			},
 			dec: func(src, dst string) []string { return []string{"djxl", src, dst, "--quiet"} }},
-		&sayCodec{},
-		&sayCodec{video: true},
 		&qoiCodec{},
 	}, videoCodecs()...)
 }
@@ -196,11 +195,35 @@ func newSmoothCoders() (*classic.Encoder, *classic.Decoder) {
 // glyphClassic is the classic mode on its ladder (classic.Ladder): Say's
 // cells at q0-q42, the classic mode's q15-q99 above. Glyph tiles and predicted values (-cglyph -cpred) were dropped
 // from the classic part: from its q15 they saved 3-8% for twice the time.
+// As video, the cells go as Say's video (sayCodec: the cell hold, change
+// frames, the simulated path); the classic part is still a picture a frame.
 type glyphClassic struct {
 	label string
+	video bool
 	mode  string // the last frame's: the cells, or the classic quality and the chroma's
 	enc   *classic.Encoder
 	dec   *classic.Decoder
+	cells *sayCodec // video: Say's cells while the ladder is on them (nil above)
+	src   []byte    // the luma of the frame the picture shown was made of
+}
+
+// stream: the video's cells go through the simulated path as Say's stream.
+func (c *glyphClassic) stream() bool { return c.cells != nil }
+
+// source is the luma of the camera frame the picture shown was made of.
+func (c *glyphClassic) source() []byte {
+	if c.cells != nil {
+		return c.cells.source()
+	}
+	return c.src
+}
+
+// netStatus is the simulated path and the call, "" without one.
+func (c *glyphClassic) netStatus() string {
+	if c.cells != nil {
+		return c.cells.netStatus()
+	}
+	return ""
 }
 
 func (c *glyphClassic) name() string { return c.label + c.mode }
@@ -214,9 +237,16 @@ func (c *glyphClassic) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGB
 	if s, inner := classic.Ladder(q, w, h); s > 0 {
 		cols, rows := classic.SayGrid(w, h, s)
 		c.mode = fmt.Sprintf(" (Say, %d×%d клеток)", cols, rows)
+		if c.video {
+			if c.cells == nil {
+				c.cells = &sayCodec{video: true} // a keyframe first
+			}
+			return c.cells.runGrid(frame, cols, rows)
+		}
 	} else {
 		c.mode = fmt.Sprintf(" (q%d)", inner)
 	}
+	c.cells, c.src = nil, frame.Y
 	b, err := c.enc.Encode(frame, q, false)
 	if err != nil {
 		return nil, 0, err
@@ -386,6 +416,12 @@ func (c *sayCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, i
 	kmin := max(1.0, float64(w)/(4*say.MaxFrameCols), float64(h)/(8*say.MaxFrameRows))
 	k := kmin * (1 + 2*float64(100-q)/100)
 	cols, rows := max(1, min(say.MaxFrameCols, int(float64(w)/(4*k)))), max(1, min(say.MaxFrameRows, int(float64(h)/(8*k))))
+	return c.runGrid(frame, cols, rows)
+}
+
+// runGrid codes the frame as cols x rows cells.
+func (c *sayCodec) runGrid(frame *image.YCbCr, cols, rows int) (*image.RGBA, int, error) {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	if c.video && netChoice > 0 {
 		return c.runNet(frame, cols, rows)
 	}

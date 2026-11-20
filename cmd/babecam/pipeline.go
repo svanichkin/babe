@@ -122,6 +122,8 @@ func stream(c codec) bool {
 		return true
 	case *sayCodec:
 		return c.video
+	case *glyphClassic:
+		return c.stream()
 	case *smoothVideo:
 		return true
 	}
