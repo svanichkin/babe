@@ -285,6 +285,7 @@ type Encoder struct {
 	bsm3Luma     *bsm3Channel    // the luma channel being coded (grain)
 	grainScale   float64         // the blend's grain strength (0: full)
 	hybridQ      int             // the blend's quality for the hybrid threshold (0: the tree's)
+	lossless     bool            // -smooth q100: every cell ours, exact in RGB
 	blendScreen  bool            // the blend's hybrid starts at blendScreenQS on screen content
 	srcImg       image.Image     // the image being encoded (our cell colour coder codes its RGB)
 	blendCurves  bool            // the blend set the curves (none on screen content)
@@ -798,8 +799,13 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		}
 	}
 
+	// -smooth q100 is lossless by its own means: the tree with every cell
+	// (the part cells along the border too) coded by our cell colour coder
+	// exact in RGB, pasted over the picture last (encodeBSM3).
+	smoothLossless := encQuality == 100 && e.Blend && (e.SparseCorners || e.LargeGradients) && !e.LegacySmooth && !e.LegacyBSM2 && !e.BSM3 && !bwmode
+
 	e.ensurePlanes(w, h)
-	if encQuality == 100 {
+	if encQuality == 100 && !smoothLossless {
 		if err := e.extractLosslessPlanes(img, bwmode); err != nil {
 			return nil, err
 		}
@@ -813,7 +819,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		extractYCbCrPlanesIntoSerial(img, e.yPlane, e.cbPlane, e.crPlane)
 	}
 	// Lossy -smooth images use the BSM3 quadtree; q100 stays lossless.
-	if (e.SparseCorners || e.LargeGradients) && !e.LegacySmooth && !e.LegacyBSM2 && encQuality != 100 {
+	if (e.SparseCorners || e.LargeGradients) && !e.LegacySmooth && !e.LegacyBSM2 && (encQuality != 100 || smoothLossless) {
 		magic := bsm4Magic
 		if e.BSM3 {
 			magic = bsm3Magic

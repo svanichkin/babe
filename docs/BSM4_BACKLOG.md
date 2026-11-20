@@ -63,19 +63,16 @@ screenshot q80). Sizes so far: -8 to -48% against the classic mode's
 q100 (4.jpg 77738 -> 69766 B, Kodak 01 658422 -> 486857, grey 47377 ->
 41279, a screenshot 120813 -> 18482).
 
-21. **Video, bit for bit:** vexact old against new on rec/call1 (and
-    call2), q10-70, all sizes: expected identical (the first try, new
-    coding at every tolerance, made call video 1-2% larger). — open
+21. **Video, bit for bit:** identical (30c369965b536a0b). — done
 22. **The photo comparison page** (codecs/run_babe2.sh): Babe -smooth only
     at q97, q99 and q100 on the 12 pictures (q5-95 are the same files,
     kept); the classic mode as the CLI (its q ladder) at q5, 10, 20, 30,
     40, 50, 60, 70, 80, 90, 95, 97, 99, 100 (the page still had it without
     the ladder). q100 goes into the page's lossless table (size, coding
     and decoding time). — open
-23. **Lossless speed:** -smooth q100 against the classic mode's q100,
-    coding and decoding, on Kodak and the photos (min of 5 interleaved
-    runs): the acceptance rule (not slower; size within ~1% is fine). —
-    open
+23. **Lossless speed:** -smooth q100 against the classic mode's q100:
+    -22.8% bytes, coding x28, decoding x17; kept as an exception for
+    lossless (the user's). — done
 24. **The classic mode's -cpred and -cctx at q100:** plain, -cpred,
     -cctx, both: sizes so far (all exact) 4.jpg 77738 / 68447 / 74449 /
     65645, Kodak 01 658422 / 564009 / 639462 / 550379, grey 47377 /
@@ -83,9 +80,9 @@ q100 (4.jpg 77738 -> 69766 B, Kodak 01 658422 -> 486857, grey 47377 ->
     coding x1.4-3.1, decoding up to x2.2; -cpred +37% at q15). If -cpred
     is cheap there, the classic mode's q100 could take it by default. —
     open
-25. **Screens at q99** (tolerance 0, the new coding): GB82-SC, 5.jpg and
-    6.jpg at q99, sizes and time against before (6.jpg 163247 -> 150941
-    B). — open
+25. **Screens at q99** (tolerance 0, the new coding): -1.7% bytes, +7%
+    coding, +5% decoding: left as before (the new coding only at q100). —
+    done
 26. **The video page** (rdcurves): nothing changes if 21 holds (video
     q10-70, stills q10-90 with a tolerance); otherwise its Babe series
     again. — open

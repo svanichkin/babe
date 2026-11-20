@@ -2896,3 +2896,19 @@ instructions at q30 / q60 / q90. Fitting with the calls' frames as well
 changed nothing on the second call (+0.005 to +0.47 dB luma, q10-70, with
 the stills' fit already). The calls at q20 show vertical seams of copied
 blocks with or without it (backlog).
+
+-smooth q100 lossless by our cell colour coder (2026-11-20, kept as an
+exception for lossless, the user's). Every cell (the border's part cells
+too) exact in RGB, the tree around them coding nothing; the pixels coded
+outright (the stream's flag 64, q100 only) predicted by the median, R and
+B by their difference from green, residuals in contexts of the local
+activity, a cache hit only when cheaper. Bit for bit on photos, a JPEG,
+screenshots, an odd size and grey. Against the classic mode's lossless on
+the 12 pictures of the comparison: -22.8% bytes (Kodak -18 to -35%,
+photos -8 to -10%, the text screenshot -48%), but coding 28 times and
+decoding 17 times slower (Kodak 01 5.9 -> 140 ms, 5.5 -> 91 ms). Tried and
+dropped: JPEG-LS's bias cancellation (+9%), CALIC's GAP (+6 to +11%), a
+context of the neighbours being coded outright (±0.5%). The same coding at
+tolerance 0 (screens at q99) gave -1.7% bytes for +7% coding and +5%
+decoding: left as before (the flag). Also the coders' models from a pool
+(no change in speed, less garbage).
