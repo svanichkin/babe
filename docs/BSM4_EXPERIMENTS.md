@@ -2963,3 +2963,96 @@ choice of shift and the offset and 0.89 / 1.08 on its flag, so a merge
 flag would cost more than it saves (about +10 / +19 B a change frame).
 The copies' description is dense; their number is what costs (134 / 363
 a frame, 76% / 32% of side 16 and up). Not built.
+
+### Say's cells: the hold, the camera averaged down, the header (2026-11-20)
+
+Say's codec (Say's repo, copied to third_party/saycodec), on the recorded
+call (352x288, 300 frames), bytes a frame and luma PSNR.
+Kept: a cell held 8 frames is kept only below half the hold (HoldAge):
+0.1-0.7 dB more for the same bytes on every grid (more on finer grids and
+higher holds); 5, 8 and 15 frames the same, 30 worse. With it the hold 13
+takes the bytes 10 took (Say's default and BabeCam's now 13).
+Dropped: a per-pixel limit on the hold, and a lower hold beside a cell
+that changed (to stop the tails of held cells beside a moving head): no
+better for the bytes, the tails stayed.
+Measured wrong first: the sweep drew the cells over the whole frame while
+the encoder crops to the cells' shape, so grids not of the frame's shape
+lost 1.5 dB to the misplacement; "a finer grid with a higher hold" (+2.9
+dB) was that error. Measured again over the part the encoder takes: a
+finer grid and a higher hold are within 0.1 dB of a coarser one.
+Kept: the camera's frame averaged down to the cells' pixels (each the
+mean of the frame's pixels it covers) instead of one pixel taken for each:
+33x13 cells 120 -> 114 B and 25.82 -> 26.75 dB, 40x16 173 -> 164 B and
+26.20 -> 27.19 dB, 60x24 361 -> 354 B and 27.27 -> 28.01 dB. Coding 0.06 ->
+0.16 ms a frame at first, then the rows summed by NEON/SSE2 and the
+columns from a table (0.09 ms; a NEON loop for the columns was slower than
+Go's and dropped). The same streams on Go, NEON and SSE2.
+Kept: the compact frame header (a byte of the type; the grid on key and
+full frames only, a byte each; with numbers the frame's and how far back
+its reference is): 1-4 bytes where TEXT took 9-13; q10 100 -> 92 B a frame,
+q20 114 -> 106. Say's protocol 11.
+
+### Classic video (2026-11-20)
+
+classic.ClassicVideoEncoder (classic_video.go), BabeCam's Classic (видео):
+a keyframe, then the 16x16 tiles that changed against the frame shown,
+coded side by side as one classic picture (the atlas), the rest kept. The
+call, classic q26 unless said (a picture a frame 4409 B, 34.24 dB).
+- The hold (a tile changes when its mean |dY|+|dCb|+|dCr| passes the luma
+  step times the hold): 1 step 3504 B (camera noise: 141 of 396 tiles a
+  frame), 2.5 steps 1356 B, 4 steps 910 B. A tile held 8 frames refreshed
+  at half the hold.
+- Kept, copies: a changed tile copied from the frame shown shifted (a few
+  bits in the map): hold 2.5 1356 -> 778 B, hold 4 910 -> 487 B.
+- Kept, the atlas deflated with the last atlas as its dictionary (the
+  classic picture's header and tables, much the same each frame): 779 ->
+  653 B, 488 -> 374 B.
+- Kept, copies reaching 7 pixels (3 before): 653 -> 588 B, 374 -> 295 B;
+  searched every other shift then around the best (as all 225 shifts
+  within 2%, half the time).
+- Kept, copies with a luma offset, in place too (the exposure): q12
+  759 -> 737 B, q26 589 -> 556, q50 3536 -> 3443.
+- Kept, copies from the last 4 frames shown: q12 738 -> 716 B, q26 559 ->
+  531, q50 3443 -> 3348; the coding up to 1.9 times as long.
+- Kept, copies by half pixels: q12 716 -> 490 B, q26 531 -> 424, q50
+  3348 -> 2185, 0.1-0.6 dB better (the mean takes some noise). Quarter
+  pixels within 1% at q12 and q26 (q50 -1..-7%) for 15-25% more time: not
+  the default.
+- Dropped: a copy with its difference coded in the atlas (q12 759 -> 897
+  B, q26 589 -> 823: the differences no cheaper than the tiles); copies'
+  shifts predicted from the neighbours (the map 3-5 B smaller, the atlas
+  as much larger); the atlas laid as the frame's rows with grey gaps
+  (25-40% more); tiles of 8 or 32 (32 only as a higher hold is, 8 about as
+  16 at equal quality); the frames smoothed in time (0-3% fewer bytes,
+  twice the time); a tile judged by its worst 4x4 square instead of its
+  mean (more tiles sent: more bytes, not kept).
+- Kept, the ladder: the video's q picks the classic quality, the hold and
+  the change tiles' drop together (classic q 0-99 x hold 1-5 steps x drop
+  0/15/30, the best quality for the bytes, steps even in bytes): 17 B (19
+  dB) at q0, 811 B (32.8 dB) at q50, 45 KB (55.7 dB) at q100.
+- Speed, the same streams: the tiles compared row by row, then by the SIMD
+  sums of absolute differences (sadRows), shifted copies sampled a row at a
+  time, colours by the SIMD kernels, the deflater kept (klauspost
+  ResetDict), the half-pixel search by NEON: q12 3.1 -> 0.67 ms a frame,
+  q50 4.5 -> 1.12. Dropped: the small atlases in one thread (no faster:
+  the wake-ups in the profile were on other threads); judging tiles by
+  every other row (no faster, 0.15-0.35 dB worse).
+- Estimated, not built: the model tables of each atlas taken from the
+  last (70-78 B of a 400-460 B atlas at q12-26, but the dictionary already
+  takes most of them: at most about 5%).
+
+### The classic container BRC2 (2026-11-20)
+
+Kept: the classic mode's pictures in BRC2 (BRC1's streams; uvarint sizes,
+a byte for the block sizes, nothing for an empty stream, no checksum;
+BRC1 still read): the same pictures, about 100 B smaller (camera frames
+q0 1491 -> 1383 B, q12 2671 -> 2565, q50 9377 -> 9275; a 16x16 grey 191 ->
+53 B); classic video q12 489 -> 462 B a frame, q26 425 -> 396.
+
+### Copies inside a picture (2026-11-20, estimate)
+
+The 12 test pictures' 16x16 tiles with texture (mean |Y - its mean| above
+6) that nearly repeat a part passed (shifted up to 32 pixels, or exactly
+anywhere above): exact repeats 0-1.6%, mean |dY| at most 2 0-1.2% (photo6
+6%), at most 4 0.2-12%. Flat tiles repeat a lot (25-58%) but cost the
+classic mode little anyway. Not built.
