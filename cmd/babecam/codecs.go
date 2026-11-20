@@ -194,8 +194,9 @@ func newSmoothCoders() (*classic.Encoder, *classic.Decoder) {
 }
 
 // classicVideo is the classic mode as video (classic.ClassicVideoEncoder:
-// a keyframe, then the changed tiles coded or copied), at the classic
-// mode's own quality (q100 coded as q99). Through the simulated path it
+// a keyframe, then the changed tiles coded or copied), its quality the
+// video's ladder (classic.ClassicVideoLadder: the classic quality, the
+// hold and the change tiles' drop together). Through the simulated path it
 // still goes a picture a frame.
 type classicVideo struct {
 	enc   *classic.ClassicVideoEncoder
@@ -210,7 +211,8 @@ func (c *classicVideo) name() string {
 	if c.enc == nil {
 		return "Classic (видео)"
 	}
-	return fmt.Sprintf("Classic (видео, q%d)", c.q)
+	cq, hold, drop := classic.ClassicVideoLadder(c.q)
+	return fmt.Sprintf("Classic (видео, q%d: classic q%d, порог %.1f, −%d)", c.q, cq, float64(hold)/10, drop)
 }
 
 // source is the luma of the camera frame the picture shown was made of.
@@ -221,8 +223,8 @@ func (c *classicVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGB
 		c.enc = classic.NewClassicVideoEncoder(classic.NewEncoder())
 		c.dec = classic.NewClassicVideoDecoder(classic.NewDecoder())
 	}
-	c.q, c.src = min(q, 99), frame.Y
-	b, err := c.enc.Encode(frame, c.q)
+	c.q, c.src = q, frame.Y
+	b, err := c.enc.EncodeLadder(frame, q)
 	if err != nil {
 		return nil, 0, err
 	}
