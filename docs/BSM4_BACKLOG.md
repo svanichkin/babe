@@ -33,7 +33,11 @@ done, dropped.
 9. **Tree coding in bands** (parallel coding; a format change, 1-3% of the
    size). — open
 10. **The hybrid layer's coder at q93-99** (3.4x the classic mode's time for
-    16% smaller files). — open
+    16% smaller files). 2026-11-20: at q99 on 4.jpg -smooth gives 60.0 KB
+    at 44.25 dB, the classic mode 61.0 KB at 46.30 (R -2.5, G -1.2, B -1.8
+    dB): the layer's cells (all first values of small blocks, no masks)
+    lose colour. The user's intent: from q93 on photos the classic mode
+    itself (screens keep our cell colour coder). — open
 
 ## Speed
 
@@ -46,6 +50,53 @@ done, dropped.
     reordering and data-driven texture skips gave nothing; only real
     skipping with a measured price is left). — open
 15. **Curve search on a shrunk copy** (at most ~2.5% of the CPU). — open
+
+## Networks (later, after the q93-100 top and the codec charts)
+
+All three on the text network's base (internal/textmap): a quantized
+int8 MLP (32 -> 16 clipped ReLU -> 1, Q5/Q3 weights) with its hidden layer
+in NEON and SSE2, integer so that every platform gets the same result bit
+for bit (video's encoder and decoder must agree). Training data: the
+user's local images, `$HOME/Downloads` (~500 pictures) and
+`$HOME/Vault/Media/Screenshots` (~17 600), with Kodak, GB82, GB82-SC and
+recorded calls; private: trained locally, never committed. Training and
+data collection are heavy: asked for before they run.
+
+18. **Planner decisions by a small network (planSplit).** planSplit is
+    60-70% of coding (video and photos); 80% of its nodes are 2x2 and 4x4,
+    and textured leaves are fitted 1.9 million times in 300 call frames for
+    0.5% kept. A network per node of 8x8 and up, from cheap features (the
+    leaf's error and range by the tables, the edges' directions, the copy's
+    error, the level, the size, the quality), predicts whether splitting
+    below and the texture are worth weighing; where almost surely not,
+    they are skipped. Labels: the decisions of the planner as it is, logged
+    over the training images and call frames. Expected (as VVC's fast
+    partition networks): -30 to -50% planner time for at most ~1% bytes,
+    checked by BD-rate and cycles. The format and the decoder stay. The
+    quality-eased small splits (smallSplitKAt) are its hand-made first
+    version. — open
+19. **A post-filter as VVC's neural filters.** After the decoder draws (out
+    of the reference loop, so no drift), a network per pixel over a 3x3 or
+    5x5 window of luma (and chroma), with the block's size and level as
+    inputs, adds a correction: Babe's artefacts are flat leaves' edges,
+    gradients' steps, textured masks, screen cells' steps (no ringing:
+    CDEF gave +0.0 to +0.13 dB on photos). About 400 int8 MACs a pixel:
+    NEON would double the decoding time, so first only along blocks' edges
+    and strokes; Say's window could run it on the GPU or the Neural
+    Engine. Trained on pairs (decoded, source) at many qualities. First
+    measured without signalling; then a bit a region (on/off, as AV1's
+    CDEF strengths) so that it never costs, which is a format change (in
+    the stream, not the header). Expected +0.3-1 dB at low qualities. —
+    open
+20. **Generative prediction for video (talking heads).** Both sides
+    predict the next frame from the last ones and a few transmitted
+    numbers (face keypoints, as first-order motion models / NVIDIA
+    Maxine), and only the correction is coded. Large traffic savings are
+    reported for talking heads; but the networks are orders of magnitude
+    larger than ours, both encoder and decoder run them (no speed-up, more
+    CPU), and their integer inference must agree bit for bit across
+    platforms. First an offline estimate on recorded calls: how much a
+    keypoint-warped prediction saves against our copies. — open
 
 ## Tidying
 
