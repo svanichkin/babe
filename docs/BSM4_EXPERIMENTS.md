@@ -3134,3 +3134,29 @@ rounds; without / with): encoding 364 / 369, 377 / 383, 395 / 400, 417 /
 second each time). Kept at n 2 (the user's call: smaller, not slower
 beyond noise), flag 128 of the layer, the table classic/ccpriors.bin
 (cmd/ccpriors).
+
+### Whole-cell copies in the cell colour coder (2026-11-20)
+
+Estimate first (GB82-SC, textured tiles: mean |Y - its mean| above 6; the
+best match up to 64 pixels back in what is passed): of 8x8 tiles 25.8%
+repeat exactly, 12.1% nearly (mean |dY| at most 2, not exact), 21.1% at
+most 4; of 16x16 22.7%, 8.7% and 16.2%.
+Tried: a whole 8x8 cell as a copy of what is drawn, shifted (a flag at
+the cell's top left when no reference runs, then the last vector or dx
+and dy; rows above, or the same rows at least 8 left), taken where all 64
+pixels are within the tolerance; candidates from the backward
+references' hash chains (the first three pixels exact) and the last
+vector; only cells with at least N hard pixels. GB82-SC, the same
+quality, encoding best of 3:
+
+| | q22 | q40 | q60 | q80 | q97 |
+|---|---|---|---|---|---|
+| none: bytes / encode ms | 327171 / 385 | 455392 / 393 | 639550 / 412 | 833106 / 433 | 1138010 / 584 |
+| N 6 | -0.31% / 404 | -0.47% / 418 | -0.34% / 432 | -0.22% / 448 | -0.16% / 618 |
+| N 2 | -0.39% / 406 | -0.56% / 416 | -0.38% / 434 | -0.25% / 457 | -0.18% / 634 |
+| N 16 | -0.04% / 409 | -0.14% / 424 | -0.12% / 443 | -0.09% / 457 | -0.07% / 632 |
+
+Decoding within noise. Under 0.6% fewer bytes for 4-8% more coding time:
+the exact hash finds the exact repeats the backward references already
+take, not the near ones. Dropped (the user's call); a search in a window
+around the cell (slower still) not tried.
