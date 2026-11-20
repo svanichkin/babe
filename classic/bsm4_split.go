@@ -991,8 +991,9 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool, s int) {
 	draw := func(strength float64) {
 		const batch = 64
 		runParallel((len(ch.blocks)+batch-1)/batch, d.Parallel && len(ch.blocks) > 1024, func(job int) {
+			sc := new(drawScratch)
 			for k := job * batch; k < min(len(ch.blocks), (job+1)*batch); k++ {
-				d.drawSplitBlock(ch, k, vertex, flat, strength, bumpArea)
+				d.drawSplitBlock(ch, k, vertex, flat, strength, bumpArea, sc)
 			}
 		})
 	}
@@ -1205,8 +1206,17 @@ func splitSide(vertex []int32, flat []byte, w, h, own, sx, sy, dx, dy, n int, e 
 	}
 }
 
+// drawScratch holds drawSplitBlock's sides and row terms, kept across the
+// blocks of a batch: arrays declared in it were zeroed at every block (and
+// row), several kilobytes for a block of a few pixels. Every entry read is
+// written first for its block (a side's ends are junctions).
+type drawScratch struct {
+	top, bottom, left, right [65]int
+	kvpu, m                  [64]float64
+}
+
 // drawSplitBlock draws block k of ch through the vertex map.
-func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []uint8, strength float64, bumpArea int) {
+func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []uint8, strength float64, bumpArea int, sc *drawScratch) {
 	w := ch.w
 	{
 		b := ch.blocks[k]
@@ -1215,7 +1225,7 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 			return
 		}
 		own := int(b.v)
-		var top, bottom, left, right [65]int
+		top, bottom, left, right := &sc.top, &sc.bottom, &sc.left, &sc.right
 		splitSide(vertex, flat, w, ch.h, own, x, y, 1, 0, bw, top[:], 0, -1)
 		splitSide(vertex, flat, w, ch.h, own, x, y+bh, 1, 0, bw, bottom[:], 0, 0)
 		splitSide(vertex, flat, w, ch.h, own, x, y, 0, 1, bh, left[:], -1, 0)
@@ -1309,12 +1319,12 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 				// pixels between platforms. num·invDen is exact (a power
 				// of two).
 				kv := k * pv[py]
-				var kvpu [64]float64
+				kvpu := &sc.kvpu
 				if fix {
 					// The pixel p + bump corrected by cA + cB·p, gathered by
 					// column as p·m + ad: ad = bump + A0 + AS·S, m = 1 + B0
 					// + BS·S, S = norm·pv·pu (the products rounded apart).
-					var m [64]float64
+					m := &sc.m
 					sv := float64(fixNorm * pv[py])
 					aS, bS := float64(fixAS*sv), float64(fixBS*sv)
 					for px := range row {
