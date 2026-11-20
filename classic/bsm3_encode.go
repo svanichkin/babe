@@ -851,6 +851,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			pc.curveW, pc.curveMasks = e.CurveWeight, curveMasks
 			pc.fast = e.Fast
 			pc.smallK = smallSplitKAt(p.quality)
+			pc.copyOffMin = copyOffMinAt(p.quality)
 			if ch == e.bsm3Luma {
 				// As the band flag below (luma only).
 				pc.minSide = minSideOf(minSideCode(e.MinSide))
