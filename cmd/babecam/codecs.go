@@ -194,23 +194,28 @@ func newSmoothCoders() (*classic.Encoder, *classic.Decoder) {
 }
 
 // classicVideo is the classic mode as video (classic.ClassicVideoEncoder:
-// a keyframe, then the changed tiles coded or copied), at the classic
-// mode's own quality (q100 coded as q99). Through the simulated path it
-// still goes a picture a frame.
+// a keyframe, then the changed tiles coded or copied). The quality q sets
+// both the frame's size, linearly from 10% across and down at q0 to the
+// whole frame at q100 (averaged down; the picture drawn back up to the
+// window, bilinear), and the classic mode's own quality (q, q100 as q99).
+// A new size starts with a keyframe. Through the simulated path it still
+// goes a picture a frame.
 type classicVideo struct {
 	enc   *classic.ClassicVideoEncoder
 	dec   *classic.ClassicVideoDecoder
 	q     int
-	src   []byte      // the luma of the frame the picture shown was made of
-	shown *image.RGBA // the decoder's picture, copied
+	scale int          // the frame's size, percent across and down
+	src   []byte       // the luma of the frame the picture shown was made of
+	small *image.YCbCr // the frame at its size
+	shown *image.RGBA  // the decoder's picture drawn at the window's size
 }
 
-// name: the menu's before the first frame, then with the quality.
+// name: the menu's before the first frame, then with the quality and size.
 func (c *classicVideo) name() string {
 	if c.enc == nil {
 		return "Classic (видео)"
 	}
-	return fmt.Sprintf("Classic (видео, q%d)", c.q)
+	return fmt.Sprintf("Classic (видео, q%d, %d%%)", c.q, c.scale)
 }
 
 // source is the luma of the camera frame the picture shown was made of.
@@ -221,8 +226,16 @@ func (c *classicVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGB
 		c.enc = classic.NewClassicVideoEncoder(classic.NewEncoder())
 		c.dec = classic.NewClassicVideoDecoder(classic.NewDecoder())
 	}
-	c.q, c.src = min(q, 99), frame.Y
-	b, err := c.enc.Encode(frame, c.q)
+	q = max(0, min(100, q))
+	c.q, c.src, c.scale = min(q, 99), frame.Y, 10+90*q/100
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	sw, sh := max(16, w*c.scale/100), max(16, h*c.scale/100)
+	in := frame
+	if sw < w || sh < h {
+		c.small = shrinkYCbCr(frame, sw, sh, c.small)
+		in = c.small
+	}
+	b, err := c.enc.Encode(in, c.q)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -231,12 +244,67 @@ func (c *classicVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGB
 			return nil, 0, err
 		}
 	}
-	p := c.dec.Picture()
-	if c.shown == nil || c.shown.Rect != p.Rect {
-		c.shown = image.NewRGBA(p.Rect)
-	}
-	copy(c.shown.Pix, p.Pix)
+	c.shown = growRGBA(c.dec.Picture(), w, h, c.shown)
 	return c.shown, len(b), nil
+}
+
+// shrinkYCbCr averages a 4:4:4 frame down to sw x sh (each pixel the mean
+// of the frame's it covers).
+func shrinkYCbCr(f *image.YCbCr, sw, sh int, dst *image.YCbCr) *image.YCbCr {
+	w, h := f.Rect.Dx(), f.Rect.Dy()
+	if dst == nil || dst.Rect.Dx() != sw || dst.Rect.Dy() != sh {
+		dst = image.NewYCbCr(image.Rect(0, 0, sw, sh), image.YCbCrSubsampleRatio444)
+	}
+	for y := 0; y < sh; y++ {
+		y0, y1 := y*h/sh, max(y*h/sh+1, (y+1)*h/sh)
+		for x := 0; x < sw; x++ {
+			x0, x1 := x*w/sw, max(x*w/sw+1, (x+1)*w/sw)
+			var a, b, c int
+			for yy := y0; yy < y1; yy++ {
+				for xx := x0; xx < x1; xx++ {
+					i, ci := f.YOffset(xx, yy), f.COffset(xx, yy)
+					a, b, c = a+int(f.Y[i]), b+int(f.Cb[ci]), c+int(f.Cr[ci])
+				}
+			}
+			n := (y1 - y0) * (x1 - x0)
+			o := y*sw + x
+			dst.Y[o], dst.Cb[o], dst.Cr[o] = byte((a+n/2)/n), byte((b+n/2)/n), byte((c+n/2)/n)
+		}
+	}
+	return dst
+}
+
+// growRGBA draws p at w x h, bilinear (p itself copied when its size).
+func growRGBA(p *image.RGBA, w, h int, dst *image.RGBA) *image.RGBA {
+	if dst == nil || dst.Rect.Dx() != w || dst.Rect.Dy() != h {
+		dst = image.NewRGBA(image.Rect(0, 0, w, h))
+	}
+	pw, ph := p.Rect.Dx(), p.Rect.Dy()
+	if pw == w && ph == h {
+		copy(dst.Pix, p.Pix)
+		return dst
+	}
+	for y := 0; y < h; y++ {
+		// The source position of the pixel's centre, in 1/256.
+		sy := max(0, ((2*y+1)*ph*256/(2*h))-128)
+		y0, fy := min(ph-1, sy>>8), sy&255
+		y1 := min(ph-1, y0+1)
+		for x := 0; x < w; x++ {
+			sx := max(0, ((2*x+1)*pw*256/(2*w))-128)
+			x0, fx := min(pw-1, sx>>8), sx&255
+			x1 := min(pw-1, x0+1)
+			a, b := p.Pix[y0*p.Stride+4*x0:], p.Pix[y0*p.Stride+4*x1:]
+			c, d := p.Pix[y1*p.Stride+4*x0:], p.Pix[y1*p.Stride+4*x1:]
+			o := dst.Pix[y*dst.Stride+4*x:]
+			for k := 0; k < 3; k++ {
+				top := int(a[k])*(256-fx) + int(b[k])*fx
+				bot := int(c[k])*(256-fx) + int(d[k])*fx
+				o[k] = byte((top*(256-fy) + bot*fy + 1<<15) >> 16)
+			}
+			o[3] = 255
+		}
+	}
+	return dst
 }
 
 type jpegCodec struct{ buf bytes.Buffer }
