@@ -3056,3 +3056,15 @@ The 12 test pictures' 16x16 tiles with texture (mean |Y - its mean| above
 anywhere above): exact repeats 0-1.6%, mean |dY| at most 2 0-1.2% (photo6
 6%), at most 4 0.2-12%. Flat tiles repeat a lot (25-58%) but cost the
 classic mode little anyway. Not built.
+
+### Say's cells: shifted cells and the palette (2026-11-20, estimates)
+
+On the call (hold 13), not built:
+- A changed cell as the frame before's cell one cell away (a cell shift):
+  2.8-3.4% of the changed cells at 33x13 to 60x24, 1.1-1.6% not already
+  the left or upper cell (which the change frames code cheaply): under
+  1-2% of the bytes for a new kind of cell.
+- The palette: 300 frames take 1-2 keyframes (the first one needed), at
+  most a full frame and 0-2 frames with palette patches: 3.2-4.6% of the
+  bytes, the patches 0-0.9%. Keyframes only on request were already so
+  (the network's and BabeCam's encoders have no interval).
