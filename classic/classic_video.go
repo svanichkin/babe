@@ -1,12 +1,15 @@
 package classic
 
 import (
+	"bytes"
+	"compress/flate"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"io"
+	"math/bits"
 )
 
 // Video with the classic mode (experimental, BabeCam's Classic (видео)
@@ -25,11 +28,13 @@ import (
 // the end).
 //
 // A changed tile may instead be a copy: the frame shown's pixels shifted by
-// up to classicCopyReach (a moving head), a few bits in the map.
+// up to ClassicCopyReach (a moving head), a few bits in the map.
 //
 // A frame: its type (classicVideoKey or classicVideoChange); a keyframe
 // the picture; a change frame the map's length (uvarint), the map (tileMap),
-// the atlas (absent when no tile is coded: all copies).
+// the atlas (absent when no tile is coded: all copies): a byte (atlasPlain
+// or atlasDeflated) and the classic picture, as it is or deflated with the
+// last atlas as its dictionary.
 const (
 	classicVideoKey    byte = 'k'
 	classicVideoChange byte = 'c'
@@ -51,13 +56,23 @@ var ClassicVideoSquares = false
 var ClassicVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 
 // ClassicVideoCopies: a changed tile may be the frame shown's pixels
-// shifted by up to classicCopyReach (a moving head) instead of coded. On
+// shifted by up to ClassicCopyReach (a moving head) instead of coded. On
 // the call at classic q26: hold 25 1356 -> 778 B a frame, hold 40 910 ->
 // 487 B (29 and 19 tiles a frame copied).
 var ClassicVideoCopies = true
 
-// classicCopyReach is the farthest a copied tile's pixels come from.
-const classicCopyReach = 3
+// ClassicCopyReach is the farthest a copied tile's pixels come from (the
+// same on both sides: a shift is coded in classicShiftBits bits).
+var ClassicCopyReach = 3
+
+func classicShiftBits() int { return bits.Len(uint(2 * ClassicCopyReach)) }
+
+// ClassicVideoDict: the atlas is deflated with the atlas before as its
+// dictionary when that is smaller (the classic picture's header and
+// tables, much the same each frame). On the call at classic q26: hold 25
+// 779 -> 653 B a frame, hold 40 488 -> 374 B. Copies reaching 7 took
+// another 11-21% (579 and 294 B), the search then twice the time.
+var ClassicVideoDict = true
 
 // ClassicVideoEncoder codes frames as the classic mode's video.
 type ClassicVideoEncoder struct {
@@ -152,7 +167,14 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 		if b, err = v.Enc.encode(v.atlas, q, false, v.Enc.ClassicChromaQ); err != nil {
 			return nil, err
 		}
-		out = append(out, b...)
+		if z := deflateDict(b, d.lastAtlas); ClassicVideoDict && len(d.lastAtlas) > 0 && len(z) < len(b) {
+			out = append(out, atlasDeflated)
+			out = append(out, z...)
+			b = z
+		} else {
+			out = append(out, atlasPlain)
+			out = append(out, b...)
+		}
 	}
 	st := &ClassicVideoStats
 	st.Frames, st.Tiles, st.Copies, st.Map, st.Atlas = st.Frames+1, st.Tiles+coded, st.Copies+copies, st.Map+len(m), st.Atlas+len(b)
@@ -171,6 +193,7 @@ type ClassicVideoDecoder struct {
 	tilesW, tilesH int
 	tiles          tileMap
 	prev           []byte // the frame shown before a change frame's copies
+	lastAtlas      []byte // the last atlas (the classic picture), the next one's dictionary
 }
 
 // NewClassicVideoDecoder decodes with dec.
@@ -201,6 +224,7 @@ func (d *ClassicVideoDecoder) Decode(data []byte) error {
 		d.shown = &image.RGBA{Pix: append([]byte(nil), im.Pix...), Stride: im.Stride, Rect: im.Rect}
 		d.y, d.cb, d.cr = make([]byte, d.w*d.h), make([]byte, d.w*d.h), make([]byte, d.w*d.h)
 		d.toYCbCr(0, 0, d.w, d.h)
+		d.lastAtlas = append(d.lastAtlas[:0], data[1:]...)
 		return nil
 	case classicVideoChange:
 		if d.shown == nil {
@@ -218,10 +242,22 @@ func (d *ClassicVideoDecoder) Decode(data []byte) error {
 		}
 		var im *image.RGBA
 		if rest := data[1+k+int(n):]; len(rest) > 0 {
+			pic := rest[1:]
+			switch rest[0] {
+			case atlasPlain:
+			case atlasDeflated:
+				var err error
+				if pic, err = inflateDict(pic, d.lastAtlas); err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("classic video: unknown atlas coding %d", rest[0])
+			}
 			var err error
-			if im, err = d.Dec.Decode(rest, false); err != nil {
+			if im, err = d.Dec.Decode(pic, false); err != nil {
 				return err
 			}
+			d.lastAtlas = append(d.lastAtlas[:0], pic...)
 		}
 		// Copies take the frame as it was before this one's tiles.
 		d.prev = append(d.prev[:0], d.shown.Pix...)
@@ -299,6 +335,24 @@ func (d *ClassicVideoDecoder) tileDiff(frame *image.YCbCr, tx, ty, dx, dy int) i
 	return worst
 }
 
+// The atlas's coding in a change frame (a byte before it).
+const (
+	atlasPlain    byte = 0 // the classic picture
+	atlasDeflated byte = 1 // deflated with the atlas before as dictionary
+)
+
+func deflateDict(b, dict []byte) []byte {
+	var z bytes.Buffer
+	w, _ := flate.NewWriterDict(&z, flate.BestCompression, dict)
+	w.Write(b)
+	w.Close()
+	return z.Bytes()
+}
+
+func inflateDict(z, dict []byte) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(flate.NewReaderDict(bytes.NewReader(z), dict), maxPayloadSize))
+}
+
 // tileMean is the summed |dY| + |dCb| + |dCr| of a tile of frame against
 // the frame shown (a part tile scaled up to a whole one).
 func (d *ClassicVideoDecoder) tileMean(frame *image.YCbCr, tx, ty, dx, dy int) int {
@@ -355,7 +409,7 @@ func makeAtlas(a *image.YCbCr, frame *image.YCbCr, modes []byte, tw, w, h int) *
 	return a
 }
 
-// bestCopy is the shift (within classicCopyReach, not 0, the source
+// bestCopy is the shift (within ClassicCopyReach, not 0, the source
 // inside the frame) whose pixels of the frame shown match the tile of
 // frame best by luma, if its colour difference (as the hold's) is within
 // limit.
@@ -363,11 +417,11 @@ func (d *ClassicVideoDecoder) bestCopy(frame *image.YCbCr, tx, ty, limit int) (i
 	x0, y0 := tx*classicTile, ty*classicTile
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
 	best, bx, by := -1, 0, 0
-	for dy := -classicCopyReach; dy <= classicCopyReach; dy++ {
+	for dy := -ClassicCopyReach; dy <= ClassicCopyReach; dy++ {
 		if y0+dy < 0 || y1+dy > d.h {
 			continue
 		}
-		for dx := -classicCopyReach; dx <= classicCopyReach; dx++ {
+		for dx := -ClassicCopyReach; dx <= ClassicCopyReach; dx++ {
 			if dx == 0 && dy == 0 || x0+dx < 0 || x1+dx > d.w {
 				continue
 			}
@@ -407,7 +461,8 @@ const (
 // tileMap is a change frame's tiles: each one's mode and a copy's shift.
 // Range coded: whether it changed (its context the tiles left and above),
 // then whether a copy (its context the tile left), then a copy's shift
-// across and down (each a value of 0 to 2 classicCopyReach in three bits).
+// across and down (each a value of 0 to 2 ClassicCopyReach in
+// classicShiftBits bits).
 type tileMap struct {
 	mode  []byte
 	shift [][2]int8
@@ -423,7 +478,7 @@ func (t *tileMap) resize(n int) {
 type tileModels struct {
 	changed [4]uint16
 	copy    [2]uint16
-	shift   [2][8]uint16
+	shift   [2][]uint16
 }
 
 func newTileModels() *tileModels {
@@ -435,6 +490,7 @@ func newTileModels() *tileModels {
 		m.copy[i] = 1024
 	}
 	for k := range m.shift {
+		m.shift[k] = make([]uint16, 1<<classicShiftBits())
 		for i := range m.shift[k] {
 			m.shift[k][i] = 1024
 		}
@@ -469,8 +525,8 @@ func (t *tileMap) encode(tw int) []byte {
 			continue
 		}
 		for a := 0; a < 2; a++ {
-			v, node := int(t.shift[i][a])+classicCopyReach, 1
-			for bit := 2; bit >= 0; bit-- {
+			v, node := int(t.shift[i][a])+ClassicCopyReach, 1
+			for bit := classicShiftBits() - 1; bit >= 0; bit-- {
 				b := uint32(v>>bit) & 1
 				e.bit(&m.shift[a][node], b)
 				node = node*2 + int(b)
@@ -536,12 +592,12 @@ func (t *tileMap) decode(src []byte, tw int) error {
 		}
 		t.mode[i] = tileCopy
 		for a := 0; a < 2; a++ {
-			node := 1
-			for bit := 0; bit < 3; bit++ {
+			node, nb := 1, classicShiftBits()
+			for bit := 0; bit < nb; bit++ {
 				node = node*2 + int(r.bit(&m.shift[a][node]))
 			}
-			v := node - 8 - classicCopyReach
-			if v < -classicCopyReach || v > classicCopyReach {
+			v := node - 1<<nb - ClassicCopyReach
+			if v < -ClassicCopyReach || v > ClassicCopyReach {
 				return fmt.Errorf("classic video: a bad copy shift")
 			}
 			t.shift[i][a] = int8(v)
