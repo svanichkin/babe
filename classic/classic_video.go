@@ -96,41 +96,48 @@ var ClassicVideoCopies = true
 // shifts: 579 / 294 B, twice the time), 10 584 / 287 B.
 var ClassicCopyReach = 7
 
-// A copy's shift is in half pixels (shiftUnit: 1 with ClassicVideoHalf,
-// else 2, whole pixels); the map codes shift/shiftUnit, from
+// A copy's shift is in quarter pixels (shiftUnit of them a step: 4 / the
+// ClassicVideoSub steps a pixel); the map codes shift/shiftUnit, from
 // -shiftReach() to shiftReach().
-func shiftUnit() int {
-	if ClassicVideoHalf {
-		return 1
-	}
-	return 2
-}
+func shiftUnit() int { return 4 / ClassicVideoSub }
 
-func shiftReach() int { return 2 * ClassicCopyReach / shiftUnit() }
+func shiftReach() int { return 4 * ClassicCopyReach / shiftUnit() }
 
 func classicShiftBits() int { return bits.Len(uint(2 * shiftReach())) }
 
-// ClassicVideoHalf: copies may be shifted by half pixels (the mean of the
-// two or four pixels around). On the call (hold 25 / 40): classic q12 716 /
-// 269 -> 490 / 222 B a frame, q26 531 / 270 -> 424 / 212, q50 3348 / 975 ->
-// 2185 / 745, the quality 0.1-0.6 dB higher (the mean takes some noise).
-var ClassicVideoHalf = true
+// ClassicVideoSub is a copy's steps a pixel: 1 whole pixels, 2 half, 4
+// quarter (the pixels around weighted by nearness). On the call (hold 25 /
+// 40): 1 -> 2, classic q12 716 / 269 -> 490 / 222 B a frame, q26 531 / 270
+// -> 424 / 212, q50 3348 / 975 -> 2185 / 745, the quality 0.1-0.6 dB higher
+// (the mean takes some noise); 2 -> 4 q12 and q26 within 1%, q50 2185 / 745
+// -> 2040 / 735, the coding 15-25% longer.
+var ClassicVideoSub = 2
 
-// halfAt is plane (w wide) at x + hx/2, y + hy/2 (hx, hy in half pixels).
-func halfAt(plane []byte, w, x, y, hx, hy int) int {
-	ix, iy := x+hx>>1, y+hy>>1
-	fx, fy := hx&1, hy&1
+// subAt is plane (w wide) at x + hx/4, y + hy/4 (hx, hy in quarter pixels),
+// times 16 when round is false.
+func subAt(plane []byte, w, x, y, hx, hy int, round bool) int {
+	ix, iy := x+hx>>2, y+hy>>2
+	fx, fy := hx&3, hy&3
 	i := iy*w + ix
 	if fx == 0 && fy == 0 {
-		return int(plane[i])
+		if round {
+			return int(plane[i])
+		}
+		return 16 * int(plane[i])
 	}
-	return (int(plane[i]) + int(plane[i+fx]) + int(plane[i+fy*w]) + int(plane[i+fy*w+fx]) + 2) >> 2
+	bx, by := min(fx, 1), min(fy, 1)
+	v := (4-fx)*(4-fy)*int(plane[i]) + fx*(4-fy)*int(plane[i+bx]) +
+		(4-fx)*fy*int(plane[i+by*w]) + fx*fy*int(plane[i+by*w+bx])
+	if round {
+		return (v + 8) >> 4
+	}
+	return v
 }
 
-// copyInside: a copy shifted by hx, hy (half pixels) of the rectangle x0-x1,
-// y0-y1 takes pixels of a w x h frame only.
+// copyInside: a copy shifted by hx, hy (quarter pixels) of the rectangle
+// x0-x1, y0-y1 takes pixels of a w x h frame only.
 func copyInside(x0, y0, x1, y1, hx, hy, w, h int) bool {
-	return x0+hx>>1 >= 0 && y0+hy>>1 >= 0 && x1-1+hx>>1+hx&1 < w && y1-1+hy>>1+hy&1 < h
+	return x0+hx>>2 >= 0 && y0+hy>>2 >= 0 && x1-1+hx>>2+min(hx&3, 1) < w && y1-1+hy>>2+min(hy&3, 1) < h
 }
 
 // ClassicVideoDict: the atlas is deflated with the atlas before as its
@@ -420,15 +427,15 @@ func (d *ClassicVideoDecoder) shownPlanes() *videoPlanes {
 	return &videoPlanes{d.y, d.cb, d.cr}
 }
 
-// copyFrom draws a copy from a kept frame's planes shifted by dx, dy half
-// pixels, its luma plus off.
+// copyFrom draws a copy from a kept frame's planes shifted by dx, dy
+// quarter pixels, its luma plus off.
 func (d *ClassicVideoDecoder) copyFrom(p *videoPlanes, x0, y0, x1, y1, dx, dy, off int) {
 	for y := y0; y < y1; y++ {
 		out := d.shown.Pix[y*d.shown.Stride:]
 		for x := x0; x < x1; x++ {
 			i := y*d.w + x
-			yy := videoClamp(halfAt(p.y, d.w, x, y, dx, dy) + off)
-			cb, cr := byte(halfAt(p.cb, d.w, x, y, dx, dy)), byte(halfAt(p.cr, d.w, x, y, dx, dy))
+			yy := videoClamp(subAt(p.y, d.w, x, y, dx, dy, true) + off)
+			cb, cr := byte(subAt(p.cb, d.w, x, y, dx, dy, true)), byte(subAt(p.cr, d.w, x, y, dx, dy, true))
 			d.y[i], d.cb[i], d.cr[i] = yy, cb, cr
 			R, G, B := color.YCbCrToRGB(yy, cb, cr)
 			out[4*x], out[4*x+1], out[4*x+2], out[4*x+3] = R, G, B, 255
@@ -496,7 +503,7 @@ func (d *ClassicVideoDecoder) tileMean(frame *image.YCbCr, tx, ty, dx, dy int) i
 	return d.tileMeanOff(d.shownPlanes(), frame, tx, ty, dx, dy, 0)
 }
 
-// tileMeanOff is tileMean against p shifted by dx, dy half pixels, its luma
+// tileMeanOff is tileMean against p shifted by dx, dy quarter pixels, its luma
 // plus off (clamped).
 func (d *ClassicVideoDecoder) tileMeanOff(p *videoPlanes, frame *image.YCbCr, tx, ty, dx, dy, off int) int {
 	x0, y0 := tx*classicTile, ty*classicTile
@@ -504,10 +511,10 @@ func (d *ClassicVideoDecoder) tileMeanOff(p *videoPlanes, frame *image.YCbCr, tx
 	s := 0
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
-			s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(videoClamp(halfAt(p.y, d.w, x, y, dx, dy)+off)))
+			s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(videoClamp(subAt(p.y, d.w, x, y, dx, dy, true)+off)))
 			ci := frame.COffset(x, y)
-			s += absInt(int(frame.Cb[ci]) - halfAt(p.cb, d.w, x, y, dx, dy))
-			s += absInt(int(frame.Cr[ci]) - halfAt(p.cr, d.w, x, y, dx, dy))
+			s += absInt(int(frame.Cb[ci]) - subAt(p.cb, d.w, x, y, dx, dy, true))
+			s += absInt(int(frame.Cr[ci]) - subAt(p.cr, d.w, x, y, dx, dy, true))
 		}
 	}
 	return s * classicTile * classicTile / ((x1 - x0) * (y1 - y0))
@@ -521,7 +528,7 @@ func (d *ClassicVideoDecoder) lumaOffset(p *videoPlanes, frame *image.YCbCr, tx,
 	s := 0
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
-			s += int(frame.Y[frame.YOffset(x, y)]) - halfAt(p.y, d.w, x, y, dx, dy)
+			s += int(frame.Y[frame.YOffset(x, y)]) - subAt(p.y, d.w, x, y, dx, dy, true)
 		}
 	}
 	n := (x1 - x0) * (y1 - y0)
@@ -573,7 +580,7 @@ func makeAtlas(a *image.YCbCr, frame *image.YCbCr, modes []byte, tw, w, h int) *
 // bestCopy is the shift (within ClassicCopyReach, not 0, the source
 // inside the frame) whose pixels of the frame shown match the tile of
 // frame best by luma (every other shift, then the eight around the best
-// one, then the eight half pixels around that: in half pixels), if its
+// one, then the half and quarter pixels around that: in quarter pixels), if its
 // colour difference (as the hold's) is within limit.
 func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty, limit int, self bool) (int, int, bool) {
 	x0, y0 := tx*classicTile, ty*classicTile
@@ -617,37 +624,34 @@ func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, t
 			}
 		}
 	}
-	hx, hy := 2*bx, 2*by
-	if ClassicVideoHalf {
-		// The eight half pixels around the best whole one.
-		best2 := 4 * best
+	// Then the eight half pixels around the best whole one, the eight
+	// quarter pixels around the best half (as ClassicVideoSub allows).
+	hx, hy := 4*bx, 4*by
+	best16 := 16 * best
+	for step := 2; step >= 4/ClassicVideoSub && step >= 1; step /= 2 {
 		cx, cy := hx, hy
-		for sy := -1; sy <= 1; sy++ {
-			for sx := -1; sx <= 1; sx++ {
+		for sy := -step; sy <= step; sy += step {
+			for sx := -step; sx <= step; sx += step {
 				ax, ay := cx+sx, cy+sy
-				if sx == 0 && sy == 0 || self && ax == 0 && ay == 0 || absInt(ax) > 2*ClassicCopyReach || absInt(ay) > 2*ClassicCopyReach ||
+				if sx == 0 && sy == 0 || self && ax == 0 && ay == 0 || absInt(ax) > 4*ClassicCopyReach || absInt(ay) > 4*ClassicCopyReach ||
 					!copyInside(x0, y0, x1, y1, ax, ay, d.w, d.h) {
 					continue
 				}
 				s := 0
-				for y := y0; y < y1 && s < best2; y++ {
+				for y := y0; y < y1 && s < best16; y++ {
 					for x := x0; x < x1; x++ {
-						// Four times the luma: the half pixels unrounded.
-						ix, iy, fx, fy := x+ax>>1, y+ay>>1, ax&1, ay&1
-						i := iy*d.w + ix
-						v := int(p.y[i]) + int(p.y[i+fx]) + int(p.y[i+fy*d.w]) + int(p.y[i+fy*d.w+fx])
-						s += absInt(4*int(frame.Y[frame.YOffset(x, y)]) - v)
+						s += absInt(16*int(frame.Y[frame.YOffset(x, y)]) - subAt(p.y, d.w, x, y, ax, ay, false))
 					}
 				}
-				if s < best2 {
-					best2, hx, hy = s, ax, ay
+				if s < best16 {
+					best16, hx, hy = s, ax, ay
 				}
 			}
 		}
 	}
 	var diff int
-	if ClassicVideoSquares && self && hx&1 == 0 && hy&1 == 0 {
-		diff = d.tileDiff(frame, tx, ty, hx/2, hy/2)
+	if ClassicVideoSquares && self && hx&3 == 0 && hy&3 == 0 {
+		diff = d.tileDiff(frame, tx, ty, hx/4, hy/4)
 	} else {
 		diff = d.tileMeanOff(p, frame, tx, ty, hx, hy, 0)
 	}
@@ -665,7 +669,7 @@ const (
 // tileMap is a change frame's tiles: each one's mode, a copy's shift and
 // luma offset. Range coded: whether it changed (its context the tiles left
 // and above), then whether a copy (its context the tile left), then a
-// copy's shift across and down (each in shiftUnit half pixels, a value of 0
+// copy's shift across and down (each in shiftUnit quarter pixels, a value of 0
 // to 2 shiftReach in
 // classicShiftBits bits; first, with ClassicVideoRefs above 1, the kept
 // frame it comes from in 2 bits), whether it has an offset, the offset (5
