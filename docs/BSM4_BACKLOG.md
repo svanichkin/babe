@@ -90,6 +90,11 @@ q100 (4.jpg 77738 -> 69766 B, Kodak 01 658422 -> 486857, grey 47377 ->
     q10-70, stills q10-90 with a tolerance); otherwise its Babe series
     again. — open
 
+27. **Seams of copied blocks in video at low qualities:** the recorded
+    calls at q20 show vertical lines along copied blocks (on the shirt
+    beside the neck, call2 frame 150), with or without the bump's
+    correction. — open
+
 ## Networks (later, after the q93-100 top and the codec charts)
 
 All three on the text network's base (internal/textmap): a quantized

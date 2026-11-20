@@ -2884,3 +2884,15 @@ out as flat squares, plain blocking (Kodak 23 at q10, 4.jpg at q15; the
 user saw it in BabeCam). PSNR rewards a block nearer its mean; the eye
 sees the steps. A correction must keep the patch's smoothness: judged by
 eye on crops at q10-30 before taking it, or fitted with a smoothness term.
+
+The bump's correction on small blocks only (2026-11-20, kept). The same
+model on blocks of up to 64 pixels (bumpFixMaxClass 2): crops of Kodak 23
+and 4.jpg at q10-70 and of a call at q20 and q40 look as smooth as without
+it (on every block they showed flat squares at q10-30); RGB at the same
+files, Kodak and 20 photos: q10 +0.04, q30 +0.09, q50 +0.19, q70 +0.42, q90
++0.60 dB (on all blocks +0.10, +0.14, +0.22, +0.49, +0.77; up to 16 pixels
++0.00, +0.02, +0.11, +0.33, +0.43). Decoding Kodak +0.7% / +1.5% / +0.9%
+instructions at q30 / q60 / q90. Fitting with the calls' frames as well
+changed nothing on the second call (+0.005 to +0.47 dB luma, q10-70, with
+the stills' fit already). The calls at q20 show vertical seams of copied
+blocks with or without it (backlog).

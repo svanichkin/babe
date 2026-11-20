@@ -1194,6 +1194,9 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 		bump := strength > 0 && bw*bh <= bumpArea
 		var pu, pv []float64
 		var k float64
+		// bumpFix's correction of the bumped luma, its terms by block.
+		fix := false
+		var fixA0, fixAS, fixB0, fixBS, fixNorm float64
 		if bump {
 			// The patch's mean, as drawn (within lo and hi).
 			var sum int64
@@ -1210,6 +1213,17 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 			}
 			n := float64(bw * bh)
 			delta := (float64(own) - float64(sum)/float64(den)/n) * strength
+			if ch == d.bsm3[0] && !d.NoBumpFix && bumpFixClass(bw*bh) <= bumpFixMaxClass {
+				// The correction (bumpFixBeta): A0 + AS·S + (B0 + BS·S)·p.
+				dl := float64(own) - float64(sum)/float64(den)/n
+				pm := float64(own) - dl
+				be := &bumpFixBeta[bumpFixClass(bw*bh)]
+				fix = true
+				fixA0 = float64(be[1]*dl) - float64(be[2]*pm) + be[5]
+				fixAS = float64(be[0]*float64(dl*strength)) + float64(be[3]*float64(float64(dl*math.Abs(dl))/32)) - float64(be[4]*pm)
+				fixB0, fixBS = be[2], be[4]
+				fixNorm = float64(bw*bh) / float64(bumpSideSum[bw]*bumpSideSum[bh])
+			}
 			if BumpLog != nil && ch == d.bsm3[0] {
 				d.logBump(x, y, bw, bh, own, float64(sum)/float64(den)/n, strength, top[:], bottom[:], left[:], right[:], c0, c1, c2, c3, loN, hiN, den)
 			}
@@ -1232,6 +1246,35 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 				// of two).
 				kv := k * pv[py]
 				var kvpu [64]float64
+				if fix {
+					// The pixel p + bump corrected by cA + cB·p, gathered by
+					// column as p·m + ad: ad = bump + A0 + AS·S, m = 1 + B0
+					// + BS·S, S = norm·pv·pu (the products rounded apart).
+					var m [64]float64
+					sv := float64(fixNorm * pv[py])
+					aS, bS := float64(fixAS*sv), float64(fixBS*sv)
+					for px := range row {
+						pp := pu[px]
+						kvpu[px] = float64(kv*pp) + fixA0 + float64(aS*pp)
+						m[px] = 1 + fixB0 + float64(bS*pp)
+					}
+					if invDen != 0 {
+						for px := range row {
+							U := int64(2*px + 1)
+							num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
+							f := float64(float64(num)*invDen*m[px]) + kvpu[px]
+							row[px] = byte(max(0, min(255, int(f+0.5))))
+						}
+						continue
+					}
+					for px := range row {
+						U := int64(2*px + 1)
+						num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
+						f := float64(float64(num)/float64(den)*m[px]) + kvpu[px]
+						row[px] = byte(max(0, min(255, int(f+0.5))))
+					}
+					continue
+				}
 				for px := range row {
 					kvpu[px] = kv * pu[px]
 				}
@@ -1368,9 +1411,9 @@ func (c *bsm3Coder) nodeChroma(x, y, w, h, depth, index int) error {
 // BumpLog, when set, gets every luma block the decoder's mean-restoring
 // bump corrects (studying its shape): the block, its own level, the mean of
 // its patch as drawn before the bump, the bump's strength and the patch's
-// pixels before the bump (row by row; reused). Set it only with a serial
-// decoder.
-var BumpLog func(x, y, w, h, own int, patchMean, strength float64, patch []float64)
+// pixels before the bump (row by row; reused) and the luma's level step.
+// Set it only with a serial decoder.
+var BumpLog func(x, y, w, h, own int, patchMean, strength float64, patch []float64, step int)
 
 // logBump draws the block's patch before the bump into a scratch for BumpLog.
 func (d *Decoder) logBump(x, y, bw, bh, own int, patchMean, strength float64, top, bottom, left, right []int, c0, c1, c2, c3, loN, hiN, den int64) {
@@ -1387,7 +1430,7 @@ func (d *Decoder) logBump(x, y, bw, bh, own int, patchMean, strength float64, to
 			patch[py*bw+px] = float64(num) / float64(den)
 		}
 	}
-	BumpLog(x, y, bw, bh, own, patchMean, strength, patch)
+	BumpLog(x, y, bw, bh, own, patchMean, strength, patch, d.bsm3[0].lv.step)
 }
 
 // bsm4BumpOff disables the mean-restoring bump (diagnostics).
@@ -1675,4 +1718,55 @@ func deblockCopies(ch *bsm3Channel) {
 			}
 		}
 	}
+}
+
+// The correction of the bumped luma (bumpFix, drawn with the bump in
+// drawSplitBlock; Decoder.NoBumpFix leaves it out): the mean-restoring bump
+// knows only the block's mean, and the bumped blocks hold a third to a half
+// of a picture's squared error. A linear model per block size, with S the
+// bump's shape at the pixel and p the patch's value there:
+//
+//	β0·dl·s·S + β1·dl + β2·(p − pm) + β3·dl·|dl|/32·S + β4·(p − pm)·S + β5
+//
+// (dl the mean's shortfall, s the bump's strength, pm the patch's mean),
+// least squares on half of 24 Kodak and 40 of the user's pictures at
+// q10-70, tested on the other half: +0.14 to +0.66 dB luma on all blocks,
+// used on blocks of up to 64 pixels only (bumpFixMaxClass). Twelve
+// features with the pixels' slopes, the position and the pixels above and
+// left gained no more than 0.003 dB.
+// bumpFixClass is a block's class by its area.
+func bumpFixClass(area int) int {
+	switch {
+	case area <= 4:
+		return 0
+	case area <= 16:
+		return 1
+	case area <= 64:
+		return 2
+	case area <= 256:
+		return 3
+	}
+	return 4
+}
+
+const bumpFixF = 6
+
+// bumpFixMaxClass is the largest block class corrected (up to 64 pixels).
+// On larger blocks the correction moved the block toward its own level,
+// flattening the patch: at low qualities the smooth leaves showed as flat
+// squares (Kodak 23 at q10-30, 4.jpg at q10-30, the calls at q20). Up to 64
+// pixels it keeps most of the gain where the blocks are small (RGB, the
+// same files, Kodak and 20 photos: q10 +0.04, q30 +0.09, q50 +0.19, q70
+// +0.42, q90 +0.60 dB against +0.10, +0.14, +0.22, +0.49, +0.77 on all
+// blocks) and looks as smooth as without it at q10-30.
+const bumpFixMaxClass = 2
+
+// bumpFixBeta are the correction's coefficients by class (bumpo3,
+// 2026-11-20).
+var bumpFixBeta = [5][bumpFixF]float64{
+	{-0.63907, 0.63664, 0.09609, 0.00192, -0.48297, -0.15560},
+	{-0.70303, 0.70834, -0.18718, 0.00314, -0.51992, -0.04208},
+	{-0.67597, 0.66664, -0.23413, 0.06363, -0.41298, -0.05492},
+	{-0.52898, 0.46610, -0.26819, 0.18265, -0.37863, -0.05556},
+	{-0.58278, 0.29332, -0.43666, 0.34994, -0.25427, -0.07339},
 }
