@@ -3094,3 +3094,17 @@ copies early instead of standing until they cost a coded tile. By eye
 gone, the background clean, the face a little softer. (The whole frame by
 its worst squares, tried before, sent more tiles: more bytes.) The ladder
 was tuned without it.
+
+### Babe smooth video: the stripes of copies' offsets (2026-11-20)
+
+The call at q20 showed a bright vertical stripe on the shirt (frame 150)
+and steps along copied blocks: a narrow copy (about 4 pixels) with a luma
+offset of its own, which the copies of the frames after it carried on
+along the motion. Without offsets the stripe is gone but they pay: q20 /
+q30 / q40 117 / 183 / 323 B a frame at 32.12 / 33.80 / 35.67 dB with them,
+120 / 191 / 339 B at 31.91 / 33.55 / 35.32 without. Offsets only on
+copies of side 8 and up: 117 / 181 / 318 B at 32.10 / 33.76 / 35.51 (the
+stripe moved, still there); 16 and up: 116 / 178 / 318 B at 32.07 / 33.71
+/ 35.42, the stripe gone by eye; even with the curve at q20 and q30, about
+6% worse at q40. Kept: 16 and up below q35, any above (copyOffMinAt):
+116 / 178 / 323 B at 32.07 / 33.71 / 35.67 dB.

@@ -509,7 +509,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 			src = int64(rc.sum(c.copySums[0]))
 		}
 		offset := func(m int, sseY, rest, bits, sum float64) {
-			if !bsm4CopyOffset {
+			if !bsm4CopyOffset || cw < c.copyOffMin || ch < c.copyOffMin {
 				return
 			}
 			d := max(-bsm4CopyOffMax, min(bsm4CopyOffMax, math.Round(sum/n/st)))
@@ -783,6 +783,28 @@ var (
 	bsm4CopyOffset = true
 	bsm4CopyOffMax = 31.0
 )
+
+// copyOffMinAt is the least side of a video copy with a luma offset at
+// quality q: below bsm4CopyOffMinQ bsm4CopyOffMin, else any. A narrow
+// copy's offset left a stripe that the copies after it carried on, frame
+// after frame (the call at q20: a bright stripe on the shirt, gone with 16
+// as without offsets; q20 / q30 117 / 183 -> 116 / 178 B a frame at 32.12 /
+// 33.80 -> 32.07 / 33.71 dB, even on the curve; q40 lost 0.25 dB for 1.5%
+// fewer bytes, so not above).
+func copyOffMinAt(q int) int {
+	if q < bsm4CopyOffMinQ {
+		return bsm4CopyOffMin
+	}
+	return 1
+}
+
+var (
+	bsm4CopyOffMin  = 16
+	bsm4CopyOffMinQ = 35
+)
+
+// SetCopyOffMin sets bsm4CopyOffMin (experiments).
+func SetCopyOffMin(n int) { bsm4CopyOffMin = n }
 
 // copyOffBits is the plan's price of a copy's luma offset of d steps.
 var copyOffBits = func() (t [64]float64) {

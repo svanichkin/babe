@@ -522,6 +522,7 @@ type bsm3Coder struct {
 	fast           bool       // encoder: no ternary splits
 	copyTile       bool       // encoder, video: the tile's blocks may copy the reference
 	planArena      *planArena // encoder: where keepPlan keeps the tiles' plans (nil: slices of their own)
+	copyOffMin     int        // encoder: the least side of a copy with a luma offset (copyOffMinAt)
 	smallK         float64    // encoder: splits into a side below 4 weighed only where the luma errs smallK times what a split needs (smallSplitKAt; 0: always)
 	copySat        *[3][65 * 65]uint32
 	copySatMV      []*[3][65 * 65]uint32 // as copySat, the reference moved by each of planMVs
