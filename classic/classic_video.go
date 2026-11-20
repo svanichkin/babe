@@ -45,6 +45,11 @@ const (
 	classicVideoAge         = 8
 )
 
+// ClassicVideoFastSearch: the copies' coarse search (every other shift)
+// compares every other row (call, hold 25: classic q12 1.83 -> 1.58 ms a
+// frame, 490 -> 489 B; q50 2.75 -> 2.47 ms, 2185 -> 2198 B).
+var ClassicVideoFastSearch = true
+
 // ClassicVideoHold is the change frames' hold in tenths of the luma step.
 // On the call at classic q26 (BabeCam's Classic q50, a picture alone 4409
 // B a frame): 10 took 3424 B a frame, 25 778 B, 40 487 B (with copies).
@@ -623,28 +628,35 @@ func makeAtlas(a *image.YCbCr, frame *image.YCbCr, modes []byte, tw, w, h int) *
 func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty, limit int, self bool) (int, int, bool) {
 	x0, y0 := tx*classicTile, ty*classicTile
 	x1, y1 := min(d.w, x0+classicTile), min(d.h, y0+classicTile)
+	n := x1 - x0
 	best, bx, by := -1, 0, 0
+	// rows: every rows-th row (the coarse step every other one).
+	rows := 1
 	try := func(dx, dy int) {
 		if self && dx == 0 && dy == 0 || dx < -ClassicCopyReach || dx > ClassicCopyReach || dy < -ClassicCopyReach || dy > ClassicCopyReach ||
 			x0+dx < 0 || x1+dx > d.w || y0+dy < 0 || y1+dy > d.h {
 			return
 		}
 		s := 0
-		for y := y0; y < y1 && (best < 0 || s < best); y++ {
-			src := frame.Y[frame.YOffset(x0, y):]
-			ref := p.y[(y+dy)*d.w+x0+dx:]
-			for x := 0; x < x1-x0; x++ {
-				s += absInt(int(src[x]) - int(ref[x]))
+		for y := y0; y < y1 && (best < 0 || s < best); y += rows {
+			src := frame.Y[frame.YOffset(x0, y):][:n]
+			ref := p.y[(y+dy)*d.w+x0+dx:][:n]
+			for x, v := range src {
+				s += absInt(int(v) - int(ref[x]))
 			}
 		}
 		if best < 0 || s < best {
 			best, bx, by = s, dx, dy
 		}
 	}
-	// Every other shift first, then the eight around the best.
+	// Every other shift first (by every other row), then the eight around
+	// the best (by all).
 	step := 2
 	if ClassicCopyReach <= 2 {
 		step = 1
+	}
+	if step > 1 && ClassicVideoFastSearch {
+		rows = 2
 	}
 	for dy := -ClassicCopyReach; dy <= ClassicCopyReach; dy += step {
 		for dx := -ClassicCopyReach; dx <= ClassicCopyReach; dx += step {
@@ -656,6 +668,14 @@ func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, t
 	}
 	if step > 1 {
 		cx, cy := bx, by
+		if rows > 1 {
+			// The coarse best again by all rows, to compare with.
+			rows, best = 1, -1
+			try(cx, cy)
+			if best < 0 {
+				return 0, 0, false
+			}
+		}
 		for dy := -1; dy <= 1; dy++ {
 			for dx := -1; dx <= 1; dx++ {
 				try(cx+dx, cy+dy)
@@ -675,12 +695,7 @@ func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, t
 					!copyInside(x0, y0, x1, y1, ax, ay, d.w, d.h) {
 					continue
 				}
-				s := 0
-				for y := y0; y < y1 && s < best16; y++ {
-					for x := x0; x < x1; x++ {
-						s += absInt(16*int(frame.Y[frame.YOffset(x, y)]) - subAt(p.y, d.w, x, y, ax, ay, false))
-					}
-				}
+				s := d.subSAD(p, frame, x0, y0, x1, y1, ax, ay, best16)
 				if s < best16 {
 					best16, hx, hy = s, ax, ay
 				}
@@ -694,6 +709,26 @@ func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, t
 		diff = d.tileMeanOff(p, frame, tx, ty, hx, hy, 0)
 	}
 	return hx, hy, diff <= limit
+}
+
+// subSAD is 16 times the luma error of the rectangle of frame against p
+// shifted by ax, ay quarter pixels (weighted as subAt, unrounded), stopped
+// once past stop: row by row on the slices.
+func (d *ClassicVideoDecoder) subSAD(p *videoPlanes, frame *image.YCbCr, x0, y0, x1, y1, ax, ay, stop int) int {
+	ix, iy, fx, fy := ax>>2, ay>>2, ax&3, ay&3
+	bx, by := min(fx, 1), min(fy, 1)
+	w00, w01, w10, w11 := (4-fx)*(4-fy), fx*(4-fy), (4-fx)*fy, fx*fy
+	n, s := x1-x0, 0
+	for y := y0; y < y1 && s < stop; y++ {
+		src := frame.Y[frame.YOffset(x0, y):][:n]
+		r := (y+iy)*d.w + x0 + ix
+		a, b := p.y[r:][:n], p.y[r+bx:][:n]
+		c, e := p.y[r+by*d.w:][:n], p.y[r+by*d.w+bx:][:n]
+		for x, v := range src {
+			s += absInt(16*int(v) - (w00*int(a[x]) + w01*int(b[x]) + w10*int(c[x]) + w11*int(e[x])))
+		}
+	}
+	return s
 }
 
 // A tile of a change frame: kept, coded in the atlas, or copied from the
