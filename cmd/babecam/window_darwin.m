@@ -7,6 +7,7 @@ static NSImageView *view;
 static NSString *pendingError;
 static NSTextField *metrics, *qualityLabel, *glyphLabel;
 static NSSlider *qualitySlider, *glyphSlider;
+static NSButton *glyphsBox;
 static NSPopUpButton *codecMenu, *netMenu, *filterMenu;
 static NSMutableArray<NSString *> *codecNames, *netNames, *filterNames;
 static atomic_int quality = 20;
@@ -21,11 +22,25 @@ static atomic_int glyphQuality = 50;
 @property(strong) NSWindow *window;
 @end
 static BabeDelegate *appDelegate;
-// Each codec keeps its own quality (by its name, across runs): the slider
-// moves to it when the codec is picked.
-static NSString *qualityKey(int i) {
+// Each codec keeps its own quality and Say glyphs (on and their cells; by
+// its name, across runs): the controls move to them when the codec is
+// picked.
+static NSString *codecKey(NSString *what, int i) {
     NSString *name = i >= 0 && i < (int)codecNames.count ? codecNames[i] : @"";
-    return [@"quality." stringByAppendingString:name];
+    return [what stringByAppendingString:name];
+}
+static NSString *qualityKey(int i) { return codecKey(@"quality.", i); }
+static void showGlyphs(int i) {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    BOOL on = [d boolForKey:codecKey(@"glyphs.", i)];
+    NSString *k = codecKey(@"glyphq.", i);
+    int q = [d objectForKey:k] ? (int)[d integerForKey:k] : 50;
+    glyphsBox.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    glyphSlider.enabled = on;
+    glyphSlider.doubleValue = q;
+    glyphLabel.stringValue = [NSString stringWithFormat:@"Клетки: %d",q];
+    atomic_store(&glyphQuality,q);
+    atomic_store(&glyphsOn,on ? 1 : 0);
 }
 static int savedQuality(int i) {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
@@ -98,10 +113,10 @@ static void showQuality(int q) {
     [root addSubview:qualitySlider];
     showQuality(savedQuality(atomic_load(&codec)));
     // The decoded picture drawn again as Say's glyphs (display only).
-    NSButton *glyphs = [NSButton checkboxWithTitle:@"Глифы Say" target:self action:@selector(glyphsToggled:)];
-    glyphs.frame = NSMakeRect(16,12,270,22);
-    glyphs.autoresizingMask = NSViewMaxYMargin;
-    [root addSubview:glyphs];
+    glyphsBox = [NSButton checkboxWithTitle:@"Глифы Say" target:self action:@selector(glyphsToggled:)];
+    glyphsBox.frame = NSMakeRect(16,12,270,22);
+    glyphsBox.autoresizingMask = NSViewMaxYMargin;
+    [root addSubview:glyphsBox];
     glyphLabel = [NSTextField labelWithString:@"Клетки: 50"];
     glyphLabel.frame = NSMakeRect(300,12,110,22);
     glyphLabel.autoresizingMask = NSViewMaxYMargin;
@@ -112,6 +127,7 @@ static void showQuality(int q) {
     glyphSlider.enabled = NO;
     glyphSlider.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
     [root addSubview:glyphSlider];
+    showGlyphs(atomic_load(&codec));
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -126,15 +142,18 @@ static void showQuality(int q) {
     BOOL on = sender.state == NSControlStateValueOn;
     atomic_store(&glyphsOn,on ? 1 : 0);
     glyphSlider.enabled = on;
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:codecKey(@"glyphs.", atomic_load(&codec))];
 }
 - (void)glyphChanged:(NSSlider *)sender {
     int q = (int)(sender.doubleValue + 0.5);
     atomic_store(&glyphQuality,q);
     glyphLabel.stringValue = [NSString stringWithFormat:@"Клетки: %d",q];
+    [[NSUserDefaults standardUserDefaults] setInteger:q forKey:codecKey(@"glyphq.", atomic_load(&codec))];
 }
 - (void)codecChanged:(NSPopUpButton *)sender {
     int i = (int)sender.indexOfSelectedItem;
     showQuality(savedQuality(i)); // each codec its own quality
+    showGlyphs(i);                // and its own glyphs
     atomic_store(&codec,i);
 }
 - (void)networkChanged:(NSPopUpButton *)sender {
