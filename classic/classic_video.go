@@ -2,15 +2,15 @@ package classic
 
 import (
 	"bytes"
-	"compress/flate"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"io"
 	"math"
 	"math/bits"
+
+	"github.com/klauspost/compress/flate"
 )
 
 // Video with the classic mode (experimental, BabeCam's Classic (видео)
@@ -177,6 +177,7 @@ type ClassicVideoEncoder struct {
 	age      []uint16 // frames each tile has stood
 	tiles    tileMap
 	atlas    *image.YCbCr
+	flate    videoFlate
 }
 
 // NewClassicVideoEncoder codes with enc (the classic mode: its ladder off).
@@ -284,7 +285,7 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 		if b, err = v.Enc.encode(v.atlas, q, false, v.Enc.ClassicChromaQ); err != nil {
 			return nil, err
 		}
-		if z := deflateDict(b, d.lastAtlas); ClassicVideoDict && len(d.lastAtlas) > 0 && len(z) < len(b) {
+		if z := v.flate.deflateDict(b, d.lastAtlas); ClassicVideoDict && len(d.lastAtlas) > 0 && len(z) < len(b) {
 			out = append(out, atlasDeflated)
 			out = append(out, z...)
 			b = z
@@ -321,6 +322,7 @@ type ClassicVideoDecoder struct {
 	tiles          tileMap
 	refs           []videoPlanes // the frames shown copies come from, the newest first
 	lastAtlas      []byte        // the last atlas (the classic picture), the next one's dictionary
+	flate          videoFlate
 }
 
 // NewClassicVideoDecoder decodes with dec.
@@ -376,7 +378,7 @@ func (d *ClassicVideoDecoder) Decode(data []byte) error {
 			case atlasPlain:
 			case atlasDeflated:
 				var err error
-				if pic, err = inflateDict(pic, d.lastAtlas); err != nil {
+				if pic, err = d.flate.inflateDict(pic, d.lastAtlas); err != nil {
 					return err
 				}
 			default:
@@ -461,26 +463,20 @@ func (d *ClassicVideoDecoder) copyFrom(p *videoPlanes, x0, y0, x1, y1, dx, dy, o
 		subRow(ry, p.y, d.w, x0, y, dx, dy)
 		subRow(rcb, p.cb, d.w, x0, y, dx, dy)
 		subRow(rcr, p.cr, d.w, x0, y, dx, dy)
-		for k := range ry {
-			x := x0 + k
-			if off != 0 {
-				ry[k] = videoClamp(int(ry[k]) + off)
+		if off != 0 {
+			for k, v := range ry {
+				ry[k] = videoClamp(int(v) + off)
 			}
-			yy, cb, cr := ry[k], rcb[k], rcr[k]
-			R, G, B := color.YCbCrToRGB(yy, cb, cr)
-			out[4*x], out[4*x+1], out[4*x+2], out[4*x+3] = R, G, B, 255
 		}
+		ycc2rgba(ry, rcb, rcr, out[4*x0:])
 	}
 }
 
 // toYCbCr brings the rectangle of the frame shown into d.y, d.cb, d.cr.
 func (d *ClassicVideoDecoder) toYCbCr(x0, y0, x1, y1 int) {
 	for y := y0; y < y1; y++ {
-		row := d.shown.Pix[y*d.shown.Stride:]
-		for x := x0; x < x1; x++ {
-			i := y*d.w + x
-			d.y[i], d.cb[i], d.cr[i] = color.RGBToYCbCr(row[4*x], row[4*x+1], row[4*x+2])
-		}
+		i := y*d.w + x0
+		rgba2ycc(d.shown.Pix[y*d.shown.Stride+4*x0:], d.y[i:i+x1-x0], d.cb[i:i+x1-x0], d.cr[i:i+x1-x0])
 	}
 }
 
@@ -515,17 +511,51 @@ const (
 	atlasDeflated byte = 1 // deflated with the atlas before as dictionary
 )
 
-func deflateDict(b, dict []byte) []byte {
-	var z bytes.Buffer
-	w, _ := flate.NewWriterDict(&z, flate.BestCompression, dict)
-	w.Write(b)
-	w.Close()
-	return z.Bytes()
+// videoFlate is a deflater and an inflater kept from frame to frame (their
+// dictionary set anew each time: no allocation a frame).
+type videoFlate struct {
+	w    *flate.Writer
+	r    io.ReadCloser
+	z    bytes.Buffer
+	in   bytes.Reader
+	out  bytes.Buffer
+	dict []byte
 }
 
-func inflateDict(z, dict []byte) ([]byte, error) {
-	return io.ReadAll(io.LimitReader(flate.NewReaderDict(bytes.NewReader(z), dict), maxPayloadSize))
+// deflateDict is b deflated with dict as its dictionary (valid until the
+// next call).
+func (f *videoFlate) deflateDict(b, dict []byte) []byte {
+	f.z.Reset()
+	if f.w == nil {
+		f.w, _ = flate.NewWriterDict(&f.z, flate.BestCompression, dict)
+	} else {
+		f.w.ResetDict(&f.z, dict)
+	}
+	f.w.Write(b)
+	f.w.Close()
+	return f.z.Bytes()
 }
+
+// inflateDict is z inflated with dict as its dictionary (valid until the
+// next call).
+func (f *videoFlate) inflateDict(z, dict []byte) ([]byte, error) {
+	f.in.Reset(z)
+	// The dictionary copied: the reader keeps it while it reads.
+	f.dict = append(f.dict[:0], dict...)
+	if f.r == nil {
+		f.r = flate.NewReaderDict(&f.in, f.dict)
+	} else if err := f.r.(flate.Resetter).Reset(&f.in, f.dict); err != nil {
+		return nil, err
+	}
+	f.out.Reset()
+	if _, err := f.out.ReadFrom(io.LimitReader(f.r, maxPayloadSize)); err != nil {
+		return nil, err
+	}
+	return f.out.Bytes(), nil
+}
+
+// Tried and dropped: whether a tile changed judged by every other row of
+// it (no faster, 0.15-0.35 dB worse).
 
 // tileMean is the summed |dY| + |dCb| + |dCr| of a tile of frame against
 // the frame shown (a part tile scaled up to a whole one).
@@ -762,6 +792,17 @@ func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, t
 func (d *ClassicVideoDecoder) subSAD(p *videoPlanes, frame *image.YCbCr, x0, y0, x1, y1, ax, ay, stop int) int {
 	ix, iy, fx, fy := ax>>2, ay>>2, ax&3, ay&3
 	bx, by := min(fx, 1), min(fy, 1)
+	if fx|fy != 0 && fx|fy == fx&2|fy&2 && x1-x0 == 16 && frame.SubsampleRatio == image.YCbCrSubsampleRatio444 &&
+		frame.YStride == d.w && frame.Rect.Min == (image.Point{}) {
+		// Half pixels by NEON: 16|2s - a - b| = 8 |...|, 4 |4s - ...|.
+		r := (y0+iy)*d.w + x0 + ix
+		if v, ok := halfSAD16(frame.Y[y0*d.w+x0:], p.y[r:], d.w, y1-y0, bx, by); ok {
+			if bx == 1 && by == 1 {
+				return 4 * v
+			}
+			return 8 * v
+		}
+	}
 	w00, w01, w10, w11 := (4-fx)*(4-fy), fx*(4-fy), (4-fx)*fy, fx*fy
 	n, s := x1-x0, 0
 	for y := y0; y < y1 && s < stop; y++ {
