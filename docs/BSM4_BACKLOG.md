@@ -23,7 +23,7 @@ numbers) and taken off this list.
    by 2-5 dB there.
 5. **A transform mode (DCT of the residual) for photo-like cells in
    screens**, with the choice per cell by error + lambda x bits.
-6. **Block copy with a residual with losses** (2D vectors), together with 6.
+6. **Block copy with a residual with losses** (2D vectors), together with 5.
 7. **imessage-like screens at q20-30** (coloured antialiased text: our
    coder 53 KB at 36.7 dB where the tree gave 24 KB at 31.6).
 
