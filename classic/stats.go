@@ -28,6 +28,9 @@ const (
 	statCCCand
 	statCCCache
 	statCCLit
+	statCopy
+	statCopyMV
+	statCopyOff
 	statKinds
 )
 
@@ -49,6 +52,9 @@ var statNames = [statKinds]string{
 	"cell colours: neighbour and recent colours",
 	"cell colours: cache",
 	"cell colours: pixels coded outright",
+	"video: copy flags",
+	"video: copies' shifts",
+	"video: copies' luma offsets",
 }
 
 var (

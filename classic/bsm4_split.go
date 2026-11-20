@@ -123,6 +123,7 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 	// Video: the block may copy the reference frame, its chroma too (not
 	// under chroma shared from above, nor in a tile with hybrid cells).
 	if ch.ref != nil && !c.inherit && c.noisyCells == 0 && c.copyOK() {
+		statsCat = statCopy
 		ctx := min(depth, bsm4SplitDepths-1) * 3
 		if c.avail(x-1, y) && ch.copied[y*ch.w+x-1] != 0 {
 			ctx++
@@ -137,6 +138,7 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 		if c.sc.bit(&c.m.bcopy[ctx], v) != 0 {
 			// The tile's shifts, at its first copy; then whether this
 			// copy takes one, and which.
+			statsCat = statCopyMV
 			if !c.mvCoded {
 				c.mvCoded = true
 				n := int(c.sc.uint(&c.m.bmvN, uint32(len(c.tileMVs))))
@@ -174,6 +176,7 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 				}
 			}
 			// The luma's offset.
+			statsCat = statCopyOff
 			off := 0
 			if c.sc.e != nil && c.hasPlan() {
 				off = int(c.planNode(index).copyOff)
@@ -200,8 +203,12 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 				off = 0
 			}
 			c.copyBlock(x, y, min(w, ch.w-x), min(h, ch.h-y), depth, mv, off*copyOffStep(ch))
+			if VideoLog != nil && c.sc.e != nil && c.hasPlan() {
+				c.videoLog(x, y, w, h, index, true)
+			}
 			return splitSib{}, nil
 		}
+		statsCat = statSplit
 	}
 	forced := false
 	if c.noisyCells != 0 {
@@ -309,6 +316,9 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 			_, err = c.splitNode(x2, y2, w2, h2, depth+1, rectID(c.tileX, c.tileY, x2, y2, w2, h2), a)
 			return splitSib{state: 2}, err
 		}
+	}
+	if VideoLog != nil && ch.ref != nil && c.sc.e != nil && c.hasPlan() {
+		c.videoLog(x, y, w, h, index, false)
 	}
 	return c.splitLeaf(x, y, cw, chh, depth, index, sib)
 }
