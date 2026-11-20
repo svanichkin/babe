@@ -10,7 +10,6 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,11 +30,9 @@ type codec interface {
 // codecs is the list the window offers, in its order.
 func codecs() []codec {
 	return append([]codec{
-		newBabe("Babe smooth", true, true),
-		newBabe("Babe smooth, no text network", true, false),
 		&smoothVideo{},
-		&glyphClassic{label: "Classic"}, // the classic mode as BabeCam's
-		&glyphClassic{label: "Classic (видео)", video: true},
+		&sayCodec{video: true},
+		&classicVideo{},
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
 			enc: func(q int, src, dst string) []string {
@@ -59,44 +56,6 @@ func codecs() []codec {
 			dec: func(src, dst string) []string { return []string{"djxl", src, dst, "--quiet"} }},
 		&qoiCodec{},
 	}, videoCodecs()...)
-}
-
-// babeCodec is our coder: -smooth (with or without the text network) or the
-// classic mode.
-type babeCodec struct {
-	label  string
-	smooth bool
-	enc    *classic.Encoder
-	dec    *classic.Decoder
-}
-
-func newBabe(label string, smooth, textNN bool) *babeCodec {
-	e := classic.NewEncoder()
-	d := classic.NewDecoder()
-	if smooth {
-		// As the CLI's -smooth; q100 takes its lossless path.
-		e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
-		e.CornerMinSize = 5
-		e.GlyphDownscaleAuto, e.PatternLines = true, true
-		e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
-		e.TextNN = textNN
-		d.Smooth = true
-	}
-	return &babeCodec{label: label, smooth: smooth, enc: e, dec: d}
-}
-
-func (c *babeCodec) name() string { return c.label }
-
-func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
-	if c.smooth {
-		smoothSwitches.apply(c.enc, c.dec)
-	}
-	b, err := c.enc.Encode(frame, q, false)
-	if err != nil {
-		return nil, 0, err
-	}
-	im, err := c.dec.Decode(b, false)
-	return im, len(b), err
 }
 
 // smoothVideo is -smooth as video (classic.VideoEncoder): the first frame
@@ -193,126 +152,50 @@ func newSmoothCoders() (*classic.Encoder, *classic.Decoder) {
 	return e, d
 }
 
-// glyphClassic is the classic mode on its ladder (classic.Ladder): Say's
-// cells at q0-q42, the classic mode's q15-q99 above. Glyph tiles and predicted values (-cglyph -cpred) were dropped
-// from the classic part: from its q15 they saved 3-8% for twice the time.
-// As video, the cells go as Say's video (sayCodec: the cell hold, change
-// frames, the simulated path), the classic part as the classic mode's
-// video (classic.ClassicVideoEncoder: a keyframe, then the changed tiles;
-// through the simulated path still a picture a frame).
-type glyphClassic struct {
-	label string
-	video bool
-	mode  string // the last frame's: the cells, or the classic quality and the chroma's
-	enc   *classic.Encoder
-	dec   *classic.Decoder
-	cells *sayCodec // video: Say's cells while the ladder is on them (nil above)
-	src   []byte    // the luma of the frame the picture shown was made of
-	cv    *classic.ClassicVideoEncoder
-	cvd   *classic.ClassicVideoDecoder
-	shown *image.RGBA // the classic video's picture, copied
+// classicVideo is the classic mode as video (classic.ClassicVideoEncoder:
+// a keyframe, then the changed tiles coded or copied), at the classic
+// mode's own quality (q100 coded as q99). Through the simulated path it
+// still goes a picture a frame.
+type classicVideo struct {
+	enc   *classic.ClassicVideoEncoder
+	dec   *classic.ClassicVideoDecoder
+	q     int
+	src   []byte      // the luma of the frame the picture shown was made of
+	shown *image.RGBA // the decoder's picture, copied
 }
 
-// classicFrom0 is the classic quality BabeCam's Classic takes at ladder
-// step q (43-99): the classic mode from its q0 (the ladder's own from q15),
-// to see its bottom.
-func classicFrom0(q int) int {
-	const from = 43 // the ladder's first classic step (classic.Ladder)
-	return int(math.Round(float64(q-from) * 99 / float64(99-from)))
-}
-
-// runVideo codes the frame as the classic mode's video at its quality q.
-func (c *glyphClassic) runVideo(frame *image.YCbCr, q int) (*image.RGBA, int, error) {
-	c.cells, c.src = nil, frame.Y
-	if c.cv == nil {
-		c.cv = classic.NewClassicVideoEncoder(c.enc)
-		c.cvd = classic.NewClassicVideoDecoder(classic.NewDecoder())
+// name: the menu's before the first frame, then with the quality.
+func (c *classicVideo) name() string {
+	if c.enc == nil {
+		return "Classic (видео)"
 	}
-	b, err := c.cv.Encode(frame, q)
+	return fmt.Sprintf("Classic (видео, q%d)", c.q)
+}
+
+// source is the luma of the camera frame the picture shown was made of.
+func (c *classicVideo) source() []byte { return c.src }
+
+func (c *classicVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+	if c.enc == nil {
+		c.enc = classic.NewClassicVideoEncoder(classic.NewEncoder())
+		c.dec = classic.NewClassicVideoDecoder(classic.NewDecoder())
+	}
+	c.q, c.src = min(q, 99), frame.Y
+	b, err := c.enc.Encode(frame, c.q)
 	if err != nil {
 		return nil, 0, err
 	}
 	if b != nil {
-		if err := c.cvd.Decode(b); err != nil {
+		if err := c.dec.Decode(b); err != nil {
 			return nil, 0, err
 		}
 	}
-	p := c.cvd.Picture()
+	p := c.dec.Picture()
 	if c.shown == nil || c.shown.Rect != p.Rect {
 		c.shown = image.NewRGBA(p.Rect)
 	}
 	copy(c.shown.Pix, p.Pix)
 	return c.shown, len(b), nil
-}
-
-// stream: the video's cells go through the simulated path as Say's stream.
-func (c *glyphClassic) stream() bool { return c.cells != nil }
-
-// source is the luma of the camera frame the picture shown was made of.
-func (c *glyphClassic) source() []byte {
-	if c.cells != nil {
-		return c.cells.source()
-	}
-	return c.src
-}
-
-// netStatus is the simulated path and the call, "" without one.
-func (c *glyphClassic) netStatus() string {
-	if c.cells != nil {
-		return c.cells.netStatus()
-	}
-	return ""
-}
-
-func (c *glyphClassic) name() string { return c.label + c.mode }
-
-func (c *glyphClassic) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
-	if c.enc == nil {
-		c.enc, c.dec = classic.NewEncoder(), classic.NewDecoder()
-		c.enc.ClassicLadder = true
-	}
-	w, h := frame.Rect.Dx(), frame.Rect.Dy()
-	if s, inner := classic.Ladder(q, w, h); s > 0 {
-		cols, rows := classic.SayGrid(w, h, s)
-		c.mode = fmt.Sprintf(" (Say, %d×%d клеток)", cols, rows)
-		if c.video {
-			if c.cells == nil {
-				c.cells = &sayCodec{video: true} // a keyframe first
-			}
-			return c.cells.runGrid(frame, cols, rows)
-		}
-	} else {
-		if q < 100 {
-			inner = classicFrom0(q)
-		}
-		c.mode = fmt.Sprintf(" (q%d)", inner)
-		if c.video {
-			return c.runVideo(frame, inner)
-		}
-		// The classic part at its own quality (from q0, not the ladder's).
-		c.cells, c.src = nil, frame.Y
-		c.enc.ClassicLadder = false
-		b, err := c.enc.Encode(frame, inner, false)
-		c.enc.ClassicLadder = true
-		if err != nil {
-			return nil, 0, err
-		}
-		im, err := c.dec.Decode(b, false)
-		if err != nil {
-			return nil, 0, err
-		}
-		return toRGBA(im), len(b), nil
-	}
-	c.cells, c.src = nil, frame.Y
-	b, err := c.enc.Encode(frame, q, false)
-	if err != nil {
-		return nil, 0, err
-	}
-	im, err := c.dec.Decode(b, false)
-	if err != nil {
-		return nil, 0, err
-	}
-	return toRGBA(im), len(b), nil
 }
 
 type jpegCodec struct{ buf bytes.Buffer }
@@ -463,7 +346,7 @@ const (
 
 func (c *sayCodec) name() string {
 	if c.video {
-		return "Say (terminal cells, video)"
+		return "Say (видео)"
 	}
 	return "Say (terminal cells, pictures)"
 }
