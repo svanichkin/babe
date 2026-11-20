@@ -2935,3 +2935,9 @@ same reference's): q20 125.5 -> 106.5 B a change frame (-15.1%), q40
 decoder agree on every frame; losscheck (600 frames, 0/5/20% lost, the
 word back at once, after 3 or 40, 14 size changes): no mismatch. A video
 format change: both sides of a call need it.
+Tried and dropped (2026-11-20): a tile's list of shifts coded as the same
+as the tile's in the reference (a bit at each tile with copies; the lists
+kept in the ring with the frames; shifts in another order put in the
+reference's): q20 106.5 -> 107.8 B a change frame (+1.2%), q40 +0.4%; no
+mismatch under loss. The "61% repeat" were mostly empty lists (6092 of
+8925), which cost next to nothing anyway; full lists seldom repeat.
