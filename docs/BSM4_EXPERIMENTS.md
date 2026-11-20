@@ -2815,3 +2815,25 @@ ringing), two-colour and four-colour palette cells with a JBIG-like map
 benchmark tool (docs/benchmarks/tools/bbench) now codes -smooth as the
 CLI: the text network and the blend (the 2026-11-14 comparison had
 neither: screenshots came out at ~30 dB).
+
+Planner network, first try (2026-11-20, backlog 18; not kept). At every
+node of 8x8 and up the split test passes, 24 O(1) features (the leaf's
+error and chroma cost in lambdas, variance and smoothed deviation, the
+quarters' means and spreads, left/right and top/bottom differences, the
+copy's error, size, depth, the quality) in the text network's shape (32 ->
+16 -> 1, int8, its NEON/SSE2 kernel) predict whether the full search will
+split; under a threshold the search below is skipped. Data (cmd/planlog):
+118 pictures from ~/Downloads at q10-90 and both recorded calls at
+q10-70, a fifth of the nodes (screenshots left out: there the cell coder
+takes most); trained by cmd/trainplannet, call2 and every seventh picture
+validating: 90.5% of these nodes split; at threshold 64 39% of the
+leaves skipped for 0.29% of the splits, at 128 62% for 1.33%. Coded: video
+(call2) skips only 1-4% of the 0.7-1.3 million nodes weighed, bytes and
+PSNR within noise; Kodak q30 6-33% (T128 -4.3% bytes, -0.17 dB), q70-90
+under 2%. Instructions (and cycles) of coding and decoding against off:
+video q20/40/60 +5.1 to +8.8% (cycles +5.8 to +8.6%), Kodak q30 T64 +3.0%,
+T128 -4.0% (cycles -2.9%), q50 +2.6 to +5.5%. The network costs more than
+it saves: the search's own bounds and tests already cut almost every
+hopeless branch, and nine in ten of the nodes it weighs do split. A next
+try would need a decision that saves more per evaluation (the textured
+leaves' search, the direction, the ternary split) or far cheaper inputs.

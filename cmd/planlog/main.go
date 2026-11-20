@@ -45,6 +45,8 @@ func main() {
 	nf := flag.Int("nf", 300, "frames taken from each recording")
 	vqs := flag.String("vq", "10,20,30,40,50,60,70", "video qualities")
 	out := flag.String("out", "plan.bin", "output")
+	keep := flag.Float64("keep", 1, "the share of the nodes kept (at random)")
+	id0 := flag.Int("id0", 0, "the first picture's number (to add to another run's records)")
 	flag.Parse()
 
 	f, err := os.Create(*out)
@@ -56,10 +58,14 @@ func main() {
 	defer w.Flush()
 
 	var rec [recSize]byte
-	var id uint32
+	id := uint32(*id0)
 	var q, video byte
 	var count, splits int
+	pick := rand.New(rand.NewSource(*seed + 1))
 	classic.PlanLog = func(s *classic.PlanSample) {
+		if *keep < 1 && pick.Float64() >= *keep {
+			return
+		}
 		binary.LittleEndian.PutUint32(rec[0:], id)
 		rec[4], rec[5] = q, video
 		fl := byte(0)

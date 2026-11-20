@@ -18,6 +18,8 @@ import (
 	"math/rand"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/svanichkin/Babe/classic"
 	"github.com/svanichkin/Babe/internal/textmap"
@@ -44,36 +46,88 @@ type sample struct {
 }
 
 func main() {
-	in := flag.String("in", "plan.bin", "cmd/planlog's records")
+	in := flag.String("in", "plan.bin", "cmd/planlog's records (comma-separated files)")
 	out := flag.String("out", "", "generated Go weights (none: report only)")
 	epochs := flag.Int("epochs", 20, "epochs")
 	maxTrain := flag.Int("max", 2000000, "training samples at most (at random)")
+	valIDs := flag.String("val", "", "comma-separated picture numbers also validating (a recording)")
+	only := flag.String("only", "", "comma-separated picture numbers and ranges (a-b) kept (none: all)")
 	flag.Parse()
 
-	data, err := os.ReadFile(*in)
-	if err != nil {
-		panic(err)
+	val := map[uint32]bool{}
+	for _, f := range strings.Split(*valIDs, ",") {
+		if v, err := strconv.Atoi(strings.TrimSpace(f)); err == nil {
+			val[uint32(v)] = true
+		}
 	}
+	keepID := func(id uint32) bool { return true }
+	if *only != "" {
+		type span struct{ a, b uint32 }
+		var spans []span
+		for _, f := range strings.Split(*only, ",") {
+			a, b, ok := strings.Cut(strings.TrimSpace(f), "-")
+			x, _ := strconv.Atoi(a)
+			y := x
+			if ok {
+				y, _ = strconv.Atoi(b)
+			}
+			spans = append(spans, span{uint32(x), uint32(y)})
+		}
+		keepID = func(id uint32) bool {
+			for _, s := range spans {
+				if id >= s.a && id <= s.b {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	var data []byte
+	for _, path := range strings.Split(*in, ",") {
+		d, err := os.ReadFile(path)
+		if err != nil {
+			panic(err)
+		}
+		data = append(data, d...)
+	}
+	isVal := func(id uint32) bool { return id%7 == 3 || val[id] }
+	// Thinned while read, so memory stays bounded.
+	var nT, nV int
+	for o := 0; o+recSize <= len(data); o += recSize {
+		id := binary.LittleEndian.Uint32(data[o:])
+		if keepID(id) {
+			if isVal(id) {
+				nV++
+			} else {
+				nT++
+			}
+		}
+	}
+	pT, pV := min(1, float64(*maxTrain)/float64(max(1, nT))), min(1, 400000/float64(max(1, nV)))
+	thin := rand.New(rand.NewSource(7))
 	var train, valid []sample
 	for o := 0; o+recSize <= len(data); o += recSize {
 		r := data[o : o+recSize]
 		s := sample{pic: binary.LittleEndian.Uint32(r), q: int(r[4]), video: r[5] != 0, split: r[6]&1 != 0}
+		if !keepID(s.pic) {
+			continue
+		}
+		if p := pT; isVal(s.pic) && thin.Float64() >= pV || !isVal(s.pic) && thin.Float64() >= p {
+			continue
+		}
 		s.logW, s.logH = int(r[7]), int(r[8])
 		s.area = float64(int(1)<<s.logW) * float64(int(1)<<s.logH)
 		for i := 0; i < NF; i++ {
 			s.rawVec[i] = math.Float32frombits(binary.LittleEndian.Uint32(r[10+4*i:]))
 		}
-		if s.pic%7 == 3 {
+		if isVal(s.pic) {
 			valid = append(valid, s)
 		} else {
 			train = append(train, s)
 		}
 	}
+	data = nil
 	rng := rand.New(rand.NewSource(18))
-	if len(train) > *maxTrain {
-		rng.Shuffle(len(train), func(i, j int) { train[i], train[j] = train[j], train[i] })
-		train = train[:*maxTrain]
-	}
 	fmt.Println("train", len(train), "validation", len(valid))
 
 	// Each feature to [0, 1] by its 0.5% and 99.5% points on the training set.
@@ -94,10 +148,7 @@ func main() {
 		for k := 0; k < NF; k++ {
 			s.x[k] = min(1, max(0, (float64(s.rawVec[k])-lo[k])*scale[k]))
 		}
-		if s.video {
-			s.x[NF] = 1
-		}
-		// Inputs past NF+1 stay 0.
+		// Inputs past NF stay 0 (video shows in the copy's error, feature 22).
 		// Quantize as the coder will.
 		for k := range s.x {
 			s.x[k] = math.Round(s.x[k]*127) / 127
