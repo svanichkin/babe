@@ -77,6 +77,11 @@ var ClassicVideoCopies = true
 // bytes (call, hold 25: classic q12 758 -> 1033 B a frame, q26 588 -> 765,
 // q50 3535 -> 4439), the grey costing more than the neighbours save.
 
+// Tiles of 8 and 32 tried (call, hold 25 and 40, classic q12 and q26): 32
+// fewer bytes (q12 hold 25 758 -> 616 B a frame) but as much worse, as a
+// higher hold (16 gave the same quality in about 500 B); 8 more bytes for
+// more quality, at equal quality about as 16 (the map four times longer).
+
 // ClassicCopyReach is the farthest a copied tile's pixels come from (the
 // same on both sides: a shift is coded in classicShiftBits bits).
 // On the call at classic q26 (hold 25 / 40, the search every other shift
