@@ -1418,12 +1418,13 @@ func decodeChannelToPixWorker(data []byte, imgW, imgH int, pix []byte, strideByt
 	*dstErr = decodeChannelToPix(data, imgW, imgH, pix, strideBytes, channelOffset)
 }
 
-// ycbcrPixel converts one pixel to R, G, B and an opaque alpha.
+// ycbcrPixel converts one pixel to R, G, B and an opaque alpha, each term
+// rounded (+32768; truncated the colours came out 1.7 levels dark).
 func ycbcrPixel(y, cb, cr byte) (byte, byte, byte, byte) {
 	Y, Cb, Cr := int32(y), int32(cb)-128, int32(cr)-128
-	R := Y + ((91881 * Cr) >> 16)
-	G := Y - ((22554*Cb + 46802*Cr) >> 16)
-	B := Y + ((116130 * Cb) >> 16)
+	R := Y + ((91881*Cr + 32768) >> 16)
+	G := Y - ((22554*Cb + 46802*Cr + 32768) >> 16)
+	B := Y + ((116130*Cb + 32768) >> 16)
 	return uint8(max(0, min(255, R))), uint8(max(0, min(255, G))), uint8(max(0, min(255, B))), 255
 }
 
@@ -1448,8 +1449,8 @@ func ycbcrToRGB(pix []byte, stride, imgW int, yStart, yEnd int, hasCb, hasCr boo
 				Cb := int32(pix[o+1]) - 128
 
 				R := Y
-				G := Y - ((22554 * Cb) >> 16)
-				B := Y + ((116130 * Cb) >> 16)
+				G := Y - ((22554*Cb + 32768) >> 16)
+				B := Y + ((116130*Cb + 32768) >> 16)
 
 				if R < 0 {
 					R = 0
@@ -1484,8 +1485,8 @@ func ycbcrToRGB(pix []byte, stride, imgW int, yStart, yEnd int, hasCb, hasCr boo
 				Y := int32(pix[o+0])
 				Cr := int32(pix[o+2]) - 128
 
-				R := Y + ((91881 * Cr) >> 16)
-				G := Y - ((46802 * Cr) >> 16)
+				R := Y + ((91881*Cr + 32768) >> 16)
+				G := Y - ((46802*Cr + 32768) >> 16)
 				B := Y
 
 				if R < 0 {
@@ -1942,9 +1943,9 @@ type yuv struct {
 
 func rgbToYCbCr(r, g, b uint8) yuv {
 	rr, gg, bb := int32(r), int32(g), int32(b)
-	Y := (77*rr + 150*gg + 29*bb) >> 8 // ≈ 0.299 0.587 0.114
-	Cb := ((-43*rr - 85*gg + 128*bb) >> 8) + 128
-	Cr := ((128*rr - 107*gg - 21*bb) >> 8) + 128
+	Y := (77*rr + 150*gg + 29*bb + 128) >> 8 // ≈ 0.299 0.587 0.114, rounded
+	Cb := ((-43*rr - 85*gg + 128*bb + 127) >> 8) + 128
+	Cr := ((128*rr - 107*gg - 21*bb + 127) >> 8) + 128
 	return yuv{int16(Y), int16(Cb), int16(Cr)}
 }
 

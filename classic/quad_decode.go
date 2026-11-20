@@ -141,9 +141,9 @@ func (d *Decoder) decodeQuadImage(segments [3][]byte, w, h int, lossless bool, s
 			if cr != nil {
 				Cr = int32(cr[j]) - 128
 			}
-			R := Y + ((91881 * Cr) >> 16)
-			G := Y - ((22554*Cb + 46802*Cr) >> 16)
-			B := Y + ((116130 * Cb) >> 16)
+			R := Y + ((91881*Cr + 32768) >> 16)
+			G := Y - ((22554*Cb + 46802*Cr + 32768) >> 16)
+			B := Y + ((116130*Cb + 32768) >> 16)
 			p := pix[j*4 : j*4+4]
 			p[0], p[1], p[2], p[3] = byte(max(0, min(255, R))), byte(max(0, min(255, G))), byte(max(0, min(255, B))), 255
 		}
