@@ -60,10 +60,6 @@ var ClassicVideoAtlasDrop = 0
 // B a frame): 10 took 3424 B a frame, 25 778 B, 40 487 B (with copies).
 var ClassicVideoHold = 25
 
-// ClassicVideoSquares: a tile changes by its worst 4x4 square (no tails
-// behind a moving head, more tiles sent) instead of its mean.
-var ClassicVideoSquares = false
-
 // ClassicVideoStats adds up the change frames' parts: tiles sent, the
 // maps' bytes, the atlases' bytes.
 var ClassicVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
@@ -223,10 +219,7 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 	if v.Hold > 0 {
 		hold = v.Hold
 	}
-	limit := classicScale(q).YStep * hold * 16 / 10 // a 4x4 square's
-	if !ClassicVideoSquares {
-		limit *= classicTile * classicTile / 16
-	}
+	limit := classicScale(q).YStep * hold * 16 / 10 * (classicTile * classicTile / 16)
 	coded, copies := 0, 0
 	for ty := 0; ty < th; ty++ {
 		for tx := 0; tx < tw; tx++ {
@@ -235,12 +228,7 @@ func (v *ClassicVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) 
 			if v.age[i] >= classicVideoAge {
 				l /= 2
 			}
-			var diff int
-			if ClassicVideoSquares {
-				diff = d.tileDiff(frame, tx, ty, 0, 0)
-			} else {
-				diff = d.tileMean(frame, tx, ty, 0, 0)
-			}
+			diff := d.tileMean(frame, tx, ty, 0, 0)
 			v.tiles.mode[i] = tileKeep
 			switch {
 			case diff <= l:
@@ -515,30 +503,9 @@ func (d *ClassicVideoDecoder) toYCbCr(x0, y0, x1, y1 int) {
 	}
 }
 
-// tileDiff is the largest summed |dY| + |dCb| + |dCr| of the 4x4 squares
-// of a tile of frame against the frame shown (a part square scaled up to a
-// whole one): an edge that moved changes a few squares much, which the
-// tile's mean hid (tails of tiles left behind a moving head).
-func (d *ClassicVideoDecoder) tileDiff(frame *image.YCbCr, tx, ty, dx, dy int) int {
-	worst := 0
-	for sy := ty * classicTile; sy < min(d.h, (ty+1)*classicTile); sy += 4 {
-		for sx := tx * classicTile; sx < min(d.w, (tx+1)*classicTile); sx += 4 {
-			x1, y1 := min(d.w, sx+4), min(d.h, sy+4)
-			s := 0
-			for y := sy; y < y1; y++ {
-				for x := sx; x < x1; x++ {
-					i := (y+dy)*d.w + x + dx
-					s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(d.y[i]))
-					ci := frame.COffset(x, y)
-					s += absInt(int(frame.Cb[ci]) - int(d.cb[i]))
-					s += absInt(int(frame.Cr[ci]) - int(d.cr[i]))
-				}
-			}
-			worst = max(worst, s*16/((x1-sx)*(y1-sy)))
-		}
-	}
-	return worst
-}
+// Tried and dropped: a tile judged changed by its worst 4x4 square instead
+// of its mean (to catch an edge that moved a pixel or two, which leaves
+// tails of held tiles behind a moving head): more tiles sent, more bytes.
 
 // The atlas's coding in a change frame (a byte before it).
 const (
@@ -812,13 +779,7 @@ func (d *ClassicVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, t
 			}
 		}
 	}
-	var diff int
-	if ClassicVideoSquares && self && hx&3 == 0 && hy&3 == 0 {
-		diff = d.tileDiff(frame, tx, ty, hx/4, hy/4)
-	} else {
-		diff = d.tileMeanOff(p, frame, tx, ty, hx, hy, 0)
-	}
-	return hx, hy, diff <= limit
+	return hx, hy, d.tileMeanOff(p, frame, tx, ty, hx, hy, 0) <= limit
 }
 
 // subSAD is 16 times the luma error of the rectangle of frame against p
