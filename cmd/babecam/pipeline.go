@@ -124,6 +124,8 @@ func stream(c codec) bool {
 		return c.video
 	case *smoothVideo:
 		return true
+	case *classicVideo:
+		return true
 	}
 	return false
 }

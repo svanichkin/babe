@@ -196,9 +196,12 @@ func newSmoothCoders() (*classic.Encoder, *classic.Decoder) {
 // classicVideo is the classic mode as video (classic.ClassicVideoEncoder:
 // a keyframe, then the changed tiles coded or copied), its quality the
 // video's ladder (classic.ClassicVideoLadder: the classic quality, the
-// hold and the change tiles' drop together). Through the simulated path it
-// still goes a picture a frame.
+// hold and the change tiles' drop together). Through a simulated path it
+// goes as classicNet: a frame a datagram, a keyframe asked for after a
+// loss.
 type classicVideo struct {
+	net   *classicNet // through a simulated path (netChoice)
+	netSc int
 	enc   *classic.ClassicVideoEncoder
 	dec   *classic.ClassicVideoDecoder
 	q     int
@@ -218,12 +221,32 @@ func (c *classicVideo) name() string {
 // source is the luma of the camera frame the picture shown was made of.
 func (c *classicVideo) source() []byte { return c.src }
 
+// netStatus is the simulated path and the call, "" without one.
+func (c *classicVideo) netStatus() string {
+	if c.net == nil {
+		return ""
+	}
+	return c.net.status()
+}
+
 func (c *classicVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
 	if c.enc == nil {
 		c.enc = classic.NewClassicVideoEncoder(classic.NewEncoder())
 		c.dec = classic.NewClassicVideoDecoder(classic.NewDecoder())
 	}
 	c.q, c.src = q, frame.Y
+	if netChoice > 0 {
+		if c.net == nil || c.netSc != netChoice {
+			c.net, c.netSc = newClassicNet(&netScenarios[netChoice]), netChoice
+		}
+		im, n, src, err := c.net.frame(frame, q)
+		if err != nil || im == nil {
+			return nil, n, err
+		}
+		c.src = src
+		return im, n, nil
+	}
+	c.net = nil
 	b, err := c.enc.EncodeLadder(frame, q)
 	if err != nil {
 		return nil, 0, err
