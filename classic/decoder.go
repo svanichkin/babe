@@ -54,6 +54,11 @@ type Decoder struct {
 	// reconstruction; it leaves high-contrast edges and lossless mode intact.
 	Dither3 bool
 
+	// Ref is the reference frame's Y, Cb and Cr planes for a frame of video
+	// (VideoDecoder): blocks the frame copies come from them. Nil: a
+	// picture alone.
+	Ref [3][]byte
+
 	// Smooth enables experimental large-glyph reconstruction for images with
 	// stored corners. Blocks of 4x4 and smaller are preserved.
 	Smooth bool
@@ -63,6 +68,8 @@ type Decoder struct {
 	// rectangles: 0 by the chroma level step (three quarters of it, up to
 	// 6), a negative value none.
 	ChromaBlur int
+
+	drawn drawnPlanes // DecodePlanes' last, for Picture
 
 	// Seam is the largest step across the border of a textured leaf or
 	// classic cell (BSM4) smoothed as a seam; larger steps are edges. 0

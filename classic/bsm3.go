@@ -126,6 +126,30 @@ type bsm3Channel struct {
 	size       []uint8   // log2(leaf side)+1 per decoded pixel, 0 before
 	grain      []uint8   // error-split luma: grain amplitude per tile
 	fg         filmGrain // error-split luma: film grain model
+	// Video (VideoEncoder): the reference frame's plane (nil: a picture
+	// alone). A block of an error-split tree may then copy it (a bit before
+	// its split flag); copied marks those pixels.
+	ref     []byte
+	copied  []uint8
+	copyVal []byte   // what the copies put there (the reference, moved)
+	copyID  []uint32 // the copy each pixel is of (its corner, 1+y*w+x; 0: none)
+}
+
+// startFrame sets the channel's reference for the frame (nil: a picture
+// alone), nothing copied yet.
+func (ch *bsm3Channel) startFrame(ref []byte, n int) {
+	ch.ref = nil
+	if ref != nil {
+		ch.ref = ref[:n]
+		ch.copied = grow(ch.copied, n)
+		clear(ch.copied[:n])
+		ch.copyVal = grow(ch.copyVal, n)
+		if cap(ch.copyID) < n {
+			ch.copyID = make([]uint32, n)
+		}
+		ch.copyID = ch.copyID[:n]
+		clear(ch.copyID)
+	}
 }
 
 func newBSM3Channel(w, h, step, gstep int, ch *bsm3Channel) *bsm3Channel {
@@ -187,6 +211,22 @@ type bsm3Models struct {
 	// from the coded pixels there against the leaf's level. Last: the
 	// priors index the models before them.
 	btcMask2 [2][81]bitModel
+	// Video: the block copies the reference. After every model the priors
+	// (bsm4_prior.go) index: a model put before them would shift them.
+	bcopy [bsm4SplitDepths * 3]bitModel
+	// Video: the tile's shifts of the reference (coded at its first copy):
+	// how many, each one's x and y; a copy moved or not (by depth), by
+	// which of them.
+	bmvN    uintModel
+	bmvZero [2]bitModel
+	bmvSign [2]bitModel
+	bmvMag  [2]uintModel
+	bmvUse  [bsm4SplitDepths]bitModel
+	bmvIdx  uintModel
+	// A copy's luma moved by an offset (by depth), its sign and size.
+	boff     [bsm4SplitDepths]bitModel
+	boffSign [1]bitModel
+	boffMag  uintModel
 	// Hybrid classic cells: the cell flags by left and top cells, luma
 	// blocks' modes, levels, contrasts and mask bits by size class, chroma.
 }
@@ -232,6 +272,18 @@ func newBSM3Models() *bsm3Models {
 		resetBitModels(m.cmag[i][:])
 	}
 	resetBitModels(m.bchere[:])
+	resetBitModels(m.bcopy[:])
+	resetBitModels(m.bmvN[:])
+	resetBitModels(m.bmvZero[:])
+	resetBitModels(m.bmvSign[:])
+	for i := range m.bmvMag {
+		resetBitModels(m.bmvMag[i][:])
+	}
+	resetBitModels(m.bmvUse[:])
+	resetBitModels(m.bmvIdx[:])
+	resetBitModels(m.boff[:])
+	resetBitModels(m.boffSign[:])
+	resetBitModels(m.boffMag[:])
 	for n := range m.hzero {
 		resetBitModels(m.hzero[n][:])
 		resetBitModels(m.hsign[n][:])
@@ -431,15 +483,28 @@ type bsm3Coder struct {
 	inh            [2]int
 	cbRes          int // the leaf's Cb correction (Cr contexts)
 	grainOn        bool
-	fgOn           bool     // film grain: a factor follows each tile
-	btcOn          bool     // leaves may be textured (BTC)
-	btcFine        bool     // encoder: textures may have one-pixel cells
-	curveW         float64  // encoder: the error weight of cells on edge curves (CurveWeight)
-	curveMasks     []uint64 // encoder: those cells, per tile (nil: none)
-	minSide        int      // no block splits into a side below this (0, 1: none)
-	noisyCells     uint64   // hybrid: the tile's classic 8x8 cells
-	noisyMasks     []uint64 // hybrid: every tile's classic cells (nil: none)
-	fast           bool     // encoder: no ternary splits
+	fgOn           bool       // film grain: a factor follows each tile
+	btcOn          bool       // leaves may be textured (BTC)
+	btcFine        bool       // encoder: textures may have one-pixel cells
+	curveW         float64    // encoder: the error weight of cells on edge curves (CurveWeight)
+	curveMasks     []uint64   // encoder: those cells, per tile (nil: none)
+	minSide        int        // no block splits into a side below this (0, 1: none)
+	noisyCells     uint64     // hybrid: the tile's classic 8x8 cells
+	noisyMasks     []uint64   // hybrid: every tile's classic cells (nil: none)
+	fast           bool       // encoder: no ternary splits
+	copyTile       bool       // encoder, video: the tile's blocks may copy the reference
+	planArena      *planArena // encoder: where keepPlan keeps the tiles' plans (nil: slices of their own)
+	smallK         float64    // encoder: splits into a side below 4 weighed only where the luma errs smallK times what a split needs (smallSplitKAt; 0: always)
+	copySat        *[3][65 * 65]uint32
+	copySatMV      []*[3][65 * 65]uint32 // as copySat, the reference moved by each of planMVs
+	planMVs        [][2]int              // encoder, video: the tile's shifts found
+	mvBits         float64               // the plan's price of a moved copy's flags
+	tileStatic     bool                  // encoder, video: the tile copied whole, not planned
+	copySums       []*[65 * 65]uint32    // encoder, video: luma's sums: the tile's, the reference's unmoved and by planMVs
+	tileMVLists    [][][2]int            // encoder: planMVs made before coding, by tile
+	tileMVs        [][2]int              // video: the tile's shifts as coded
+	mvMap          []int                 // encoder: a plan's shift's place in tileMVs (-1: unused)
+	mvCoded        bool                  // the tile's shifts are coded (at its first copy)
 }
 
 func (c *bsm3Coder) vertexIndex(vx, vy int) int {
@@ -549,6 +614,7 @@ func (c *bsm3Coder) codeTile(x, y int) error {
 	if c.kind == bsm4Split {
 		c.tileX, c.tileY = x, y
 		c.noisyCells = 0
+		c.tileMVs, c.mvCoded = c.tileMVs[:0], false
 		if c.noisyMasks != nil {
 			c.noisyCells = c.noisyMasks[(y/bsm3Tile)*((c.ch.w+bsm3Tile-1)/bsm3Tile)+x/bsm3Tile]
 		}
@@ -557,7 +623,7 @@ func (c *bsm3Coder) codeTile(x, y int) error {
 			c.tilePlanPos = 0
 		} else if c.sc.e != nil && c.optimizeSplit {
 			if c.splitPlan == nil {
-				c.splitPlan = getBSM4Plan()
+				c.usePlan(getBSM4Plan())
 			}
 			c.splitPlan.cur++
 			c.tileX, c.tileY = x, y
@@ -566,6 +632,9 @@ func (c *bsm3Coder) codeTile(x, y int) error {
 			if bsm4ChromaInherit && len(c.joint) > 0 && !bsm4JointPlan {
 				c.planChroma(x, y, bsm3Tile, bsm3Tile, 0)
 			}
+		}
+		if c.sc.e != nil && c.hasPlan() && c.ch.ref != nil {
+			c.plannedMVs((y/bsm3Tile)*((c.ch.w+bsm3Tile-1)/bsm3Tile) + x/bsm3Tile)
 		}
 		_, err := c.splitNode(x, y, bsm3Tile, bsm3Tile, 0, 0, splitSib{})
 		if err == nil && c.grainOn {
@@ -1032,7 +1101,7 @@ func bsm3BandRows(h, bands, b int) (int, int) {
 // unpackBSM3 decodes every layer band of data into chans: slots 0-2 hold
 // Y, Cb and Cr; with layered luma, slot 0 is first its smooth layer and slot
 // 3 its detail, and slot 0 then receives their sum.
-func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, color bool, err error) {
+func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]byte) (w, h int, color bool, err error) {
 	if len(data) < bsm3HeaderSize || string(data[:4]) != bsm3Magic && string(data[:4]) != bsm4Magic {
 		return 0, 0, false, fmt.Errorf("bsm3: invalid header")
 	}
@@ -1180,6 +1249,20 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 			chans[0].cells = masks
 		}
 	}
+	// Video: the reference planes, a frame coded against them.
+	for c := 0; c < 3; c++ {
+		if chans[c] == nil {
+			continue
+		}
+		var ref []byte
+		if c < len(refs) && refs[c] != nil {
+			if len(refs[c]) < w*h {
+				return 0, 0, false, fmt.Errorf("bsm3: the reference is %d pixels, the frame %d", len(refs[c]), w*h)
+			}
+			ref = refs[c]
+		}
+		chans[c].startFrame(ref, w*h)
+	}
 	errs := make([]error, nstreams)
 	coders := make([]*bsm3Coder, nstreams)
 	for c := 0; c < len(chans); c++ {
@@ -1282,12 +1365,71 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool) (w, h int, c
 const bsm4PlanesPixels = 1 << 20
 
 func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
-	w, h, color, err := unpackBSM3(data, &d.bsm3, d.Parallel)
+	w, h, color, crvRef, err := d.bsm4Draw(data)
 	if err != nil {
 		return nil, err
 	}
+	return d.bsm4RGB(data, w, h, color, crvRef)
+}
+
+// DecodePlanes decodes a lossy -smooth image (BSM3 or BSM4) into copies of
+// its Y, Cb and Cr planes as drawn, before the RGB stages (guided chroma,
+// film grain, curves): what a video coder keeps as its reference
+// (cmd/babecam). Without colour Cb and Cr are 128.
+func (d *Decoder) DecodePlanes(data []byte) (w, h int, y, cb, cr []byte, err error) {
+	if len(data) < 4 || string(data[:4]) != bsm3Magic && string(data[:4]) != bsm4Magic {
+		return 0, 0, nil, nil, nil, fmt.Errorf("not a BSM3 or BSM4 image")
+	}
+	w, h, color, crvRef, err := d.bsm4Draw(data)
+	if err != nil {
+		d.drawn = drawnPlanes{}
+		return 0, 0, nil, nil, nil, err
+	}
+	d.drawn = drawnPlanes{data: data, w: w, h: h, color: color, crv: crvRef, ok: true}
+	y = append([]byte(nil), d.bsm3[0].rec[:w*h]...)
+	if color {
+		cb = append([]byte(nil), d.bsm3[1].rec[:w*h]...)
+		cr = append([]byte(nil), d.bsm3[2].rec[:w*h]...)
+	} else {
+		cb, cr = make([]byte, w*h), make([]byte, w*h)
+		for i := range cb {
+			cb[i], cr[i] = 128, 128
+		}
+	}
+	return w, h, y, cb, cr, nil
+}
+
+// drawnPlanes is the image DecodePlanes drew last, for Picture.
+type drawnPlanes struct {
+	data  []byte
+	w, h  int
+	color bool
+	crv   *crvPlanes
+	ok    bool
+}
+
+// Picture is the image DecodePlanes drew last, through the RGB stages
+// (guided chroma, film grain, curves) as Decode shows it: a frame of video
+// shown as the picture would be, its planes (the next frame's reference)
+// as they were. Once a frame: the stages work on the drawn planes.
+func (d *Decoder) Picture() (*image.RGBA, error) {
+	p := d.drawn
+	d.drawn = drawnPlanes{}
+	if !p.ok {
+		return nil, fmt.Errorf("no planes drawn")
+	}
+	return d.bsm4RGB(p.data, p.w, p.h, p.color, p.crv)
+}
+
+// bsm4Draw unpacks a BSM3 or BSM4 image and draws its planes
+// (d.bsm3[k].rec): decoding up to the RGB stages. crvRef holds the planes as
+// unpacked, for the curves (nil without).
+func (d *Decoder) bsm4Draw(data []byte) (w, h int, color bool, crvRef *crvPlanes, err error) {
+	w, h, color, err = unpackBSM3(data, &d.bsm3, d.Parallel, d.Ref[:]...)
+	if err != nil {
+		return 0, 0, false, nil, err
+	}
 	// Curves predicted from the planes as unpacked keep them before drawing.
-	var crvRef *crvPlanes
 	if c := d.bsm3[0].curves; c != nil && !d.GlyphsOnly {
 		crvRef = &crvPlanes{}
 		for k, dst := range []*[]byte{&crvRef.y, &crvRef.cb, &crvRef.cr} {
@@ -1335,6 +1477,26 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 	if bsm4Grain > 0 && bsmKind(string(data[:4]), data[12], 0) == bsm4Split {
 		addGrain(d.bsm3[0])
 	}
+	// Copied blocks are the reference exactly: the drawing and the chroma
+	// blur above must not move them, or a still picture would blur frame
+	// after frame.
+	for c := 0; c < 3; c++ {
+		if ch := d.bsm3[c]; ch != nil && ch.ref != nil && len(ch.copied) >= w*h && (c == 0 || color) {
+			for i, m := range ch.copied[:w*h] {
+				if m != 0 {
+					ch.rec[i] = ch.copyVal[i]
+				}
+			}
+			if bsm4CopyDeblock {
+				deblockCopies(ch)
+			}
+		}
+	}
+	return w, h, color, crvRef, nil
+}
+
+// bsm4RGB is the RGB stages of decoding a drawn BSM3 or BSM4 image.
+func (d *Decoder) bsm4RGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (*image.RGBA, error) {
 	if d.dst == nil || d.dst.Bounds().Dx() != w || d.dst.Bounds().Dy() != h {
 		d.dst = image.NewRGBA(image.Rect(0, 0, w, h))
 	}

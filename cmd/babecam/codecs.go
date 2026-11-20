@@ -32,6 +32,7 @@ func codecs() []codec {
 	return append([]codec{
 		newBabe("Babe smooth", true, true),
 		newBabe("Babe smooth, no text network", true, false),
+		&smoothVideo{},
 		&glyphClassic{label: "Babe classic + Say"}, // the classic mode as BabeCam's
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
@@ -63,9 +64,10 @@ func codecs() []codec {
 // babeCodec is our coder: -smooth (with or without the text network) or the
 // classic mode.
 type babeCodec struct {
-	label string
-	enc   *classic.Encoder
-	dec   *classic.Decoder
+	label  string
+	smooth bool
+	enc    *classic.Encoder
+	dec    *classic.Decoder
 }
 
 func newBabe(label string, smooth, textNN bool) *babeCodec {
@@ -80,18 +82,115 @@ func newBabe(label string, smooth, textNN bool) *babeCodec {
 		e.TextNN = textNN
 		d.Smooth = true
 	}
-	return &babeCodec{label: label, enc: e, dec: d}
+	return &babeCodec{label: label, smooth: smooth, enc: e, dec: d}
 }
 
 func (c *babeCodec) name() string { return c.label }
 
 func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+	if c.smooth {
+		smoothSwitches.apply(c.enc, c.dec)
+	}
 	b, err := c.enc.Encode(frame, q, false)
 	if err != nil {
 		return nil, 0, err
 	}
 	im, err := c.dec.Decode(b, false)
 	return im, len(b), err
+}
+
+// smoothVideo is -smooth as video (classic.VideoEncoder): the first frame
+// alone, every other against the one before as the decoder shows it, its
+// blocks copying it where the picture stands still. What is shown is the
+// separate decoder's, from the stream alone.
+//
+// Through a simulated path (netChoice) it goes as smoothNet: frames lost,
+// the quality and the frames' rate down to what the path takes.
+type smoothVideo struct {
+	opts  smoothOpts // the window's switches the coders were made with
+	enc   *classic.VideoEncoder
+	dec   *classic.VideoDecoder
+	net   *smoothNet
+	netSc int
+	src   []byte // the luma of the camera frame shown
+}
+
+func (c *smoothVideo) name() string {
+	return "Babe smooth (видео: блоки копируют прошлый кадр)"
+}
+
+func (c *smoothVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+	if c.opts != smoothSwitches {
+		// Afresh, from a keyframe: frames on the way were coded the other
+		// way.
+		c.opts, c.enc, c.dec, c.net = smoothSwitches, nil, nil, nil
+	}
+	if netChoice > 0 {
+		if c.net == nil || c.netSc != netChoice {
+			c.net, c.netSc = newSmoothNet(&netScenarios[netChoice]), netChoice
+		}
+		im, n, src, err := c.net.frame(frame, q)
+		if err != nil || im == nil {
+			return nil, n, err
+		}
+		c.src = src
+		return im, n, nil
+	}
+	c.net = nil
+	c.src = frame.Y
+	if c.enc == nil {
+		e, _ := newSmoothCoders()
+		_, d := newSmoothCoders()
+		_, d2 := newSmoothCoders()
+		c.enc, c.dec = classic.NewVideoEncoder(e, d), classic.NewVideoDecoder(d2)
+	}
+	b, _, _, _, err := c.enc.Encode(frame, q)
+	if err != nil {
+		return nil, 0, err
+	}
+	if _, _, _, _, _, err := c.dec.Decode(b); err != nil {
+		return nil, 0, err
+	}
+	out, err := c.dec.Picture() // a new image: the window may still show the one before
+	return out, len(b), err
+}
+
+// source is the luma of the camera frame the picture shown was made of.
+func (c *smoothVideo) source() []byte { return c.src }
+
+// netStatus is the simulated path and the call, "" without one.
+func (c *smoothVideo) netStatus() string {
+	if c.net == nil {
+		return ""
+	}
+	return c.net.status()
+}
+
+// newSmoothCoders are -smooth's encoder and decoder (as the CLI's, without
+// the text network: the video copies only outside its cells).
+// smoothOpts are the window's switches for the -smooth coders: film grain
+// (-grain: a model coded, laid by the decoder).
+type smoothOpts struct{ grain bool }
+
+// smoothSwitches is the window's, set by the camera's loop before each
+// frame.
+var smoothSwitches smoothOpts
+
+// apply sets the switches on a -smooth encoder and decoder.
+func (o smoothOpts) apply(e *classic.Encoder, d *classic.Decoder) {
+	e.BlendGrain = o.grain
+}
+
+func newSmoothCoders() (*classic.Encoder, *classic.Decoder) {
+	e := classic.NewEncoder()
+	d := classic.NewDecoder()
+	e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
+	e.CornerMinSize = 5
+	e.GlyphDownscaleAuto, e.PatternLines = true, true
+	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
+	d.Smooth = true
+	smoothSwitches.apply(e, d)
+	return e, d
 }
 
 // glyphClassic is the classic mode on its ladder (classic.Ladder): Say's
@@ -257,7 +356,16 @@ type sayCodec struct {
 	data       []byte
 	last       *image.RGBA // video: the picture shown, kept while nothing is sent
 	lastSent   time.Time
+	src        []byte // the luma of the camera frame shown
+	// video through a simulated path (netChoice): the scenario, the call
+	net      *sayNet
+	netSc    int
+	netBands int // bandChoice
 }
+
+// netChoice is the network menu's scenario (netScenarios; 0: none), set by
+// the camera's loop before each frame.
+var netChoice int
 
 // Say's own settings (network/udp/video.go): the cell hold and the longest
 // time between two video datagrams.
@@ -278,6 +386,11 @@ func (c *sayCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, i
 	kmin := max(1.0, float64(w)/(4*say.MaxFrameCols), float64(h)/(8*say.MaxFrameRows))
 	k := kmin * (1 + 2*float64(100-q)/100)
 	cols, rows := max(1, min(say.MaxFrameCols, int(float64(w)/(4*k)))), max(1, min(say.MaxFrameRows, int(float64(h)/(8*k))))
+	if c.video && netChoice > 0 {
+		return c.runNet(frame, cols, rows)
+	}
+	c.net = nil
+	c.src = frame.Y
 	if !c.video || c.enc == nil || cols != c.cols || rows != c.rows {
 		c.enc, c.dec, c.cols, c.rows = say.NewEncoder(false, 0, 0, false), say.NewDecoder(), cols, rows
 		c.last = nil
@@ -288,13 +401,7 @@ func (c *sayCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, i
 	if c.video {
 		c.enc.SetSkipEmpty(c.last != nil && time.Since(c.lastSent) < sayHeartbeat)
 	}
-	if cap(c.data) < 3*w*h {
-		c.data = make([]byte, 3*w*h)
-	}
-	c.data = c.data[:3*w*h]
-	for i := 0; i < w*h; i++ {
-		c.data[3*i], c.data[3*i+1], c.data[3*i+2] = frame.Y[i], frame.Cb[i], frame.Cr[i]
-	}
+	c.pack(frame)
 	b, err := c.enc.Encode(say.Frame{Data: c.data, Width: w, Height: h}, cols, rows)
 	if err != nil {
 		return nil, 0, err
@@ -307,9 +414,62 @@ func (c *sayCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, i
 	if err != nil {
 		return nil, 0, err
 	}
-	// The cells as pixels, stretched to the frame (nearest).
-	cps := say.GlyphCodepoints()
+	c.last = drawCells(tf, w, h)
+	return c.last, len(b), nil
+}
+
+// pack puts the frame into c.data as Say's packed Y Cb Cr.
+func (c *sayCodec) pack(frame *image.YCbCr) {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	if cap(c.data) < 3*w*h {
+		c.data = make([]byte, 3*w*h)
+	}
+	c.data = c.data[:3*w*h]
+	for i := 0; i < w*h; i++ {
+		c.data[3*i], c.data[3*i+1], c.data[3*i+2] = frame.Y[i], frame.Cb[i], frame.Cr[i]
+	}
+}
+
+// runNet sends the frame through the simulated path and returns what the
+// receiver shows; the bytes are the codec's sent.
+func (c *sayCodec) runNet(frame *image.YCbCr, cols, rows int) (*image.RGBA, int, error) {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	if c.net == nil || c.netSc != netChoice || c.netBands != bandChoice || cols != c.cols || rows != c.rows {
+		c.net, c.netSc, c.netBands, c.cols, c.rows = newSayNet(&netScenarios[netChoice], cols, rows), netChoice, bandChoice, cols, rows
+		c.enc, c.last = nil, nil
+	}
+	c.pack(frame)
+	im, n, src, err := c.net.frame(say.Frame{Data: c.data, Width: w, Height: h}, frame.Y)
+	if err != nil || im == nil {
+		return nil, n, err
+	}
+	c.src = src
+	return im, n, nil
+}
+
+// source is the luma of the camera frame the picture shown was made of.
+func (c *sayCodec) source() []byte { return c.src }
+
+// netStatus is the simulated path and the call, "" without one.
+func (c *sayCodec) netStatus() string {
+	if c.net == nil {
+		return ""
+	}
+	return c.net.status()
+}
+
+// drawCells draws the cells as pixels, stretched to w x h (nearest).
+func drawCells(tf *say.TextFrame, w, h int) *image.RGBA {
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	drawCellsInto(out, tf, 0, h)
+	return out
+}
+
+// drawCellsInto draws the cells stretched over rows y0 to y1 of out, its
+// whole width (nearest).
+func drawCellsInto(out *image.RGBA, tf *say.TextFrame, y0, y1 int) {
+	cps := say.GlyphCodepoints()
+	w, h := out.Rect.Dx(), y1-y0
 	cw, ch := tf.Cols*4, tf.Rows*8
 	for y := 0; y < h; y++ {
 		sy := y * ch / h
@@ -322,12 +482,10 @@ func (c *sayCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, i
 				px = tf.FgYCbCr[3*i:]
 			}
 			r, g, bb := color.YCbCrToRGB(px[0], px[1], px[2])
-			o := y*out.Stride + 4*x
+			o := (y0+y)*out.Stride + 4*x
 			out.Pix[o], out.Pix[o+1], out.Pix[o+2], out.Pix[o+3] = r, g, bb, 255
 		}
 	}
-	c.last = out
-	return out, len(b), nil
 }
 
 // writeImage writes rgba as PPM or PNG by the file's extension.

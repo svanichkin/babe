@@ -7,11 +7,14 @@ static NSImageView *view;
 static NSString *pendingError;
 static NSTextField *metrics, *qualityLabel, *glyphLabel;
 static NSSlider *qualitySlider, *glyphSlider;
-static NSPopUpButton *codecMenu;
-static NSMutableArray<NSString *> *codecNames;
+static NSPopUpButton *codecMenu, *netMenu, *filterMenu;
+static NSMutableArray<NSString *> *codecNames, *netNames, *filterNames;
 static atomic_int quality = 20;
 static atomic_int codec = 0;
+static atomic_int network = 0;
+static atomic_int filter = 0;
 static atomic_int glyphsOn = 0;
+static atomic_int grainOn = 0;
 static atomic_int glyphQuality = 50;
 
 @interface BabeDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -29,15 +32,15 @@ static BabeDelegate *appDelegate;
     NSView *root = self.window.contentView;
     root.wantsLayer = YES;
     root.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
-    view = [[NSImageView alloc] initWithFrame:NSMakeRect(16,124,768,520)];
+    view = [[NSImageView alloc] initWithFrame:NSMakeRect(16,204,768,440)];
     view.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     view.imageScaling = NSImageScaleProportionallyUpOrDown;
     view.wantsLayer = YES;
     view.layer.backgroundColor = NSColor.blackColor.CGColor;
     [root addSubview:view];
     metrics = [NSTextField labelWithString:pendingError ?: @"Ожидание камеры…"];
-    metrics.frame = NSMakeRect(20,78,760,40);
-    metrics.maximumNumberOfLines = 2;
+    metrics.frame = NSMakeRect(20,140,760,58);
+    metrics.maximumNumberOfLines = 3;
     metrics.lineBreakMode = NSLineBreakByTruncatingTail;
     metrics.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
     [root addSubview:metrics];
@@ -47,6 +50,26 @@ static BabeDelegate *appDelegate;
     codecMenu.action = @selector(codecChanged:);
     codecMenu.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:codecMenu];
+    // Say's video through a simulated path.
+    netMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(16,78,380,28) pullsDown:NO];
+    for (NSString *n in netNames) [netMenu addItemWithTitle:n];
+    netMenu.target = self;
+    netMenu.action = @selector(networkChanged:);
+    netMenu.autoresizingMask = NSViewMaxYMargin;
+    [root addSubview:netMenu];
+    // Post filters over the picture shown (display only).
+    filterMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(16,108,380,28) pullsDown:NO];
+    for (NSString *n in filterNames) [filterMenu addItemWithTitle:n];
+    filterMenu.target = self;
+    filterMenu.action = @selector(filterChanged:);
+    filterMenu.autoresizingMask = NSViewMaxYMargin;
+    [root addSubview:filterMenu];
+    // Babe smooth: film grain (coded, laid by the decoder).
+    NSButton *grain = [NSButton checkboxWithTitle:@"Зерно (-grain)" target:self action:@selector(grainToggled:)];
+    grain.frame = NSMakeRect(410,112,200,22);
+    grain.autoresizingMask = NSViewMaxYMargin;
+    [root addSubview:grain];
+
     qualityLabel = [NSTextField labelWithString:@"Качество: 20"];
     qualityLabel.frame = NSMakeRect(300,48,110,22);
     qualityLabel.autoresizingMask = NSViewMaxYMargin;
@@ -93,6 +116,15 @@ static BabeDelegate *appDelegate;
 - (void)codecChanged:(NSPopUpButton *)sender {
     atomic_store(&codec,(int)sender.indexOfSelectedItem);
 }
+- (void)networkChanged:(NSPopUpButton *)sender {
+    atomic_store(&network,(int)sender.indexOfSelectedItem);
+}
+- (void)filterChanged:(NSPopUpButton *)sender {
+    atomic_store(&filter,(int)sender.indexOfSelectedItem);
+}
+- (void)grainToggled:(NSButton *)sender {
+    atomic_store(&grainOn,sender.state == NSControlStateValueOn ? 1 : 0);
+}
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {return YES;}
 @end
 
@@ -107,6 +139,17 @@ void uiRun(void) {
 }
 int uiQuality(void) { return atomic_load(&quality); }
 int uiCodec(void) { return atomic_load(&codec); }
+int uiNetwork(void) { return atomic_load(&network); }
+int uiGrain(void) { return atomic_load(&grainOn); }
+int uiFilter(void) { return atomic_load(&filter); }
+void uiAddFilter(const char *name) {
+    if (!filterNames) filterNames = [NSMutableArray new];
+    [filterNames addObject:[NSString stringWithUTF8String:name]];
+}
+void uiAddNetwork(const char *name) {
+    if (!netNames) netNames = [NSMutableArray new];
+    [netNames addObject:[NSString stringWithUTF8String:name]];
+}
 int uiGlyphs(void) { return atomic_load(&glyphsOn) ? atomic_load(&glyphQuality) : -1; }
 void uiAddCodec(const char *name) {
     if (!codecNames) codecNames = [NSMutableArray new];
@@ -120,7 +163,7 @@ static atomic_int publishing = 0;
 // uiPublish shows a frame: copied here, drawn on the main thread without
 // waiting for it. While the window has not drawn the frame before, this one
 // is dropped (frames never pile up, the camera's loop never waits).
-void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frameB,double rateB,double ssim,double psnr,double cpu,int q,const char *name) {
+void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frameB,double rateB,double ssim,double psnr,double cpu,int q,const char *name,const char *net) {
     if (atomic_exchange(&publishing,1)) return;
     NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
         initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4
@@ -131,6 +174,7 @@ void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frame
     for (int y=0;y<h;y++) memcpy(dst+y*w*4,pix+y*stride,(size_t)w*4);
     NSString *text = [NSString stringWithFormat:@"%@  ·  %.1f FPS  |  кадр в среднем %@  |  передаётся %@/с\nSSIM %.1f%%  |  PSNR %.1f дБ  |  CPU %.0f%% из %ld%%  ·  %d × %d  ·  q%d",
         [NSString stringWithUTF8String:name],fps,bytesText(frameB),bytesText(rateB),100*ssim,psnr,cpu,(long)(100*NSProcessInfo.processInfo.activeProcessorCount),w,h,q];
+    if (net[0]) text = [text stringByAppendingFormat:@"\n%@",[NSString stringWithUTF8String:net]];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (view) {
             NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];

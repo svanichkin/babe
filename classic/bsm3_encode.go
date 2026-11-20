@@ -429,6 +429,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 		p := params(c)
 		chans[c] = newBSM3Channel(w, h, p.step, p.gstep, e.bsm3Chans[c])
 		e.bsm3Chans[c] = chans[c]
+		e.setRef(chans[c], c, w, h)
 		if c < 3 && pals[c] != nil {
 			chans[c].lv = *pals[c]
 		}
@@ -452,6 +453,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 				pk := params(k)
 				chans[k] = newBSM3Channel(w, h, pk.step, pk.gstep, e.bsm3Chans[k])
 				e.bsm3Chans[k] = chans[k]
+				e.setRef(chans[k], k, w, h)
 				if pals[k] != nil {
 					chans[k].lv = *pals[k]
 				}
@@ -799,14 +801,21 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 	// Textured leaves at every quality: each leaf weighs its texture.
 	btcOn := e.BTCLeaves && ch == e.bsm3Luma
 	var plans []tilePlan
+	var mvLists [][][2]int // video: each tile's shifts of the reference
 	// ready[t] closes when tile t is planned: with parallel planning the
 	// coding below follows the planners instead of waiting for all tiles.
 	var ready []chan struct{}
+	// The planners' arenas of kept plans, given back when the layer is
+	// coded (this defer runs after the planners have ended: wg.Wait).
+	var arenas []*planArena
+	var arenasMu sync.Mutex
+	defer func() { putPlanArenas(arenas) }()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	if kind == bsm4Split && p.optimizeSplit && bsm4ParallelPlan {
 		// Plan every tile concurrently; coding below stays sequential.
 		plans = make([]tilePlan, tilesX*tilesY)
+		mvLists = make([][][2]int, tilesX*tilesY)
 		workers := 1
 		if e.Parallel {
 			workers = runtime.NumCPU()
@@ -816,44 +825,63 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			}
 		}
 		next := make(chan int)
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				pc := newBSM3Coder(&symCoder{}, ch, 0, h, kind)
-				pc.src, pc.smooth, pc.splitT, pc.splitD, pc.splitRate = plane, smooth, p.lambda, p.maxDiff, p.splitRate
-				pc.optimizeSplit = true
-				pc.ternSide8 = !e.TernaryThin
-				pc.dirQ = dirQBucket(p.quality)
-				pc.dirLimit, pc.dirMinArea = bsm4DirLimit, bsm4DirMinArea
-				pc.btcOn, pc.btcFine = btcOn, e.BTCFine
-				pc.curveW, pc.curveMasks = e.CurveWeight, curveMasks
-				pc.fast = e.Fast
-				if ch == e.bsm3Luma {
-					// As the band flag below (luma only).
-					pc.minSide = minSideOf(minSideCode(e.MinSide))
+		if !e.Parallel {
+			// One planner in this goroutine: the tiles queued up front, no
+			// handing over (each hand-over woke a thread: most of a small
+			// frame's CPU, as video's).
+			next = make(chan int, len(plans))
+		}
+		work := func() {
+			pc := newBSM3Coder(&symCoder{}, ch, 0, h, kind)
+			pc.src, pc.smooth, pc.splitT, pc.splitD, pc.splitRate = plane, smooth, p.lambda, p.maxDiff, p.splitRate
+			pc.optimizeSplit = true
+			pc.ternSide8 = !e.TernaryThin
+			pc.dirQ = dirQBucket(p.quality)
+			pc.dirLimit, pc.dirMinArea = bsm4DirLimit, bsm4DirMinArea
+			pc.btcOn, pc.btcFine = btcOn, e.BTCFine
+			pc.curveW, pc.curveMasks = e.CurveWeight, curveMasks
+			pc.fast = e.Fast
+			pc.smallK = smallSplitKAt(p.quality)
+			if ch == e.bsm3Luma {
+				// As the band flag below (luma only).
+				pc.minSide = minSideOf(minSideCode(e.MinSide))
+			}
+			for _, j := range joint {
+				pc.joint = append(pc.joint, j)
+			}
+			pc.usePlan(getBSM4Plan())
+			pc.planArena = getPlanArena()
+			arenasMu.Lock()
+			arenas = append(arenas, pc.planArena)
+			arenasMu.Unlock()
+			for t := range next {
+				tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
+				pc.splitPlan.cur++
+				pc.tileX, pc.tileY = tx, ty
+				pc.noisyCells = 0
+				if masks != nil {
+					pc.noisyCells = masks[t]
 				}
-				for _, j := range joint {
-					pc.joint = append(pc.joint, j)
+				pc.preparePlanStats(tx, ty)
+				pc.planSplit(tx, ty, bsm3Tile, bsm3Tile, 0, 0)
+				plans[t] = pc.keepPlan(tx, ty)
+				if len(pc.planMVs) > 0 {
+					mvLists[t] = append([][2]int(nil), pc.planMVs...)
 				}
-				pc.splitPlan = getBSM4Plan()
-				for t := range next {
-					tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
-					pc.splitPlan.cur++
-					pc.tileX, pc.tileY = tx, ty
-					pc.noisyCells = 0
-					if masks != nil {
-						pc.noisyCells = masks[t]
-					}
-					pc.preparePlanStats(tx, ty)
-					pc.planSplit(tx, ty, bsm3Tile, bsm3Tile, 0, 0)
-					plans[t] = pc.keepPlan(tx, ty)
-					if ready != nil {
-						close(ready[t])
-					}
+				if ready != nil {
+					close(ready[t])
 				}
-				pc.releasePlan()
-			}()
+			}
+			pc.releasePlan()
+		}
+		if e.Parallel {
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					work()
+				}()
+			}
 		}
 		feed := func() {
 			if autoBands {
@@ -874,9 +902,13 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			}
 			close(next)
 		}
-		if ready != nil {
+		switch {
+		case !e.Parallel:
+			feed()
+			work()
+		case ready != nil:
 			go feed()
-		} else {
+		default:
 			feed()
 			wg.Wait()
 		}
@@ -934,7 +966,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			cd.dirQ = dirQBucket(p.quality)
 			cd.dirLimit, cd.dirMinArea = bsm4DirLimit, bsm4DirMinArea
 			cd.splitRate = p.splitRate
-			cd.tilePlans = plans
+			cd.tilePlans, cd.tileMVLists = plans, mvLists
 			cd.grainOn = bsm4Grain > 0 && ch == e.bsm3Luma
 			for _, j := range joint {
 				jc := *j
@@ -982,6 +1014,16 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 		return nil, bands, nil
 	}
 	return streams, bands, nil
+}
+
+// setRef gives channel slot c the reference plane of a frame of video
+// (Encoder.Ref; the detail layer, slot 3, has none).
+func (e *Encoder) setRef(ch *bsm3Channel, c, w, h int) {
+	var ref []byte
+	if c < 3 && len(e.Ref[c]) >= w*h {
+		ref = e.Ref[c]
+	}
+	ch.startFrame(ref, w*h)
 }
 
 // bsm3MeshVertex is the value of the lattice point (vx, vy): the rounded mean

@@ -30,6 +30,8 @@ type processor struct {
 	luma   []byte       // the picture drawn's luma (measure)
 	glyph  sayCodec     // glyphs: Say as pictures
 	gframe *image.YCbCr // glyphs: the decoded picture as Say's input
+	pics   *picNet      // pictures through the simulated path (netChoice)
+	netSrc []byte       // the luma of the camera frame the picture shown came from (pics)
 }
 
 // childPIDs are the running helper processes of the current codec (a
@@ -66,7 +68,9 @@ func (p *processor) glyphs(im *image.RGBA, q int) (*image.RGBA, error) {
 func (p *processor) measure(im *image.RGBA) (ssim, mse float64, ok bool) {
 	w, h := im.Rect.Dx(), im.Rect.Dy()
 	src := p.frame.Y
-	if v, isV := p.codecs[p.cur].(interface{ source() []byte }); isV {
+	if p.pics != nil {
+		src = p.netSrc
+	} else if v, isV := p.codecs[p.cur].(interface{ source() []byte }); isV {
 		src = v.source()
 	}
 	if len(src) < w*h || p.frame.Rect.Dx() != w || p.frame.Rect.Dy() != h {
@@ -88,10 +92,41 @@ func (p *processor) setCodec(i int) {
 			s.stop() // a video stream: its ffmpegs end
 		}
 		p.cur = i
+		p.pics = nil
 	}
 }
 
 func (p *processor) codecName() string { return p.codecs[p.cur].name() }
+
+// netStatus is the simulated path's line for the window ("" without one).
+func (p *processor) netStatus() string {
+	if netChoice == 0 {
+		return ""
+	}
+	if p.pics != nil {
+		return p.pics.status()
+	}
+	if c, ok := p.codecs[p.cur].(interface{ netStatus() string }); ok {
+		if s := c.netStatus(); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// stream says whether a codec is a stream that goes through the simulated
+// path on its own (Say's video, the ffmpeg videos), not picture by picture.
+func stream(c codec) bool {
+	switch c := c.(type) {
+	case *videoCodec:
+		return true
+	case *sayCodec:
+		return c.video
+	case *smoothVideo:
+		return true
+	}
+	return false
+}
 
 func (p *processor) process(src []byte, w, h, quality int) (im *image.RGBA, n int, err error) {
 	defer func() {
@@ -119,7 +154,17 @@ func (p *processor) process(src []byte, w, h, quality int) (im *image.RGBA, n in
 		}
 		rgba = p.rgba
 	}
-	return c.run(p.frame, rgba, quality)
+	im, n, err = c.run(p.frame, rgba, quality)
+	if err != nil || netChoice == 0 || stream(c) {
+		p.pics = nil
+		return im, n, err
+	}
+	// Pictures: each a datagram through the simulated path.
+	if p.pics == nil || p.pics.sc != netChoice {
+		p.pics = newPicNet(netChoice)
+	}
+	im, p.netSrc = p.pics.frame(im, n, p.frame.Y)
+	return im, n, nil
 }
 
 // meter reports, over each second: the frames shown per second, the

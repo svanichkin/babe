@@ -21,9 +21,14 @@ static double procCPU(int pid) {
 void uiRun(void);
 int uiQuality(void);
 int uiCodec(void);
+int uiNetwork(void);
+int uiGrain(void);
+int uiFilter(void);
+void uiAddFilter(const char*);
+void uiAddNetwork(const char*);
 int uiGlyphs(void);
 void uiAddCodec(const char*);
-void uiPublish(const uint8_t*,int,int,int,double,double,double,double,double,double,int,const char*);
+void uiPublish(const uint8_t*,int,int,int,double,double,double,double,double,double,int,const char*,const char*);
 void uiError(const char*);
 */
 import "C"
@@ -83,6 +88,16 @@ func main() {
 		C.uiAddCodec(n)
 		C.free(unsafe.Pointer(n))
 	}
+	for _, f := range postFilters {
+		n := C.CString(f.label)
+		C.uiAddFilter(n)
+		C.free(unsafe.Pointer(n))
+	}
+	for _, s := range netScenarios {
+		n := C.CString(s.label)
+		C.uiAddNetwork(n)
+		C.free(unsafe.Pointer(n))
+	}
 	go capture(ctx, p)
 	C.uiRun()
 }
@@ -112,6 +127,13 @@ func capture(ctx context.Context, p *processor) {
 				p.setCodec(c)
 				cur, m = c, meter{}
 			}
+			if o := (smoothOpts{grain: C.uiGrain() != 0}); o != smoothSwitches {
+				smoothSwitches, m = o, meter{} // Babe smooth's switches: the counts anew
+			}
+			if n := int(C.uiNetwork()); n != netChoice && n >= 0 && n < len(netScenarios) {
+				// Another path: the counts anew.
+				netChoice, m = n, meter{}
+			}
 			q := int(C.uiQuality())
 			im, size, err := p.process(f.Data, f.Width, f.Height, q)
 			if err != nil {
@@ -140,12 +162,19 @@ func capture(ctx context.Context, p *processor) {
 				label += fmt.Sprintf(" → глифы Say %d", gq)
 			}
 			ssim, mse, measured := p.measure(im)
+			filterChoice = int(C.uiFilter())
+			im = filtered(im) // display only: measured before
+			if filterChoice > 0 && filterChoice < len(postFilters) {
+				label += " · " + postFilters[filterChoice].label
+			}
 			now := time.Now()
 			m.add(now, size, ssim, mse, measured)
 			cpu.update(now, p.childPIDs())
 			name := C.CString(label)
-			C.uiPublish((*C.uint8_t)(unsafe.Pointer(&im.Pix[0])), C.int(im.Rect.Dx()), C.int(im.Rect.Dy()), C.int(im.Stride), C.double(m.fps), C.double(m.frameB), C.double(m.rateB), C.double(m.ssim), C.double(m.psnr), C.double(cpu.load), C.int(q), name)
+			net := C.CString(p.netStatus())
+			C.uiPublish((*C.uint8_t)(unsafe.Pointer(&im.Pix[0])), C.int(im.Rect.Dx()), C.int(im.Rect.Dy()), C.int(im.Stride), C.double(m.fps), C.double(m.frameB), C.double(m.rateB), C.double(m.ssim), C.double(m.psnr), C.double(cpu.load), C.int(q), name, net)
 			C.free(unsafe.Pointer(name))
+			C.free(unsafe.Pointer(net))
 		}
 	}
 }

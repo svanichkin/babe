@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 )
 
 // Error-split luma (BSM4 flag bit 3, experimental). Each 64x64 tile is a
@@ -119,6 +120,89 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 		index = c.tilePlanPos
 		c.tilePlanPos++
 	}
+	// Video: the block may copy the reference frame, its chroma too (not
+	// under chroma shared from above, nor in a tile with hybrid cells).
+	if ch.ref != nil && !c.inherit && c.noisyCells == 0 && c.copyOK() {
+		ctx := min(depth, bsm4SplitDepths-1) * 3
+		if c.avail(x-1, y) && ch.copied[y*ch.w+x-1] != 0 {
+			ctx++
+		}
+		if c.avail(x, y-1) && ch.copied[(y-1)*ch.w+x] != 0 {
+			ctx++
+		}
+		var v uint32
+		if c.sc.e != nil && c.hasPlan() && c.planNode(index).copy {
+			v = 1
+		}
+		if c.sc.bit(&c.m.bcopy[ctx], v) != 0 {
+			// The tile's shifts, at its first copy; then whether this
+			// copy takes one, and which.
+			if !c.mvCoded {
+				c.mvCoded = true
+				n := int(c.sc.uint(&c.m.bmvN, uint32(len(c.tileMVs))))
+				if c.sc.d != nil {
+					if n > 4*bsm3Tile {
+						return splitSib{}, errCtxStream
+					}
+					c.tileMVs = c.tileMVs[:0]
+					for range n {
+						c.tileMVs = append(c.tileMVs, [2]int{})
+					}
+				}
+				for m := range c.tileMVs {
+					for k := range 2 {
+						c.tileMVs[m][k] = c.sc.signed(&c.m.bmvZero[k], &c.m.bmvSign[k], &c.m.bmvMag[k], c.tileMVs[m][k])
+					}
+				}
+			}
+			var mv [2]int
+			if len(c.tileMVs) > 0 {
+				use, which := uint32(0), 0
+				if c.sc.e != nil && c.hasPlan() {
+					if m := c.planNode(index).copyMV; m > 0 {
+						use, which = 1, c.mvMap[m-1]
+					}
+				}
+				if c.sc.bit(&c.m.bmvUse[min(depth, bsm4SplitDepths-1)], use) != 0 {
+					if len(c.tileMVs) > 1 {
+						which = int(c.sc.uint(&c.m.bmvIdx, uint32(which)))
+					}
+					if which >= len(c.tileMVs) {
+						return splitSib{}, errCtxStream
+					}
+					mv = c.tileMVs[which]
+				}
+			}
+			// The luma's offset.
+			off := 0
+			if c.sc.e != nil && c.hasPlan() {
+				off = int(c.planNode(index).copyOff)
+			}
+			var has uint32
+			if off != 0 {
+				has = 1
+			}
+			if c.sc.bit(&c.m.boff[min(depth, bsm4SplitDepths-1)], has) != 0 {
+				var neg uint32
+				if off < 0 {
+					neg = 1
+				}
+				neg = c.sc.bit(&c.m.boffSign[0], neg)
+				mag := int(c.sc.uint(&c.m.boffMag, uint32(max(abs(off), 1)-1))) + 1
+				if mag > 255 {
+					return splitSib{}, errCtxStream
+				}
+				off = mag
+				if neg != 0 {
+					off = -mag
+				}
+			} else {
+				off = 0
+			}
+			c.copyBlock(x, y, min(w, ch.w-x), min(h, ch.h-y), depth, mv, off*copyOffStep(ch))
+			return splitSib{}, nil
+		}
+	}
 	forced := false
 	if c.noisyCells != 0 {
 		switch c.cellRel(x, y, w, h) {
@@ -227,6 +311,70 @@ func (c *bsm3Coder) splitNode(x, y, w, h, depth, index int, sib splitSib) (split
 		}
 	}
 	return c.splitLeaf(x, y, cw, chh, depth, index, sib)
+}
+
+// copyOK reports whether every channel of the tree has a reference.
+func (c *bsm3Coder) copyOK() bool {
+	for _, j := range c.joint {
+		if j.ch.ref == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// copyBlock fills the block of every channel of the tree from its
+// reference, marked copied (the drawing leaves it as it is: it is no leaf).
+func (c *bsm3Coder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
+	s := uint8(depth + 1)
+	// A row of the copy's id, size and copied flag, copied into each row.
+	var ids [bsm3Tile]uint32
+	var sizes, ones [bsm3Tile]uint8
+	tw := min(w, bsm3Tile)
+	for i := range tw {
+		sizes[i], ones[i] = s, 1
+	}
+	copyIn := func(ch *bsm3Channel, off int) {
+		id := uint32(1 + y*ch.w + x)
+		for i := range tw {
+			ids[i] = id
+		}
+		sx := x + mv[0]
+		// The shifted block inside the reference: its rows copied as they
+		// are (else each pixel clamped to the edge, refAt).
+		inside := sx >= 0 && sx+w <= ch.w
+		for py := y; py < y+h; py++ {
+			o := py*ch.w + x
+			rec := ch.rec[o : o+w]
+			if sy := py + mv[1]; inside && sy >= 0 && sy < ch.h {
+				copy(rec, ch.ref[sy*ch.w+sx:sy*ch.w+sx+w])
+			} else {
+				for i := range rec {
+					rec[i] = refAt(ch.ref, ch.w, ch.h, x+i+mv[0], py+mv[1])
+				}
+			}
+			if off != 0 {
+				for i, v := range rec {
+					rec[i] = byte(max(0, min(255, int(v)+off)))
+				}
+			}
+			copy(ch.copyVal[o:o+w], rec)
+			if w <= bsm3Tile {
+				copy(ch.copyID[o:o+w], ids[:w])
+				copy(ch.size[o:o+w], sizes[:w])
+				copy(ch.copied[o:o+w], ones[:w])
+			} else {
+				cid, size, copied := ch.copyID[o:o+w], ch.size[o:o+w], ch.copied[o:o+w]
+				for i := range cid {
+					cid[i], size[i], copied[i] = id, s, 1
+				}
+			}
+		}
+	}
+	copyIn(c.ch, off)
+	for _, j := range c.joint {
+		copyIn(j.ch, 0)
+	}
 }
 
 // Rendering restores the mean of small filled blocks (up to
@@ -459,6 +607,15 @@ func (c *bsm3Coder) leafPredict(ch *bsm3Channel, x, y, w, h, last int) int {
 	return last
 }
 
+// temporalPredict is a video frame's leaf prediction (luma and joint
+// chroma): halfway between the neighbours' (pred) and the reference's mean
+// there. On a call's 300 frames (BD-rate against whole pictures) -48.8% for
+// -46.8% with the neighbours' alone (luma only: -48.3%); the reference's
+// alone -46.8%, a quarter of it -47.9%, three quarters -47.3%.
+func temporalPredict(ch *bsm3Channel, x, y, w, h, pred int) int {
+	return (pred + leafMean(ch, ch.ref, x, y, w, h) + 1) / 2
+}
+
 // leafMean is the level index of the source block's mean (encoder only).
 func leafMean(ch *bsm3Channel, src []byte, x, y, w, h int) int {
 	lv := &ch.lv
@@ -553,6 +710,9 @@ func (c *bsm3Coder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (split
 	} else {
 		pred = c.leafPredict(ch, x, y, w, h, c.lastIdx)
 	}
+	if ch.ref != nil {
+		pred = temporalPredict(ch, x, y, w, h, pred)
+	}
 	k := min(depth, bsm4SplitDepths-1)
 	var res, idx int
 	if c.sc.e != nil && (bsm4LumaRDQ > 0 && want[0] != pred || exclY && want[0] == sib.v[0]) {
@@ -611,6 +771,9 @@ func (c *bsm3Coder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (split
 			continue
 		}
 		jp := c.leafPredict(j.ch, x, y, w, h, j.lastIdx)
+		if j.ch.ref != nil {
+			jp = temporalPredict(j.ch, x, y, w, h, jp)
+		}
 		if bsm4CfL > 0 && idx != pred {
 			jp = c.cflPredict(j.ch, x, y, w, h, jp, int(lv.lvl[idx])-int(lv.lvl[pred]))
 		}
@@ -1427,3 +1590,49 @@ func (s *symCoder) signedRange(zero, sign *bitModel, mag *uintModel, v, lo, hi i
 
 // bsm4CrCtx codes Cr corrections in contexts of Cb's.
 var bsm4CrCtx = true
+
+// bsm4CopyDeblock smooths the seams at a video frame's copies (where a
+// copy meets another block: the reference moved otherwise, or drawn),
+// in the loop: the frame so filtered is the next one's reference
+// (experimental switch).
+var bsm4CopyDeblock = true
+
+// deblockCopies smooths ch's seams at copies: across each edge between
+// two blocks, at least one a copy, that steps by less than
+// max(8, 3 level steps) with the pixels beside it within half that, the
+// two pixels at the edge move a quarter of the way toward each other.
+func deblockCopies(ch *bsm3Channel) {
+	w, h := ch.w, ch.h
+	t := max(8, 3*ch.lv.step)
+	rec, id := ch.rec, ch.copyID
+	edge := func(a, b, c, d int) {
+		p1, p0, q0, q1 := int(rec[a]), int(rec[b]), int(rec[c]), int(rec[d])
+		if abs(p0-q0) >= t || abs(p1-p0)*2 >= t || abs(q1-q0)*2 >= t {
+			return
+		}
+		rec[b] = byte((p1 + 2*p0 + q0 + 2) / 4)
+		rec[c] = byte((p0 + 2*q0 + q1 + 2) / 4)
+	}
+	// Two blocks' edge: their ids differ (not both drawn, as ids differ).
+	for y := 0; y < h; y++ {
+		row := y * w
+		r := id[row : row+w]
+		for x := 2; x < w-1; x++ {
+			if r[x-1] != r[x] {
+				edge(row+x-2, row+x-1, row+x, row+x+1)
+			}
+		}
+	}
+	for y := 2; y < h-1; y++ {
+		up, r := id[(y-1)*w:y*w], id[y*w:(y+1)*w]
+		if slices.Equal(up, r) {
+			continue // no edge across the row (most rows)
+		}
+		for x, b := range r {
+			if up[x] != b {
+				i := y*w + x
+				edge(i-2*w, i-w, i, i+w)
+			}
+		}
+	}
+}

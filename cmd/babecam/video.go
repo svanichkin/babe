@@ -55,17 +55,25 @@ type videoCodec struct {
 	opts          func(q int) []string
 	s             *videoStream
 	shown         int               // the decoded frames already returned
+	shownNo       int               // through a simulated path: the number of the frame shown (-1: none)
 	written       int               // the frames given to the encoder
 	srcs          [videoKeep][]byte // the luma of the last frames given, by number
 }
 
 // videoKeep is how many source frames are kept to measure the decoded ones
-// against (the coders hold up to about 8).
-const videoKeep = 32
+// against (the coders hold up to about 8; a simulated path delays frames by
+// up to some seconds).
+const videoKeep = 256
 
 // source is the luma of the frame the last returned picture was made of
 // (nil: no longer kept).
 func (c *videoCodec) source() []byte {
+	if c.s != nil && c.s.path != nil {
+		if c.shownNo < 0 || c.written-c.shownNo >= videoKeep {
+			return nil
+		}
+		return c.srcs[c.shownNo%videoKeep]
+	}
 	if c.shown <= 0 || c.written-c.shown >= videoKeep {
 		return nil
 	}
@@ -73,6 +81,14 @@ func (c *videoCodec) source() []byte {
 }
 
 func (c *videoCodec) name() string { return c.label }
+
+// netStatus is the simulated path and the stream, "" without one.
+func (c *videoCodec) netStatus() string {
+	if c.s == nil || c.s.path == nil {
+		return ""
+	}
+	return c.s.status()
+}
 
 // stop ends the stream (another codec was picked).
 func (c *videoCodec) stop() {
@@ -84,13 +100,13 @@ func (c *videoCodec) stop() {
 
 func (c *videoCodec) run(frame *image.YCbCr, rgba *image.RGBA, q int) (*image.RGBA, int, error) {
 	w, h := rgba.Rect.Dx(), rgba.Rect.Dy()
-	if c.s == nil || c.s.w != w || c.s.h != h || c.s.q != q {
+	if c.s == nil || c.s.w != w || c.s.h != h || c.s.q != q || c.s.sc != netChoice {
 		c.stop()
-		s, err := startVideo(c.format, c.opts(q), w, h, q)
+		s, err := startVideo(c.format, c.opts(q), w, h, q, netChoice)
 		if err != nil {
 			return nil, 0, err
 		}
-		c.s, c.shown, c.written = s, 0, 0
+		c.s, c.shown, c.shownNo, c.written = s, 0, -1, 0
 	}
 	s := c.s
 	// The frame goes to the encoder through the writer; while the encoder
@@ -112,9 +128,13 @@ func (c *videoCodec) run(frame *image.YCbCr, rgba *image.RGBA, q int) (*image.RG
 	defer timer.Stop()
 	for {
 		s.mu.Lock()
-		im, n, err, last := s.latest, s.decoded, s.err, s.lastOut
+		im, n, err, last, no, fed := s.latest, s.decoded, s.err, s.lastOut, s.latestNo, s.fed
 		s.mu.Unlock()
-		if err == nil && time.Since(last) > videoStall {
+		// Through a simulated path frames may not come for a while (an
+		// outage, a lost keyframe until the next): the stream is stuck only
+		// when the decoder took more than a keyframe interval of frames
+		// and gave none.
+		if err == nil && time.Since(last) > videoStall && (s.path == nil || fed > videoGOP+30) {
 			err = errors.New("no frame from the decoder")
 		}
 		if err != nil {
@@ -123,15 +143,16 @@ func (c *videoCodec) run(frame *image.YCbCr, rgba *image.RGBA, q int) (*image.RG
 			return nil, 0, err
 		}
 		if n > c.shown {
-			c.shown = n
+			c.shown, c.shownNo = n, no
 			return im, s.takeBytes(), nil
 		}
 		select {
 		case <-s.tick:
 		case <-timer.C:
 			if im == nil {
-				return nil, 0, nil
+				return nil, s.takeBytes(), nil
 			}
+			c.shownNo = no
 			return im, s.takeBytes(), nil
 		}
 	}
@@ -157,15 +178,49 @@ type videoStream struct {
 	decoded int
 	lastOut time.Time // the last decoded frame (or the start)
 	err     error
+
+	// through a simulated path (sc: netScenarios, 0 none)
+	sc        int
+	path      *netPath
+	start     time.Time
+	units     chan netUnit // sent, on their way to the receiver
+	seq       int          // datagrams sent
+	frames    int          // frames sent
+	sentUnits int
+	lostUnits int
+	given     []givenFrame  // frames given to the decoder, not yet out
+	fed       int           // frames given to the decoder since the last out
+	latestNo  int           // the number of the frame latest (-1: none)
+	latestAt  time.Duration // when it was sent
 }
 
-func startVideo(format string, opts []string, w, h, q int) (*videoStream, error) {
+// netUnit is a datagram of the stream: a frame (no: its number) or the
+// stream's headers alone (no -1).
+type netUnit struct {
+	at, sentAt time.Duration
+	seq, no    int
+	data       []byte
+}
+
+type givenFrame struct {
+	no     int
+	sentAt time.Duration
+}
+
+// videoFrameGap ends a frame of a raw stream: the encoder writes a frame at
+// once, the next a frame interval later.
+const videoFrameGap = 5 * time.Millisecond
+
+func startVideo(format string, opts []string, w, h, q, sc int) (*videoStream, error) {
 	ff, err := lookTool("ffmpeg")
 	if err != nil {
 		return nil, err
 	}
 	s := &videoStream{w: w, h: h, q: q, tick: make(chan struct{}, 1),
-		feed: make(chan []byte, 1), free: make(chan []byte, 2), done: make(chan struct{}), lastOut: time.Now()}
+		feed: make(chan []byte, 1), free: make(chan []byte, 2), done: make(chan struct{}), lastOut: time.Now(), latestNo: -1}
+	if sc > 0 {
+		s.sc, s.path, s.start, s.units = sc, newNetPath(&netScenarios[sc]), time.Now(), make(chan netUnit, 4096)
+	}
 	for range 2 {
 		s.free <- make([]byte, 4*w*h)
 	}
@@ -222,7 +277,12 @@ func startVideo(format string, opts []string, w, h, q int) (*videoStream, error)
 		}
 	}()
 	go func() {
-		err := s.relay(encOut, decIn, format == "ivf")
+		var err error
+		if s.path != nil {
+			err = s.relayNet(encOut, decIn, format)
+		} else {
+			err = s.relay(encOut, decIn, format == "ivf")
+		}
 		decIn.Close()
 		s.setErr(err, "encoder")
 	}()
@@ -280,6 +340,189 @@ func (s *videoStream) relay(r io.Reader, w io.Writer, ivf bool) error {
 	}
 }
 
+// relayNet passes the stream through the simulated path: each frame (an
+// IVF frame; in a raw stream what the encoder writes at once) a datagram.
+// The receiver gives them to the decoder in order of their numbers, waiting
+// up to sayReorderWait for a missing one, as Say's; the encoder hears
+// nothing back (no keyframe on request: a loss shows until the next
+// keyframe).
+func (s *videoStream) relayNet(r io.Reader, w io.Writer, format string) error {
+	if format == "ivf" {
+		br := bufio.NewReaderSize(r, 1<<16)
+		var hdr [32]byte
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			return err
+		}
+		if _, err := w.Write(hdr[:]); err != nil { // the file header: not a datagram
+			return err
+		}
+		go s.deliver(w)
+		for {
+			if _, err := io.ReadFull(br, hdr[:12]); err != nil {
+				return err
+			}
+			n := int(binary.LittleEndian.Uint32(hdr[:4]))
+			buf := make([]byte, 12+n)
+			copy(buf, hdr[:12])
+			if _, err := io.ReadFull(br, buf[12:]); err != nil {
+				return err
+			}
+			s.addBytes(n)
+			s.pass(buf, n, true)
+		}
+	}
+	go s.deliver(w)
+	type chunk struct {
+		b   []byte
+		err error
+	}
+	chunks := make(chan chunk, 64)
+	go func() {
+		for {
+			b := make([]byte, 1<<16)
+			n, err := r.Read(b)
+			chunks <- chunk{b[:n], err}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	var unit []byte
+	gap := time.NewTimer(time.Hour)
+	defer gap.Stop()
+	for {
+		select {
+		case <-s.done:
+			return nil
+		case c := <-chunks:
+			if len(c.b) > 0 {
+				s.addBytes(len(c.b))
+				unit = append(unit, c.b...)
+				gap.Reset(videoFrameGap)
+			}
+			if c.err != nil {
+				return c.err
+			}
+		case <-gap.C:
+			if len(unit) > 0 {
+				s.pass(unit, len(unit), hasVCL(unit, format))
+				unit = nil
+			}
+		}
+	}
+}
+
+// hasVCL says whether a piece of an H.264 or HEVC stream holds a picture's
+// slice (not only headers).
+func hasVCL(b []byte, format string) bool {
+	for i := 0; i+3 < len(b); i++ {
+		if b[i] != 0 || b[i+1] != 0 || b[i+2] != 1 {
+			continue
+		}
+		h := b[i+3]
+		if format == "hevc" && h>>1&0x3f < 32 || format != "hevc" && h&0x1f >= 1 && h&0x1f <= 5 {
+			return true
+		}
+		i += 2
+	}
+	return false
+}
+
+// pass sends a datagram of the stream (n bytes counted; frame: it holds a
+// picture) on its way.
+func (s *videoStream) pass(b []byte, n int, frame bool) {
+	now := time.Since(s.start)
+	no := -1
+	if frame {
+		no = s.frames
+		s.frames++
+	}
+	at, ok := s.path.send(now, n)
+	s.mu.Lock()
+	s.sentUnits++
+	if !ok {
+		s.lostUnits++
+	}
+	s.mu.Unlock()
+	u := netUnit{at: at, sentAt: now, seq: s.seq, no: no, data: b}
+	s.seq++
+	if ok {
+		select {
+		case s.units <- u:
+		case <-s.done:
+		}
+	}
+}
+
+// deliver is the receiver: the datagrams that arrived go to the decoder in
+// order of their numbers, a missing one waited for up to sayReorderWait.
+func (s *videoStream) deliver(w io.Writer) {
+	var pending []netUnit
+	last := -1
+	tick := time.NewTicker(2 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case u := <-s.units:
+			pending = append(pending, u)
+		case <-tick.C:
+		}
+		now := time.Since(s.start)
+		for {
+			next, have, oldest := 0, false, time.Duration(0)
+			for k, u := range pending {
+				if u.at > now {
+					continue
+				}
+				if !have || u.seq < pending[next].seq {
+					next = k
+				}
+				if !have || u.at < oldest {
+					oldest = u.at
+				}
+				have = true
+			}
+			if !have {
+				break
+			}
+			u := pending[next]
+			if u.seq > last+1 && now-oldest < sayReorderWait {
+				break // wait a little for the missing one
+			}
+			pending = append(pending[:next], pending[next+1:]...)
+			if u.seq <= last {
+				continue // its turn has passed
+			}
+			last = u.seq
+			if _, err := w.Write(u.data); err != nil {
+				s.setErr(err, "decoder input")
+				return
+			}
+			if u.no >= 0 {
+				s.mu.Lock()
+				s.given = append(s.given, givenFrame{no: u.no, sentAt: u.sentAt})
+				if len(s.given) > videoKeep {
+					s.given = s.given[1:]
+				}
+				s.fed++
+				s.mu.Unlock()
+			}
+		}
+	}
+}
+
+// status is the simulated path and the stream, for the window.
+func (s *videoStream) status() string {
+	now := time.Since(s.start)
+	s.mu.Lock()
+	sent, lost, shown, at := s.sentUnits, s.lostUnits, s.latestNo >= 0, s.latestAt
+	s.mu.Unlock()
+	return fmt.Sprintf("%s · кадров %d, потеряно %d (обратной связи нет: потеря видна до ключевого кадра, он раз в %d с)",
+		pathLine(s.path, now, shown, now-at), sent, lost, videoGOP/30)
+}
+
 // readFrames takes the decoder's RGBA frames, each into a new image (the
 // window may still be showing the one before).
 func (s *videoStream) readFrames(r io.Reader) error {
@@ -292,6 +535,11 @@ func (s *videoStream) readFrames(r io.Reader) error {
 		s.mu.Lock()
 		s.latest = im
 		s.decoded++
+		if len(s.given) > 0 {
+			s.latestNo, s.latestAt = s.given[0].no, s.given[0].sentAt
+			s.given = s.given[1:]
+		}
+		s.fed = 0
 		s.lastOut = time.Now()
 		s.mu.Unlock()
 		select {

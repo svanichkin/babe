@@ -111,7 +111,30 @@ picture: the frames shown a second, the average coded frame, the bytes the
 codec sends a second, and SSIM and PSNR of the picture shown against the
 camera's frame (luma). The slider selects q0–q100 (q100 is lossless for
 Babe). "Глифы Say" draws the decoded picture again as Say's glyphs, its
-slider setting the cells' size. `github.com/svanichkin/gocam` selects the
+slider setting the cells' size. The network menu sends every codec through
+a simulated path and shows what arrives: 3% loss in bursts; a link of
+1000 kbit/s narrowing to 150 for 10 s of every 30; a path switch every 40 s
+(1 s of outage, the round trip up to 6 s and back to about 200 ms over some
+15 s); or all of these in a 60 s round. Packets wait in the link's queue
+(dropped past 1 s), up to 50 ms more one way, and are lost by 1400-byte
+fragment. Pictures go a datagram each, a lost one not shown. Say's video
+goes in two layers of small packets, so that a loss never stops the
+picture: a lower layer of the whole picture at a quarter of the slider's
+rows, 15 frames a second, each packet carrying the frame before as well;
+and an upper layer at the grid the rate allows, cut into bands of 8 rows,
+each band a stream of its own (references, recovery from the newest frame
+decoded, acknowledgements after a loss), so a lost packet breaks its band
+only, and only until it recovers, the lower layer showing there meanwhile.
+The sender keeps a rate, as WebRTC does, from the receiver's reports every
+100 ms (a standing queue with less arriving than went cuts it to below what
+arrived, heavy loss gently, a clean path raises it); the bands go while its
+budget holds, the longest waiting first, and the upper grid fills what the
+lower layer leaves of it. The bytes a second shown are the codec's own sent.
+The ffmpeg videos go a frame a datagram through the same
+receiver, without a way back: a loss shows until the next keyframe. A third
+line tells the path and the frames sent, lost, recovered; the quality is of
+the picture shown against the camera frame it came from.
+`github.com/svanichkin/gocam` selects the
 default camera and captures up to 352×288; macOS will ask for camera
 permission. The first build downloads the Go module dependencies.
 

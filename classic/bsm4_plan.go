@@ -34,6 +34,9 @@ type bsm4PlanNode struct {
 	clevel  [2]byte // joint chroma levels
 	btc     bool    // the leaf is two-tone
 	classic bool    // a hybrid cell, coded as the classic mode does
+	copy    bool    // video: the block copies the reference frame
+	copyMV  int8    // ... moved by the tile's shift copyMV-1 (0: not moved)
+	copyOff int8    // ... its luma offset, in copyOffStep
 }
 
 // bsm4SplitDir lets square blocks choose the direction of their split.
@@ -90,6 +93,21 @@ type bsm4Plan struct {
 	nodes  [bsm4RectCount]bsm4PlanNode
 	cur    uint32
 	factor [bsm4SplitDepths]float64
+	// Video's tables (bsm3Coder.copySat, copySatMV, copySums), kept with the
+	// plan so that each frame's planners do not make them anew.
+	copySat   *[3][65 * 65]uint32
+	copySatMV []*[3][65 * 65]uint32
+	copySums  []*[65 * 65]uint32
+	// keep is keepPlan's scratch: a tile's nodes gathered here, then copied
+	// out at their number (growing a slice tile by tile cleared and threw
+	// away more memory than the plan holds).
+	keep tilePlan
+}
+
+// usePlan gives the coder plan p, with the video tables kept in it.
+func (c *bsm3Coder) usePlan(p *bsm4Plan) {
+	c.splitPlan = p
+	c.copySat, c.copySatMV, c.copySums = p.copySat, p.copySatMV, p.copySums
 }
 
 // bsm4JointChromaBits is the plan's estimate of the bits of a joint leaf's
@@ -236,9 +254,16 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 	lam := c.splitT * c.splitRate
 	node := &pl.nodes[index]
 	*node = bsm4PlanNode{}
+	if depth == 0 && c.copyTile && c.tileStatic && rel == cellNone {
+		// Video: the tile stands still, copied whole (buildCopyStats).
+		node.copy, node.gen = true, pl.cur
+		node.cost, node.costL = lam*bsm4CopyBits, lam*bsm4CopyBits
+		return node
+	}
 	chromaLeaf := 0.0
 	uniform := true
 	test := false
+	small := true // splits into a side below 4 weighed (smallSplitKAt)
 	if rel == cellCovers {
 		// Holding classic cells: it must split (no leaf to weigh), and its
 		// chroma is not shared.
@@ -286,13 +311,21 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 			for k, j := range c.joint {
 				test = test || bsm4JointChromaTest && cst[k].exceeds(area, j.splitT*ft, j.splitD*fd)
 			}
+			if k := c.smallK; k > 0 {
+				// Below a side of 4 only where the luma errs k times what a
+				// split needs (smallSplitKAt).
+				small = st.exceeds(area, c.splitT*ft*k, c.splitD*fd*k)
+			}
 		}
 		if btcOK && lam > 0 {
 			// Where the plain leaf's error is under bsm4BTCTryLo or at least
 			// bsm4BTCTryHi times lambda a pixel a texture (almost) never wins:
 			// no search.
 			e := lumaSSE / (lam * float64(area))
-			btcOK = e >= bsm4BTCTryLo && e < bsm4BTCTryHi
+			// And by the leaf's size only where a texture was kept for at
+			// least about 1% of the fits (btcNarrowRange).
+			r := btcNarrowRange(area)
+			btcOK = e >= bsm4BTCTryLo && e < bsm4BTCTryHi && e >= r[0] && e < r[1]
 		}
 		if btcOK {
 			if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam/wt, c.rects != nil); ok {
@@ -342,6 +375,9 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 				if skipDir[b2i(dir)] {
 					continue
 				}
+				if !small && (!dir && w/2 < 4 || dir && h/2 < 4) {
+					continue // smallSplitKAt
+				}
 				tbit := 0.0
 				if c.ternOK(w, h, dir) {
 					tbit = lam // the ternary flag
@@ -370,7 +406,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 					node.splitL, node.dirL, node.ternL, node.costL = true, dir, false, cand
 				}
 				// Chroma coded per subtree below.
-				if binary && (a.split || b.split || a.classic || b.classic || a.level != b.level || !bsm4ExclLuma && a.clevel != b.clevel) {
+				if binary && (a.split || b.split || a.classic || b.classic || a.copy || b.copy || a.level != b.level || !bsm4ExclLuma && a.clevel != b.clevel) {
 					if cand := a.cost + b.cost + splitCost + tbit + flag; cand < node.cost {
 						node.split, node.dir, node.tern, node.chere, node.cost = true, dir, false, false, cand
 					}
@@ -385,7 +421,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 				if dir {
 					cut = h
 				}
-				if tbit > 0 && !(c.ternSide8 && cut < 8) && !c.fast {
+				if tbit > 0 && !(c.ternSide8 && cut < 8) && !c.fast && (small || cut/4 >= 4) {
 					// 1:2:1: quarter, half (shifted by a quarter), quarter.
 					var t [3]*bsm4PlanNode
 					tc := splitCost + tbit
@@ -419,7 +455,7 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 						continue
 					}
 					okL3 := (t[0].splitL || t[1].splitL || t[0].level != t[1].level) && (t[1].splitL || t[2].splitL || t[1].level != t[2].level)
-					okF3 := (t[0].split || t[1].split || t[0].level != t[1].level) && (t[1].split || t[2].split || t[1].level != t[2].level)
+					okF3 := (t[0].split || t[1].split || t[0].copy || t[1].copy || t[0].level != t[1].level) && (t[1].split || t[2].split || t[1].copy || t[2].copy || t[1].level != t[2].level)
 					sumL := t[0].costL + t[1].costL + t[2].costL
 					if cand := sumL + tc; okL3 && cand < node.costL {
 						node.splitL, node.dirL, node.ternL, node.costL = true, dir, true, cand
@@ -436,8 +472,395 @@ func (c *bsm3Coder) planSplit(x, y, w, h, depth, index int) *bsm4PlanNode {
 			}
 		}
 	}
+	// Video: copying the reference costs its error and a bit; it wins
+	// where the picture stands still.
+	if c.copyTile && rel == cellNone {
+		wt := c.curveWeight(x, y, cw, ch)
+		// The block in the tile's tables, found once for all of them.
+		rc := satRectOf(c.tileX, c.tileY, x, y, cw, ch)
+		sse0 := float64(rc.sum(&c.copySat[0]))
+		cost := sse0*wt + lam*bsm4CopyBits
+		for k, j := range c.joint {
+			cost += float64(rc.sum(&c.copySat[k+1])) * c.splitT / j.splitT * wt
+		}
+		if cost < node.cost {
+			node.copy, node.copyMV, node.copyOff, node.cost = true, 0, 0, cost
+		}
+		// The same with the luma moved by its mean difference (rounded to
+		// copyOffStep): costs the offset's bits. sum: the source's luma
+		// less the reference's (as copySum).
+		n := float64(cw * ch)
+		st := float64(copyOffStep(c.ch))
+		var src int64
+		if bsm4CopyOffset {
+			src = int64(rc.sum(c.copySums[0]))
+		}
+		offset := func(m int, sseY, rest, bits, sum float64) {
+			if !bsm4CopyOffset {
+				return
+			}
+			d := max(-bsm4CopyOffMax, min(bsm4CopyOffMax, math.Round(sum/n/st)))
+			if d == 0 {
+				return
+			}
+			dv := d * st
+			sse := sseY - 2*dv*sum + n*dv*dv
+			cost := sse*wt + rest + lam*(bits+copyOffBits[int(math.Abs(d))])
+			if cost < node.cost {
+				node.copy, node.copyMV, node.copyOff, node.cost = true, int8(m+1), int8(d), cost
+			}
+		}
+		if bsm4CopyOffset {
+			offset(-1, sse0, cost-sse0*wt-lam*bsm4CopyBits, bsm4CopyBits, float64(src-int64(rc.sum(c.copySums[1]))))
+		}
+		bits := c.mvBits
+		for m := range c.planMVs {
+			sseY := float64(rc.sum(&c.copySatMV[m][0]))
+			sum := 0.0
+			if bsm4CopyOffset {
+				sum = float64(src - int64(rc.sum(c.copySums[m+2])))
+			}
+			// The least either copy by this shift could cost (the chroma's
+			// error none; the offset's luma error the least any offset
+			// leaves, its bits the fewest): as dear as the best, neither
+			// is weighed (the same plan, less work).
+			if sseY*wt+lam*bits >= node.cost {
+				if !bsm4CopyOffset {
+					continue
+				}
+				if max(0, sseY-sum*sum/n)*wt*(1-1e-9)+lam*(bits+copyOffBits[1]) >= node.cost {
+					continue
+				}
+			}
+			rest := 0.0
+			for k, j := range c.joint {
+				rest += float64(rc.sum(&c.copySatMV[m][k+1])) * c.splitT / j.splitT * wt
+			}
+			if cost := sseY*wt + rest + lam*bits; cost < node.cost {
+				node.copy, node.copyMV, node.copyOff, node.cost = true, int8(m+1), 0, cost
+			}
+			offset(m, sseY, rest, bits, sum)
+		}
+	}
 	node.gen = pl.cur
 	return node
+}
+
+// btcNarrowRange is where a leaf of area pixels tries a texture: its plain
+// error a pixel, in lambdas. Found on a recorded call (300 frames, q50: 3.2
+// million fits, 60 000 textures kept): outside these the textures kept
+// were 2.5% of all, the fits 47% (video coding -10% cycles; photos -3 to
+// -19% time, within 0.3% of the bytes).
+func btcNarrowRange(area int) [2]float64 {
+	switch {
+	case area < 32:
+		return [2]float64{1, 32}
+	case area < 64:
+		return [2]float64{0.5, 64}
+	case area < 128:
+		return [2]float64{0.5, 8}
+	default:
+		return [2]float64{0.5, 4}
+	}
+}
+
+// smallSplitKAt is how much a block must err, against what a split needs,
+// for the plan to weigh splitting it into a side below 4 at quality q
+// (planSplit; the plan only, the stream as without it): 2^((60-q)/7.5)
+// below q60 (16 at q30, 8 at 37.5, 4 at 45, 2 at 52.5), every split from
+// q60 on. At the same size against weighing them all: 0.1-0.4 dB less at
+// q20-50, about none from q60, the same best quality; video coding -23%
+// cycles with narrow textures (btcNarrowRange), -14.5% alone. A side of 4
+// at least everywhere (MinSide 4) was 40% faster but its quality stopped
+// near q50 and fell after it.
+func smallSplitKAt(q int) float64 {
+	if q >= 60 {
+		return 0
+	}
+	return math.Exp2(float64(60-q) / 7.5)
+}
+
+// bsm4CopyBits is the plan's price of copying a block of the reference
+// (video): the flag, rarely more than a bit.
+var bsm4CopyBits = 1.0
+
+// buildCopyStats fills the tile's sums of squared differences between the
+// source and the reference, per plane (video).
+func (c *bsm3Coder) buildCopyStats(tx, ty int) {
+	c.copyTile = c.ch.ref != nil && c.copyOK() && c.noisyCells == 0
+	c.planMVs = c.planMVs[:0]
+	c.tileStatic = false
+	if !c.copyTile {
+		return
+	}
+	defer func() {
+		// A tile whose copy costs less than bsm4StaticBits bits of rate is
+		// copied whole (any coded leaf costs more): neither searched for
+		// shifts nor planned (planSplit).
+		tw, th := min(64, c.ch.w-tx), min(64, c.ch.h-ty)
+		cost := c.copySSE(0, tx, ty, tw, th)
+		for k, j := range c.joint {
+			cost += c.copySSE(k+1, tx, ty, tw, th) * c.splitT / j.splitT
+		}
+		if c.tileStatic = cost <= c.splitT*c.splitRate*bsm4StaticBits; c.tileStatic {
+			return
+		}
+		if bsm4Motion {
+			c.searchMVs(tx, ty)
+		}
+		if bsm4CopyOffset {
+			c.buildCopySums(tx, ty)
+		}
+	}()
+	if c.copySat == nil {
+		c.copySat = new([3][65 * 65]uint32)
+	}
+	for p := 0; p < 1+len(c.joint); p++ {
+		src, ref := c.src, c.ch.ref
+		if p > 0 {
+			src, ref = c.joint[p-1].src, c.joint[p-1].ch.ref
+		}
+		copyTable(&c.copySat[p], src, ref, c.ch.w, c.ch.h, tx, ty, [2]int{})
+	}
+}
+
+// bsm4StaticBits: a video tile copied whole for less distortion than this
+// many bits' price is not planned (buildCopyStats).
+const bsm4StaticBits = 2.0
+
+// bsm4Motion lets a video tile's copies take the reference moved
+// (experimental switch); bsm4MotionRange is how far, each way.
+var (
+	bsm4Motion      = true
+	bsm4MotionRange = 8
+)
+
+// refAt is the reference's pixel at (x, y), the nearest edge's outside.
+func refAt(ref []byte, w, h, x, y int) byte {
+	return ref[min(h-1, max(0, y))*w+min(w-1, max(0, x))]
+}
+
+// searchMVs finds the tile's shifts of the reference (luma, within
+// bsm4MotionRange each way): the whole tile's, then each quarter's where it
+// matches better than no shift and the tile's by a tenth; each searched
+// coarse (every other shift, every 4th row) then fine (a step each way,
+// every other row), kept when it beats no shift by a tenth. It fills planMVs
+// and their copySatMV.
+func (c *bsm3Coder) searchMVs(tx, ty int) {
+	W, H := c.ch.w, c.ch.h
+	src, ref := c.src, c.ch.ref
+	sad := func(bx, by, bw, bh, dx, dy, step int) int {
+		return blockSAD(src, ref, W, H, bx, by, bw, bh, dx, dy, step)
+	}
+	R := bsm4MotionRange
+	search := func(bx, by, bw, bh int) ([2]int, int, int) {
+		best, bs := [2]int{}, sad(bx, by, bw, bh, 0, 0, 4)
+		zero := bs
+		for dy := -R; dy <= R; dy += 2 {
+			for dx := -R; dx <= R; dx += 2 {
+				if s := sad(bx, by, bw, bh, dx, dy, 4); s < bs {
+					best, bs = [2]int{dx, dy}, s
+				}
+			}
+		}
+		c0 := best
+		bs, zero = sad(bx, by, bw, bh, c0[0], c0[1], 2), sad(bx, by, bw, bh, 0, 0, 2)
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				if d := [2]int{c0[0] + dx, c0[1] + dy}; max(abs(d[0]), abs(d[1])) <= R {
+					if s := sad(bx, by, bw, bh, d[0], d[1], 2); s < bs {
+						best, bs = d, s
+					}
+				}
+			}
+		}
+		return best, bs, zero
+	}
+	add := func(mv [2]int) {
+		for _, m := range c.planMVs {
+			if m == mv {
+				return
+			}
+		}
+		c.planMVs = append(c.planMVs, mv)
+	}
+	tw, th := min(64, W-tx), min(64, H-ty)
+	tile, bs, zero := search(tx, ty, tw, th)
+	if tile != [2]int{} && bs*10 < zero*9 {
+		add(tile)
+	} else {
+		tile = [2]int{}
+	}
+	if bsm4MotionQuarters {
+		for q := range 4 {
+			bx, by := tx+q%2*32, ty+q/2*32
+			if bx >= W || by >= H {
+				continue
+			}
+			bw, bh := min(32, W-bx), min(32, H-by)
+			mv, s, z := search(bx, by, bw, bh)
+			if mv == [2]int{} || mv == tile {
+				continue
+			}
+			if t := sad(bx, by, bw, bh, tile[0], tile[1], 2); s*10 < min(z, t)*9 {
+				add(mv)
+			}
+		}
+	}
+	if bsm4MotionSixteenths {
+		// 16x16 blocks: a shift of their own where it beats every shift
+		// found (and none) by a tenth.
+		// Searched near the shifts found (and none), two steps each way.
+		near := append([][2]int{{}}, c.planMVs...)
+		for q := range 16 {
+			bx, by := tx+q%4*16, ty+q/4*16
+			if bx >= W || by >= H {
+				continue
+			}
+			bw, bh := min(16, W-bx), min(16, H-by)
+			bestOld := -1
+			for _, m := range near {
+				if v := sad(bx, by, bw, bh, m[0], m[1], 2); bestOld < 0 || v < bestOld {
+					bestOld = v
+				}
+			}
+			mv, s := [2]int{}, bestOld
+			for _, m := range near {
+				for dy := -2; dy <= 2; dy++ {
+					for dx := -2; dx <= 2; dx++ {
+						d := [2]int{m[0] + dx, m[1] + dy}
+						if max(abs(d[0]), abs(d[1])) > R {
+							continue
+						}
+						if v := sad(bx, by, bw, bh, d[0], d[1], 2); v < s {
+							mv, s = d, v
+						}
+					}
+				}
+			}
+			if mv != [2]int{} && s*10 < bestOld*9 {
+				add(mv)
+			}
+		}
+	}
+	c.mvBits = bsm4CopyBits + 1 + math.Log2(float64(max(1, len(c.planMVs))))
+	for len(c.copySatMV) < len(c.planMVs) {
+		c.copySatMV = append(c.copySatMV, new([3][65 * 65]uint32))
+	}
+	for m, mv := range c.planMVs {
+		c.buildCopyStatsMV(m, tx, ty, mv)
+	}
+}
+
+// bsm4CopyOffset lets a video copy move its luma by an offset
+// (experimental switch), at most bsm4CopyOffMax steps of copyOffStep.
+var (
+	bsm4CopyOffset = true
+	bsm4CopyOffMax = 31.0
+)
+
+// copyOffBits is the plan's price of a copy's luma offset of d steps.
+var copyOffBits = func() (t [64]float64) {
+	for d := range t {
+		t[d] = 2 + 2*math.Log2(float64(d)+1)
+	}
+	return
+}()
+
+// copyOffStep is a copy's luma offset step: half the leaves' level step.
+func copyOffStep(ch *bsm3Channel) int { return max(1, ch.lv.step/2) }
+
+// buildCopySums fills copySums: the tile's luma summed (slot 0), and the
+// reference's unmoved (1) and moved by each of planMVs (m+2).
+func (c *bsm3Coder) buildCopySums(tx, ty int) {
+	for len(c.copySums) < len(c.planMVs)+2 {
+		c.copySums = append(c.copySums, new([65 * 65]uint32))
+	}
+	W, H := c.ch.w, c.ch.h
+	sumTable(c.copySums[0], c.src, W, H, tx, ty, [2]int{})
+	sumTable(c.copySums[1], c.ch.ref, W, H, tx, ty, [2]int{})
+	for m, mv := range c.planMVs {
+		sumTable(c.copySums[m+2], c.ch.ref, W, H, tx, ty, mv)
+	}
+}
+
+// copySum is the block's sum of luma differences from the reference,
+// unmoved (m -1) or by planMVs[m].
+func (c *bsm3Coder) copySum(m, x, y, w, h int) int64 {
+	return int64(tableRect(c.copySums[0], c.tileX, c.tileY, x, y, w, h)) -
+		int64(tableRect(c.copySums[m+2], c.tileX, c.tileY, x, y, w, h))
+}
+
+// bsm4MotionQuarters: a quarter of a tile may have its own shift
+// (experimental switch).
+var bsm4MotionQuarters = true
+
+// bsm4MotionSixteenths: so may a 16x16 block (experimental switch).
+var bsm4MotionSixteenths = true
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// buildCopyStatsMV fills copySatMV[m]: as copySat, the reference moved by mv.
+func (c *bsm3Coder) buildCopyStatsMV(m, tx, ty int, mv [2]int) {
+	for p := 0; p < 1+len(c.joint); p++ {
+		src, ref := c.src, c.ch.ref
+		if p > 0 {
+			src, ref = c.joint[p-1].src, c.joint[p-1].ch.ref
+		}
+		copyTable(&c.copySatMV[m][p], src, ref, c.ch.w, c.ch.h, tx, ty, mv)
+	}
+}
+
+// copySSEMV is copySSE with the reference moved by the tile's shift m.
+func (c *bsm3Coder) copySSEMV(m, p, x, y, w, h int) float64 {
+	return float64(tableRect(&c.copySatMV[m][p], c.tileX, c.tileY, x, y, w, h))
+}
+
+// plannedMVs sets the shifts the tile (number t) codes: those of its plan
+// that a copy takes, and where each plan's shift went (encoder).
+func (c *bsm3Coder) plannedMVs(t int) {
+	mvs := c.planMVs
+	if c.tilePlans != nil {
+		mvs = nil
+		if t < len(c.tileMVLists) {
+			mvs = c.tileMVLists[t]
+		}
+	}
+	c.tileMVs, c.mvMap = c.tileMVs[:0], c.mvMap[:0]
+	if len(mvs) == 0 {
+		return
+	}
+	var nodes []bsm4PlanNode
+	if c.tilePlan != nil {
+		nodes = c.tilePlan
+	} else {
+		nodes = c.keepPlan(c.tileX, c.tileY)
+	}
+	used := make([]bool, len(mvs))
+	for _, nd := range nodes {
+		if nd.copy && nd.copyMV > 0 {
+			used[nd.copyMV-1] = true
+		}
+	}
+	for m, u := range used {
+		if u {
+			c.mvMap = append(c.mvMap, len(c.tileMVs))
+			c.tileMVs = append(c.tileMVs, mvs[m])
+		} else {
+			c.mvMap = append(c.mvMap, -1)
+		}
+	}
+}
+
+// copySSE is plane p's squared error of copying the block from the
+// reference.
+func (c *bsm3Coder) copySSE(p, x, y, w, h int) float64 {
+	return float64(tableRect(&c.copySat[p], c.tileX, c.tileY, x, y, w, h))
 }
 
 // bsm4ChromaFlagBits is the plan's price of a chroma-here flag.
@@ -789,6 +1212,7 @@ func (c *bsm3Coder) planeStats(p, x, y, w, h int) splitStats {
 // preparePlanStats builds the statistics tables of the tile at (tx, ty)
 // for planning; a tile of classic cells only needs none.
 func (c *bsm3Coder) preparePlanStats(tx, ty int) {
+	c.buildCopyStats(tx, ty)
 	if !bsm4UseRectTable || c.noisyCells == ^uint64(0) && tx+bsm3Tile <= c.ch.w && ty+bsm3Tile <= c.ch.h {
 		return
 	}
@@ -833,7 +1257,9 @@ func (c *bsm3Coder) releasePlan() {
 	bsm4FreeMu.Lock()
 	defer bsm4FreeMu.Unlock()
 	if c.splitPlan != nil && len(bsm4FreePlans) < 16 {
-		bsm4FreePlans = append(bsm4FreePlans, c.splitPlan)
+		p := c.splitPlan
+		p.copySat, p.copySatMV, p.copySums = c.copySat, c.copySatMV, c.copySums
+		bsm4FreePlans = append(bsm4FreePlans, p)
 	}
 	if c.rects != nil && len(bsm4FreeRects) < 16 {
 		bsm4FreeRects = append(bsm4FreeRects, c.rects)
@@ -899,7 +1325,8 @@ func (c *bsm3Coder) planNode(index int) *bsm4PlanNode {
 // visits: the full tree, and below a node that shares its chroma the
 // luma-only tree.
 func (c *bsm3Coder) keepPlan(tx, ty int) tilePlan {
-	out := make(tilePlan, 0, 64)
+	out := c.splitPlan.keep[:0]
+	defer func() { c.splitPlan.keep = out }()
 	var walk func(x, y, w, h, depth int, inherited bool)
 	walk = func(x, y, w, h, depth int, inherited bool) {
 		if x >= c.ch.w || y >= c.ch.h {
@@ -908,6 +1335,9 @@ func (c *bsm3Coder) keepPlan(tx, ty int) tilePlan {
 		id := rectID(tx, ty, x, y, w, h)
 		nd := c.splitPlan.nodes[id]
 		out = append(out, nd)
+		if nd.copy && !inherited {
+			return // copied: nothing below
+		}
 		cw, ch := min(w, c.ch.w-x), min(h, c.ch.h-y)
 		split, dir, tern := nd.split, nd.dir, nd.tern
 		if bsm4JointPlan && inherited {
@@ -936,5 +1366,45 @@ func (c *bsm3Coder) keepPlan(tx, ty int) tilePlan {
 		}
 	}
 	walk(tx, ty, bsm3Tile, bsm3Tile, 0, false)
-	return out
+	if a := c.planArena; a != nil {
+		// Into the layer's arena (planArena), not a slice of its own.
+		k := len(a.nodes)
+		a.nodes = append(a.nodes, out...)
+		return a.nodes[k:len(a.nodes):len(a.nodes)]
+	}
+	return append(tilePlan(nil), out...)
+}
+
+// planArena holds the kept plans of a layer's tiles (keepPlan), kept from
+// one encoding to the next: a slice a tile, every frame, was most of
+// keepPlan's time (video).
+type planArena struct {
+	nodes tilePlan
+}
+
+var (
+	planArenaMu   sync.Mutex
+	planArenaFree []*planArena
+)
+
+func getPlanArena() *planArena {
+	planArenaMu.Lock()
+	defer planArenaMu.Unlock()
+	if n := len(planArenaFree); n > 0 {
+		a := planArenaFree[n-1]
+		planArenaFree = planArenaFree[:n-1]
+		return a
+	}
+	return &planArena{}
+}
+
+// putPlanArenas gives arenas back, their plans no longer used.
+func putPlanArenas(as []*planArena) {
+	planArenaMu.Lock()
+	defer planArenaMu.Unlock()
+	for _, a := range as {
+		clear(a.nodes) // nothing to keep alive, but the next frame's are new
+		a.nodes = a.nodes[:0]
+		planArenaFree = append(planArenaFree, a)
+	}
 }
