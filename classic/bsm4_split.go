@@ -462,7 +462,19 @@ func boxSmoothRows(plane []byte, w, h int, out []byte, y0, y1 int) {
 	}
 	for y := y0; y < y1; y++ {
 		if y == 0 || y == h-1 {
-			boxSmoothRowsGen(plane, w, h, out, y, y+1)
+			// The top and bottom rows: 2x2 windows in the corners, 3x2
+			// along the edge, rounded as boxSmoothRowsGen (no buffer).
+			a, b := plane[0:w], plane[w:2*w]
+			if y == h-1 {
+				a, b = plane[(h-2)*w:(h-1)*w], plane[(h-1)*w:h*w]
+			}
+			o := out[y*w : (y+1)*w]
+			o[0] = byte((int(a[0]) + int(a[1]) + int(b[0]) + int(b[1]) + 2) / 4)
+			for x := 1; x < w-1; x++ {
+				s := int(a[x-1]) + int(a[x]) + int(a[x+1]) + int(b[x-1]) + int(b[x]) + int(b[x+1])
+				o[x] = byte((s + 3) / 6)
+			}
+			o[w-1] = byte((int(a[w-2]) + int(a[w-1]) + int(b[w-2]) + int(b[w-1]) + 2) / 4)
 			continue
 		}
 		p, c, n := plane[(y-1)*w:y*w], plane[y*w:(y+1)*w], plane[(y+1)*w:(y+2)*w]
@@ -1198,6 +1210,9 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 			}
 			n := float64(bw * bh)
 			delta := (float64(own) - float64(sum)/float64(den)/n) * strength
+			if BumpLog != nil && ch == d.bsm3[0] {
+				d.logBump(x, y, bw, bh, own, float64(sum)/float64(den)/n, strength, top[:], bottom[:], left[:], right[:], c0, c1, c2, c3, loN, hiN, den)
+			}
 			// Restore the block's mean with the separable bump, tabulated
 			// per side length.
 			pu, pv = bumpSide[bw], bumpSide[bh]
@@ -1348,6 +1363,31 @@ func (c *bsm3Coder) nodeChroma(x, y, w, h, depth, index int) error {
 		j.lastIdx = ji
 	}
 	return nil
+}
+
+// BumpLog, when set, gets every luma block the decoder's mean-restoring
+// bump corrects (studying its shape): the block, its own level, the mean of
+// its patch as drawn before the bump, the bump's strength and the patch's
+// pixels before the bump (row by row; reused). Set it only with a serial
+// decoder.
+var BumpLog func(x, y, w, h, own int, patchMean, strength float64, patch []float64)
+
+// logBump draws the block's patch before the bump into a scratch for BumpLog.
+func (d *Decoder) logBump(x, y, bw, bh, own int, patchMean, strength float64, top, bottom, left, right []int, c0, c1, c2, c3, loN, hiN, den int64) {
+	W, H := int64(2*bw), int64(2*bh)
+	patch := make([]float64, bw*bh)
+	for py := 0; py < bh; py++ {
+		V := int64(2*py + 1)
+		L, R := int64(left[py]+left[py+1]), int64(right[py]+right[py+1])
+		a := H*W*L - 2*W*((H-V)*c0+V*c2)
+		g := H*(R-L) - 2*((H-V)*(c1-c0)+V*(c3-c2))
+		for px := 0; px < bw; px++ {
+			U := int64(2*px + 1)
+			num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
+			patch[py*bw+px] = float64(num) / float64(den)
+		}
+	}
+	BumpLog(x, y, bw, bh, own, patchMean, strength, patch)
 }
 
 // bsm4BumpOff disables the mean-restoring bump (diagnostics).

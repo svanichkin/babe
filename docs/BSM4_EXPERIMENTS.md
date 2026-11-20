@@ -2837,3 +2837,23 @@ it saves: the search's own bounds and tests already cut almost every
 hopeless branch, and nine in ten of the nodes it weighs do split. A next
 try would need a decision that saves more per evaluation (the textured
 leaves' search, the direction, the ternary split) or far cheaper inputs.
+
+The bump's ceiling (2026-11-20, decoder only; not changed). classic.BumpLog
+gave every luma block the mean-restoring bump corrects (the patch before
+it); per block size (and by the sign of the correction) the best strength
+of the present shape and the best shape (least squares, learned on half of
+24 Kodak and 40 ~/Downloads pictures, tested on the other half), against
+the bump as it is, in luma PSNR of the whole pictures: q10 +0.03 / +0.04
+dB, q20 +0.00 / +0.02, q30 +0.00 / +0.02, q50 +0.01 / +0.06 (by sign no
+better). Without the bump -0.20, -0.28, -0.24, -2.25 dB. The bumped blocks
+hold 32-50% of the pictures' squared error, but a correction of the mean
+alone cannot take more of it: the present shape is nearly the best one.
+More would need what the block cannot know from its mean (the edges'
+direction, the neighbours' pixels): a small network (backlog 19).
+Also: memory reuse in video (the coders' models from a pool, the ring's
+planes reused, the box smoothing's edge rows without a buffer), bit for bit
+the same: instructions and cycles within 0.6% of before on the recorded
+call; the profile's 21% in memclr and madvise was mostly the benchmark's
+own (a 526 MB file of frames, new frames for each size, hashes). The ring
+reuse was dropped (no gain, in the recovery code); the pool and the edge
+rows kept.
