@@ -45,3 +45,8 @@ go.work.sum
 
 # Built GUI application
 /dist/
+
+# Tests: built tools, the "before" worktree, temporary tests
+/tests/bin/
+/tests/.wt/
+/tests/tmp/
