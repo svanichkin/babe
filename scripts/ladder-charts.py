@@ -31,10 +31,10 @@ ORDER = list(dict.fromkeys(r["codec"] for r in rows))
 # Fixed hues by codec (the reference palette's slots), the rest in slot order.
 FIXED = {"Babe block": "#2a78d6", "Babe text": "#6250d6", "Babe block video": "#2a78d6", "Babe split": "#1baf7a",
          "Babe split video": "#1baf7a", "JPEG": "#eda100", "x264": "#eda100", "x265": "#eb6834",
-         "VP9": "#6250d6", "AV1": "#e34948"}
+         "VP9": "#e87ba4", "Babe text video": "#6250d6", "AV1": "#e34948"}
 SPARE = ["#e87ba4", "#008300", "#52514e"]
 COL, MARK = {}, {}
-SHAPES = ["circle", "triangle", "diamond", "square", "triangle-down", "cross"]
+SHAPES = ["circle", "triangle", "diamond", "square", "triangle-down", "cross", "ring"]
 for i, c in enumerate(ORDER):
     COL[c] = FIXED.get(c) or SPARE[i % len(SPARE)]
     MARK[c] = SHAPES[i % len(SHAPES)]
@@ -56,6 +56,8 @@ def marker(kind, x, y, c, r=4.5):
     if kind == "triangle-down":
         return (f'<polygon points="{x:.1f},{y+r+1:.1f} {x+r+0.5:.1f},{y-r:.1f} {x-r-0.5:.1f},{y-r:.1f}" '
                 f'fill="{c}" stroke="{SURF}" stroke-width="1.5"/>')
+    if kind == "ring":
+        return f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r-0.5}" fill="{SURF}" stroke="{c}" stroke-width="2.5"/>'
     if kind == "cross":
         return (f'<path d="M{x-r:.1f},{y-r:.1f}L{x+r:.1f},{y+r:.1f}M{x+r:.1f},{y-r:.1f}L{x-r:.1f},{y+r:.1f}" '
                 f'stroke="{c}" stroke-width="3" stroke-linecap="round"/>')
@@ -65,6 +67,17 @@ def marker(kind, x, y, c, r=4.5):
 
 def chart(name, title, sub, fx, fy, xlog, ylog, xr, yr, xticks, yticks, xlabel, ylabel):
     W, H, L, R, T, B = 960, 600, 84, 170, 116, 72
+    # The legend's rows: a new one where an entry would pass the plot's
+    # right edge; the plot starts below the last.
+    legend, lx, ly = [], L, 88
+    for c in ORDER:
+        wd = 32 + 7 * len(c) + 22
+        if lx > L and lx + wd - 22 > W - 20:
+            lx, ly = L, ly + 24
+        legend.append((c, lx, ly))
+        lx += wd
+    T += ly - 88
+    H += ly - 88
 
     def sx(v):
         a, b = xr
@@ -82,12 +95,10 @@ def chart(name, title, sub, fx, fy, xlog, ylog, xr, yr, xticks, yticks, xlabel, 
          f'<rect width="{W}" height="{H}" fill="{SURF}"/>',
          f'<text x="{L}" y="36" {FONT} font-size="20" font-weight="600" fill="{INK}">{title}</text>',
          f'<text x="{L}" y="60" {FONT} font-size="13" fill="{INK2}">{sub}</text>']
-    lx = L
-    for c in ORDER:
-        o.append(f'<line x1="{lx}" y1="88" x2="{lx+24}" y2="88" stroke="{COL[c]}" stroke-width="2"/>')
-        o.append(marker(MARK[c], lx + 12, 88, COL[c]))
-        o.append(f'<text x="{lx+32}" y="92" {FONT} font-size="13" fill="{INK2}">{c}</text>')
-        lx += 32 + 7 * len(c) + 22
+    for c, lx, ly in legend:
+        o.append(f'<line x1="{lx}" y1="{ly}" x2="{lx+24}" y2="{ly}" stroke="{COL[c]}" stroke-width="2"/>')
+        o.append(marker(MARK[c], lx + 12, ly, COL[c]))
+        o.append(f'<text x="{lx+32}" y="{ly+4}" {FONT} font-size="13" fill="{INK2}">{c}</text>')
     yticks = [t for t in yticks if yr[0] <= t[0] <= yr[1]]
     xticks = [t for t in xticks if xr[0] <= t[0] <= xr[1]]
     for v, lab in yticks:

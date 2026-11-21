@@ -3715,3 +3715,12 @@ against HEAD (best of 15 / 3, load 3.0-5.2), median: camera q20 -0.1%,
 q60 -0.4%, q90 -0.4%; GB82 q20 -1.3%, q60 -5.9%, q90 -13.3% (best -0.9,
 -5.8, -15.0). Kept (the user's call).
 
+The call's video charts now carry Babe text video too (cmd/videocurves: Say's
+cells as BabeCam's "Text (видео)" sends them, the grid by the quality, the
+cell hold 13, a frame with no changed cell not sent but one every 200 ms;
+the luma from the cells' Y, the drawing not timed): 85-504 B a frame
+(20-121 kbit/s), 26.3-28.5 dB (not rising evenly: the grids crop the frame
+differently, the hold keeps stale cells), coding 0.18-0.49 ms, decoding
+0.01-0.06 ms (load 4.5-4.8). The charts' legend wraps; VP9 magenta, AV1 a
+ring.
+
