@@ -1246,12 +1246,24 @@ func splitSide(vertex []int32, flat []byte, w, h, own, sx, sy, dx, dy, n int, e 
 				nb = int(flat[py*w+px])
 			}
 			if absInt(nb-own) <= bsm4SideEqual {
-				m := float64((own + nb) * 32)
-				half := float64(k-last) / 2
-				for j := last + 1; j < k; j++ {
-					f0 := max(0, 1-float64(j-last)/half)
-					f1 := max(0, 1-float64(k-j)/half)
-					e[j] = int(m + (float64(e[last])-m)*f0 + (float64(e[k])-m)*f1 + 0.5)
+				if n := k - last; n&(n-1) == 0 {
+					// n a power of two: j/half is exact, so the float
+					// sum below is the fraction num/n exactly (not
+					// negative), rounded the same in integers.
+					m := (own + nb) * 32
+					a, b := e[last]-m, e[k]-m
+					for j := last + 1; j < k; j++ {
+						num := m*n + a*max(0, n-2*(j-last)) + b*max(0, n-2*(k-j))
+						e[j] = (num + n/2) / n
+					}
+				} else {
+					m := float64((own + nb) * 32)
+					half := float64(k-last) / 2
+					for j := last + 1; j < k; j++ {
+						f0 := max(0, 1-float64(j-last)/half)
+						f1 := max(0, 1-float64(k-j)/half)
+						e[j] = int(m + (float64(e[last])-m)*f0 + (float64(e[k])-m)*f1 + 0.5)
+					}
 				}
 			} else {
 				for j := last + 1; j < k; j++ {

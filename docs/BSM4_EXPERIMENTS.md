@@ -3362,3 +3362,18 @@ user's call). The allocations of
 decoding are unchanged: about 53 MB a picture, 1.37 of 1.75 GB the block
 lists (bands' growth 750 MB, the merge 620 MB, 413 MB of it chroma).
 
+### splitSide in integers (2026-11-21)
+
+A side's stretch between two junctions beside a nearly equal neighbour
+(within bsm4SideEqual) ran from each junction to their mean in its middle
+in float64, two divisions a point: the most of splitSide in a profile of
+the classic mode's chroma patches (below). The junctions lie at block
+corners, so the stretches' lengths n are powers of two: j/half is exact,
+and the float sum is the fraction num/n exactly (not negative), now
+computed in integers and rounded alike; other lengths keep the floats. The
+pixels the same bit for bit (59 pictures, q10-95; amd64 under Rosetta; the
+call's Smooth video). -smooth decoding, ABAB BABA AABB BBAA, load 2.6
+rising to 8.3: GB82 median q20 −1.5%, q60 +0.5%, q90 +0.1%, q95 0.0%;
+Kodak q20 −4.5%, q60 +0.1%, q90 +0.6%, q95 +1.1%: within noise. Kept (the
+user's call: the integers are better).
+
