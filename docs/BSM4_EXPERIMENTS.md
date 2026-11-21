@@ -3887,3 +3887,19 @@ branches kept as records). Below some 1.5 KB a camera frame is text's
 range. An idea for later (the user's): a palette stored as a curve (its
 sorted levels a monotone curve of a few points), if values go as indices.
 
+
+### Block's lowest qualities by tolerant merging (2026-11-21, rejected by eye)
+
+The user's idea: q0-q3's size from larger blocks, not the luma's coarse
+steps (32 at q0-q2, 16 at q3: the bands). First tried without a change of
+format (branch block-big): at q0-q3 the luma's step 8, a macroblock whose
+luma spans at most R solid at its mean, and the merged groups of 2x2, 4x4,
+8x8 macroblocks whose values differ by at most T (16) at their mean (16x16
+to 64x64 blocks of one value). R sets the size, T hardly matters. With R
+96, 64, 40, 24 at q0-q3 the ladder went even (q0-q2 were one file):
+camera 899/927/927/1167 B at 29.84/29.84/29.84/30.36 dB -> 682/862/1018/1185
+B at 30.53/31.95/32.62/32.95; Kodak 8528/8933/8982/11804 B at
+24.72/24.73/24.74/25.96 -> 4064/6100/8415/10944 B at 24.13/24.97/25.61/26.02
+(at the same size about +2 dB on camera frames, +0.9 on Kodak). Seen in
+BabeCam: "the crutches work badly"; rolled back (the branch kept). Next:
+16x16 tiles in the format itself.
