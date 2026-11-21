@@ -1,4 +1,4 @@
-// speed: one round of -smooth timing. For each quality (QS) the sum over
+// speed: one round of split timing. For each quality (QS) the sum over
 // the PNGs of the best of RUNS (default 5) codings, or decodings with
 // DEC=1 (the file coded once, untimed). Warm, in one process; prints
 // "q<Q> <ms> ms" a line.

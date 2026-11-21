@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 func main() {
@@ -46,14 +46,11 @@ func main() {
 	f.Close()
 	img := image.NewRGBA(im.Bounds())
 	draw.Draw(img, img.Bounds(), im, im.Bounds().Min, draw.Src)
-	newCodecs := func() (*classic.Encoder, *classic.Decoder) {
-		enc, dec := classic.NewEncoder(), classic.NewDecoder()
+	newCodecs := func() (*babe.Encoder, *babe.Decoder) {
+		enc, dec := babe.NewEncoder(), babe.NewDecoder()
 		enc.Parallel, dec.Parallel = !*serial, !*serial
-		enc.CornerMinSize = 5
-		enc.GlyphDownscaleAuto = true
-		enc.PatternLines = true
-		enc.SparseCorners = true
-		enc.LargeGradients = true
+		enc.Mode = babe.ModeSplit
+		enc.Mode = babe.ModeSplit
 		enc.LumaSplit = true
 		enc.ChromaSplit = true
 		enc.JointSplit = true
@@ -66,7 +63,6 @@ func main() {
 		} else {
 			dec.ChromaBlur, dec.Seam = 6, 64
 		}
-		dec.Smooth = true
 		return enc, dec
 	}
 	enc, dec := newCodecs()

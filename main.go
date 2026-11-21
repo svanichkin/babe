@@ -11,31 +11,30 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime/pprof"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 // cliUsage lists the command line's variants.
 const cliUsage = `Usage:
-  babe -s <image> [quality] [decoded.png]   code with Babe smooth
-  babe -t <image> [quality] [decoded.png]   code with Say's cells
-  babe -c <image> [quality] [decoded.png]   code with Babe classic
+  babe -s <image> [quality] [decoded.png]   code with Babe split (the error-split tree)
+  babe -b <image> [quality] [decoded.png]   code with Babe block (blocks on a grid)
+  babe -t <image> [quality] [decoded.png]   code with Babe text (Say's cells: a glyph and two colours)
   babe <file.babe> [decoded.png]            decode
-Quality 0-100 (default 70; 100 lossless for -s and -c). The file is written
+Quality 0-100 (default 70; 100 lossless for -s and -b). The file is written
 next to the image as <image>.babe; a .png given also gets it decoded.
 `
 
 func main() {
-	// The coding mode: -s, -t or -c before the image.
+	// The coding mode: -s, -b or -t before the image.
 	mode := ""
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
-		case "-s", "-t", "-c":
+		case "-s", "-b", "-t":
 			mode = os.Args[1]
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 		}
@@ -61,7 +60,6 @@ func main() {
 				postfilter = true
 			case "-glyphs-only":
 				glyphsOnly = true
-			case "-smooth": // drawn by the file's format now
 			case "-vertices":
 				vertices = true
 			default:
@@ -72,15 +70,8 @@ func main() {
 				}
 			}
 		}
-		// The earlier -smooth's files (stored corners) are drawn smoothly.
-		head := make([]byte, 4)
-		if f, err := os.Open(inputPath); err == nil {
-			io.ReadFull(f, head)
-			f.Close()
-		}
-		smooth := classic.StoredCorners(head)
 		showVertices = vertices
-		if err := decodeBabe(inputPath, outPath, false, postfilter, glyphsOnly, smooth); err != nil {
+		if err := decodeBabe(inputPath, outPath, false, postfilter, glyphsOnly); err != nil {
 			fmt.Fprintln(os.Stderr, "decode error:", err)
 			os.Exit(1)
 		}
@@ -89,10 +80,7 @@ func main() {
 	// Coding: the mode.
 	switch mode {
 	case "-s":
-		if !contains(options, "-smooth") {
-			options = append(options, "-smooth")
-		}
-	case "-c":
+	case "-b":
 		options = append(options, "-cplain")
 	case "-t":
 	default:
@@ -115,8 +103,9 @@ func main() {
 			options = options[1:]
 		}
 	}
-	bwmode, glyphsOnly, smooth, bsm2, bsm3, thin := false, false, false, false, false, false
-	// -smooth searches no 1:2:1 splits unless -thin asks for them.
+	bwmode, glyphsOnly, thin := false, false, false
+	split := mode == "-s"
+	// split searches no 1:2:1 splits unless -thin asks for them.
 	fast := true
 	vertices := false
 	minSide := 0
@@ -139,10 +128,9 @@ func main() {
 	cmask := false
 	cpred := false
 	cglyph := false
-	cdown := 0
-	csay := 0.0
+	ctext := 0.0
 	cchromaq := 0
-	csaydirect := false
+	ctextdirect := false
 	cplain := false
 	h2ctx := false
 	nohcchroma := false
@@ -165,26 +153,11 @@ func main() {
 	csolid := 0.0
 	grain := false
 	decodeOutPath := ""
-	var downscale []string
-	optimizing := false
 	for _, a := range options {
-		if optimizing && (optimizeSpec.MatchString(a) || a == "none" || a == "lines" || a == "nolines") {
-			downscale = append(downscale, a)
-			continue
-		}
-		optimizing = false
 		switch a {
-		case "-optimize":
-			optimizing = true
-		case "-smooth":
-			smooth = true
 		case "-thin":
 			// Ternary splits across sides of 4 need the full search.
 			thin, fast = true, false
-		case "-bsm2":
-			bsm2 = true
-		case "-bsm3":
-			bsm3 = true
 		case "-textnn":
 			textNN = true
 		case "-notextnn":
@@ -338,12 +311,12 @@ func main() {
 				cglyph = true
 				continue
 			}
-			if v, ok := strings.CutPrefix(a, "-csay="); ok {
-				csay, _ = strconv.ParseFloat(v, 64)
+			if v, ok := strings.CutPrefix(a, "-ctext="); ok {
+				ctext, _ = strconv.ParseFloat(v, 64)
 				continue
 			}
-			if a == "-csaydirect" {
-				csaydirect = true
+			if a == "-ctextdirect" {
+				ctextdirect = true
 				continue
 			}
 			if a == "-cplain" {
@@ -352,10 +325,6 @@ func main() {
 			}
 			if v, ok := strings.CutPrefix(a, "-cchromaq="); ok {
 				cchromaq, _ = strconv.Atoi(v)
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-cdown="); ok {
-				cdown, _ = strconv.Atoi(v)
 				continue
 			}
 			if a == "-cmask" {
@@ -412,42 +381,27 @@ func main() {
 			}
 		}
 	}
-	// -smooth marks the screen cells by the text network (below q93) unless
+	// split marks the screen cells by the text network (below q93) unless
 	// -notextnn asks for the cell rules alone.
-	if smooth && !bsm2 && !bsm3 && !noTextNN {
+	if split && !noTextNN {
 		textNN = true
 	}
 	if noTextNN {
 		textNN = false
 	}
-	if textNN && (!smooth || bsm2 || bsm3) {
-		fmt.Fprintln(os.Stderr, "-textnn requires -smooth in the current BSM4 format")
+	if textNN && !split {
+		fmt.Fprintln(os.Stderr, "-textnn requires -s")
 		os.Exit(1)
 	}
-	if mode == "-t" {
-		// Say's cells: the quality over Say's steps (classic.SayScale).
-		f, err := os.Open(inputPath)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		cfg, _, err := image.DecodeConfig(f)
-		f.Close()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "decode image:", err)
-			os.Exit(1)
-		}
-		csay = classic.SayScale(quality, cfg.Width, cfg.Height)
-	}
 	outPath := base + ".babe"
-	encoder, err := newCLIEncoder(smooth, bsm2, bsm3, downscale)
+	encoder, err := newCLIEncoder(split, mode == "-t")
 	if err == nil {
 		// BSM4 codes luma and chroma as error-split trees of filled blocks,
 		// drawn as gradients between their vertices.
-		encoder.LumaSplit = smooth
-		encoder.ChromaSplit = smooth
+		encoder.LumaSplit = split
+		encoder.ChromaSplit = split
 		// Chroma is coded in the luma tree: one pass, three values per leaf.
-		encoder.JointSplit = smooth
+		encoder.JointSplit = split
 		// -thin: also search ternary splits of thin blocks across sides of
 		// 4 (one-pixel lines); slower.
 		encoder.TernaryThin = thin
@@ -462,7 +416,7 @@ func main() {
 		// -curves=N (experimental, 1 to 4): edges coded as curves.
 		encoder.Curves = curvesLevel
 		// -curvecells=N (experimental): the cells the edge curves of level N
-		// pass through are coded as glyphs (the hybrid's classic layer).
+		// pass through are coded as glyphs (the hybrid's block layer).
 		encoder.CurveCells = curveCells
 		// -curvew=W (experimental): tree errors on edge curves weigh W times.
 		encoder.CurveWeight, encoder.CurveWeightLevel = curveW, curveWL
@@ -484,38 +438,37 @@ func main() {
 		encoder.HybridBlocks = hybBlocks
 		// -hybrid: noisy 8x8 blocks coded as glyphs without the search.
 		encoder.Hybrid = hybrid
-		// -cchroma (experimental, classic mode): one solid value per chroma
+		// -cchroma (experimental, block mode): one solid value per chroma
 		// macroblock.
-		encoder.ClassicChroma = cchroma
-		// -csolid=c (experimental, classic mode and -hybrid cells): two-tone luma blocks must
+		encoder.BlockChroma = cchroma
+		// -csolid=c (experimental, block mode and -hybrid cells): two-tone luma blocks must
 		// save c·step² of squared error per bit.
-		encoder.ClassicSolidLuma = csolid
-		// -cctx (experimental, classic mode): context-coded streams.
-		encoder.ClassicCtx = cctx
-		// -cmask (experimental, classic mode): context-coded masks.
-		encoder.ClassicMask = cmask
-		// -cpred (experimental, classic mode): block values predicted from
+		encoder.BlockSolidLuma = csolid
+		// -cctx (experimental, block mode): context-coded streams.
+		encoder.BlockCtx = cctx
+		// -cmask (experimental, block mode): context-coded masks.
+		encoder.BlockMask = cmask
+		// -cpred (experimental, block mode): block values predicted from
 		// the decoded pixels around them.
-		encoder.ClassicPredict = cpred
-		// -cglyph (experimental, classic mode): two-tone 8x8 blocks as two
+		encoder.BlockPredict = cpred
+		// -cglyph (experimental, block mode): two-tone 8x8 blocks as two
 		// tiles of Say's glyphs.
-		encoder.ClassicGlyphs = cglyph
-		// -cdown=f (experimental, classic mode): coded at 1/f of the size,
+		encoder.BlockGlyphs = cglyph
+		// -cdown=f (experimental, block mode): coded at 1/f of the size,
 		// enlarged back: cells f times larger.
-		encoder.ClassicDown = cdown
-		// -csay=s (experimental, classic mode): one frame of Say's cells
+		// -ctext=s (experimental, block mode): one frame of text cells
 		// of about 4s x 8s pixels.
-		encoder.ClassicSay = csay
-		// -csaydirect (experimental): Say reads the cells from the picture,
+		encoder.TextCellScale = ctext
+		// -ctextdirect (experimental): Say reads the cells from the picture,
 		// nothing resampled.
-		encoder.ClassicSayDirect = csaydirect
-		// -cchromaq=N (experimental, classic mode): the chroma's step and
+		encoder.TextDirect = ctextdirect
+		// -cchromaq=N (experimental, block mode): the chroma's step and
 		// solid threshold of quality N when below the quality.
-		encoder.ClassicChromaQ = cchromaq
-		// The classic mode's quality is the ladder (Say's cells at q0-q42,
-		// the classic mode's q15-q99 above, steps about even in size);
-		// -cplain: the classic mode's own scale.
-		encoder.ClassicLadder = !cplain
+		encoder.BlockChromaQ = cchromaq
+		// The block mode's quality is the ladder (text cells at q0-q42,
+		// the block mode's q15-q99 above, steps about even in size);
+		// -cplain: the block mode's own scale.
+		encoder.BlockLadder = !cplain
 		// -h2ctx (experimental): the hybrid's second values context coded.
 		encoder.HybridCtxSecond = h2ctx
 		// -hybhf=A,B[,P] (experimental): the hybrid's noise threshold from A
@@ -524,27 +477,27 @@ func main() {
 		// -hybshare=P (experimental): the hybrid's share of cells t^P from
 		// QS to q99 instead of the noise threshold.
 		encoder.HybridShare = hybShare
-		// -paltest (measurements): the classic cells' colours coded three
-		// more ways, sizes on stderr (classic/bsm4_paltest.go).
+		// -paltest (measurements): the block cells' colours coded three
+		// more ways, sizes on stderr (block/bsm4_paltest.go).
 		encoder.PalTest = palTest
-		// -screen=T (experimental): screen content all in classic cells
+		// -screen=T (experimental): screen content all in block cells
 		// coded by our cell colour coder within T of the source.
 		encoder.ScreenTol = screenTol
 		encoder.TextNN, encoder.TextNNThreshold = textNN, textNNThreshold
-		// -smooth blends its means along the quality scale (classic/
+		// split blends its means along the quality scale (block/
 		// bsm4_blend.go); -noblend: the plain modes as before.
-		encoder.Blend = smooth && !noblend
+		encoder.Blend = split && !noblend
 		// -segment (experimental): blocks 256 to 16 for our coder on
-		// screens instead of 64x64 tiles (classic/bsm4_segment.go).
+		// screens instead of 64x64 tiles (block/bsm4_segment.go).
 		encoder.Segment = segment
-		// -cellmap=FILE: the cells' kinds and coders as a PNG (classic/
+		// -cellmap=FILE: the cells' kinds and coders as a PNG (block/
 		// bsm4_cellmapimg.go).
 		encoder.CellMapOut = cellMapOut
-		// -hybrid also turns on -hmask (masks of the classic cells' blocks of
+		// -hybrid also turns on -hmask (masks of the block cells' blocks of
 		// 4 and 8 at half resolution), -hcchroma and -hcompact.
 		// -nohmask: full masks even so.
 		encoder.HybridHalfMask = (hmask || hybrid || curveCells > 0) && !nohmask
-		// -hcchroma (experimental, -hybrid): one chroma value per classic
+		// -hcchroma (experimental, -hybrid): one chroma value per block
 		// macroblock.
 		encoder.HybridFlatChroma = (hcchroma || hybrid || curveCells > 0) && !nohcchroma
 		// -hcompact (experimental, -hybrid): the cell map and stream lengths
@@ -579,7 +532,7 @@ func main() {
 	}
 	if decodeOutPath != "" {
 		showVertices = vertices
-		if err := decodeBabe(outPath, decodeOutPath, false, false, glyphsOnly, smooth); err != nil {
+		if err := decodeBabe(outPath, decodeOutPath, false, false, glyphsOnly); err != nil {
 			fmt.Fprintln(os.Stderr, "decode error:", err)
 			os.Exit(1)
 		}
@@ -591,7 +544,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-smooth" || arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || arg == "-saynearest" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-optimize" || arg == "-bsm2" || arg == "-bsm3" || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-cglyph" || strings.HasPrefix(arg, "-cdown=") || strings.HasPrefix(arg, "-csay=") || strings.HasPrefix(arg, "-cchromaq=") || arg == "-csaydirect" || arg == "-cplain" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || arg == "-curves" || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
+		if arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || arg == "-textnearest" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-cglyph" || strings.HasPrefix(arg, "-ctext=") || strings.HasPrefix(arg, "-cchromaq=") || arg == "-ctextdirect" || arg == "-cplain" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || arg == "-curves" || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
@@ -599,64 +552,14 @@ func validateCLIFlags(args []string, decoding bool) error {
 	return nil
 }
 
-// optimizeSpec is one -optimize argument: N_M stores N x N glyph masks as
-// M x M; N_M@E only when their fg/bg boundary is at most E pixel edges long.
-// "none" keeps full masks without lines, "nolines" only drops lines and
-// "lines" adds them to explicit sizes. Without -optimize, -smooth chooses a
-// mask size or a straight boundary per glyph.
-var optimizeSpec = regexp.MustCompile(`^(\d+)_(\d+)(?:@(\d+))?$`)
-
-// newCLIEncoder configures the encoder. -smooth writes BSM4; -bsm3 selects
-// BSM3 and -bsm2 the earlier BSM2 container, where -optimize applies.
-func newCLIEncoder(smooth, bsm2, bsm3 bool, downscale []string) (*Encoder, error) {
+// newCLIEncoder makes the encoder of the mode: split, text or block.
+func newCLIEncoder(split, text bool) (*Encoder, error) {
 	encoder := NewEncoder()
-	encoder.SparseCorners = smooth
-	encoder.LargeGradients = smooth
-	if smooth {
-		encoder.CornerMinSize = 5
-	}
-	if len(downscale) > 0 && !smooth {
-		return nil, fmt.Errorf("-optimize requires -smooth")
-	}
-	if (bsm2 || bsm3) && !smooth {
-		return nil, fmt.Errorf("-bsm2 and -bsm3 require -smooth")
-	}
-	if bsm2 && bsm3 {
-		return nil, fmt.Errorf("choose one of -bsm2 and -bsm3")
-	}
-	encoder.LegacyBSM2, encoder.BSM3 = bsm2, bsm3
-	// -smooth picks a mask size or a line per glyph unless -optimize sets it.
-	encoder.GlyphDownscaleAuto = smooth
-	encoder.PatternLines = smooth
-	for _, spec := range downscale {
-		switch spec {
-		case "none":
-			encoder.GlyphDownscaleAuto, encoder.PatternLines = false, false
-			continue
-		case "nolines":
-			encoder.PatternLines = false
-			continue
-		case "lines":
-			encoder.PatternLines = true
-			continue
-		}
-		m := optimizeSpec.FindStringSubmatch(spec)
-		n, _ := strconv.Atoi(m[1])
-		low, _ := strconv.Atoi(m[2])
-		if n == 16 {
-			return nil, fmt.Errorf("-optimize %s: -smooth has no 16x16 glyphs (glyphs are 8x8 and 4x4; 16 and larger areas are gradients)", spec)
-		}
-		if !(n == 8 && (low == 4 || low == 2) || n == 4 && low == 2) {
-			return nil, fmt.Errorf("-optimize %s: supported are 8_4, 8_2 and 4_2", spec)
-		}
-		encoder.GlyphDownscale[n] = uint8(low)
-		if m[3] != "" {
-			edge, _ := strconv.Atoi(m[3])
-			if edge < 1 {
-				return nil, fmt.Errorf("-optimize %s: boundary limit must be positive", spec)
-			}
-			encoder.GlyphDownscaleEdge[n] = edge
-		}
+	switch {
+	case split:
+		encoder.Mode = babe.ModeSplit
+	case text:
+		encoder.Mode = babe.ModeText
 	}
 	return encoder, nil
 }
@@ -736,9 +639,9 @@ func encodeToBabe(encoder *Encoder, inPath, outPath string, quality int, bwmode 
 	return nil
 }
 
-// -cblur=N and -seam=N tune the decoding of -smooth images: the radius of
+// -cblur=N and -seam=N tune the decoding of split images: the radius of
 // the chroma blur (0 by the level step, the default; -1 none) and the
-// largest step smoothed as a seam around textured leaves and classic cells
+// largest step smoothed as a seam around textured leaves and block cells
 // (0 the default, four level steps up to 64; -1 none).
 var cliChromaBlur, cliSeam, cliCurveIter, cliCurveBand int
 
@@ -747,15 +650,15 @@ var cliChromaBlur, cliSeam, cliCurveIter, cliCurveBand int
 // timing the fastest (the first run pays the cold start).
 var cliNoGrain bool
 
-// -saynearest (experimental): Say's cells drawn by the nearest cell pixel.
-var cliSayNearest bool
+// -textnearest (experimental): text cells drawn by the nearest cell pixel.
+var cliTextNearest bool
 var cliRuns = 1
 
 // -cpuprof=FILE (measurements): a CPU profile of the encoding runs.
 var cliCPUProf string
 
 // -blockmap: the decoded PNG is the image enlarged with its coded blocks
-// framed by coder (classic/bsm4_blockmap.go).
+// framed by coder (block/bsm4_blockmap.go).
 var cliBlockMap bool
 
 // parseDecodeTuning reads -cblur=N and -seam=N.
@@ -764,8 +667,8 @@ func parseDecodeTuning(a string) bool {
 		cliNoGrain = true
 		return true
 	}
-	if a == "-saynearest" {
-		cliSayNearest = true
+	if a == "-textnearest" {
+		cliTextNearest = true
 		return true
 	}
 	if a == "-blockmap" {
@@ -817,7 +720,7 @@ func parseGrain(a string) bool {
 	return true
 }
 
-func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, smooth bool) error {
+func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly bool) error {
 	pngEncoder := png.Encoder{CompressionLevel: png.DefaultCompression}
 
 	in, err := os.Open(inPath)
@@ -851,12 +754,11 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 		start := time.Now()
 		decoder := NewDecoder()
 		decoder.GlyphsOnly = glyphsOnly
-		decoder.Smooth = smooth
 		decoder.ChromaBlur, decoder.Seam = cliChromaBlur, cliSeam
 		decoder.CurveIter, decoder.CurveBand = cliCurveIter, cliCurveBand
 		decoder.ShowVertices = showVertices
 		decoder.NoGrain = cliNoGrain
-		decoder.SayNearest = cliSayNearest
+		decoder.TextNearest = cliTextNearest
 		decoder.BlockMap = cliBlockMap
 		dec, err = decoder.Decode(compData, postfilter)
 		if err != nil {
@@ -991,14 +893,4 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 	)
 
 	return nil
-}
-
-// contains reports whether args holds a.
-func contains(args []string, a string) bool {
-	for _, x := range args {
-		if x == a {
-			return true
-		}
-	}
-	return false
 }

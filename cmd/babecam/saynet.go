@@ -127,7 +127,7 @@ type netMsg struct {
 	kind       int
 	layer, gen int
 	id         uint16
-	ids        []uint16 // smoothNet's: the frames the receiver has, newest first
+	ids        []uint16 // splitNet's: the frames the receiver has, newest first
 	rep        rateReport
 }
 

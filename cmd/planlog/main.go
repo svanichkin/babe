@@ -1,7 +1,7 @@
 // planlog collects the planner's decisions for its network
 // (docs/BSM4_BACKLOG.md, item 18): it codes pictures as the command line's
-// -smooth (serially) at several qualities, and recorded video frames as
-// Say does, and writes every node classic.PlanLog sees: the picture's
+// split (serially) at several qualities, and recorded video frames as
+// Say does, and writes every node babe.PlanLog sees: the picture's
 // number, the quality, whether video, the decision and the features.
 //
 //	go run ./cmd/planlog -local "$HOME/Downloads,$HOME/Vault/Media/Screenshots" \
@@ -28,12 +28,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 // A record: picture uint32, q, video, flags (1 split, 2 two-tone, 4 copy),
 // log2 w, log2 h, depth, then the features as float32.
-const recSize = 4 + 6 + 4*classic.PlanFeatures
+const recSize = 4 + 6 + 4*babe.PlanFeatures
 
 func main() {
 	local := flag.String("local", "", "comma-separated folders of pictures")
@@ -62,7 +62,7 @@ func main() {
 	var q, video byte
 	var count, splits int
 	pick := rand.New(rand.NewSource(*seed + 1))
-	classic.PlanLog = func(s *classic.PlanSample) {
+	babe.PlanLog = func(s *babe.PlanSample) {
 		if *keep < 1 && pick.Float64() >= *keep {
 			return
 		}
@@ -96,7 +96,7 @@ func main() {
 		}
 		for _, qq := range ints(*qs) {
 			q, video = byte(qq), 0
-			e := smoothEncoder()
+			e := splitEncoder()
 			if _, err := e.Encode(img, qq, false); err != nil {
 				fmt.Fprintln(os.Stderr, "skip", filepath.Base(path), qq, err)
 			}
@@ -116,7 +116,7 @@ func main() {
 		for _, qq := range ints(*vqs) {
 			q, video = byte(qq), 1
 			e, d := videoCoders()
-			ve := classic.NewVideoEncoder(e, d)
+			ve := babe.NewSplitVideoEncoder(e, d)
 			for _, im := range fr {
 				if _, _, _, _, err := ve.Encode(im, qq); err != nil {
 					panic(err)
@@ -128,12 +128,11 @@ func main() {
 	}
 }
 
-// smoothEncoder is the command line's -smooth, serial.
-func smoothEncoder() *classic.Encoder {
-	e := classic.NewEncoder()
-	e.ClassicLadder = true
-	e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
-	e.GlyphDownscaleAuto, e.PatternLines = true, true
+// splitEncoder is the command line's split, serial.
+func splitEncoder() *babe.Encoder {
+	e := babe.NewEncoder()
+	e.BlockLadder = true
+	e.Mode = babe.ModeSplit
 	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
 	e.TextNN, e.Blend = true, true
@@ -141,15 +140,13 @@ func smoothEncoder() *classic.Encoder {
 	return e
 }
 
-// videoCoders are Say's -smooth video coders, serial.
-func videoCoders() (*classic.Encoder, *classic.Decoder) {
-	e := classic.NewEncoder()
-	d := classic.NewDecoder()
-	e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
-	e.CornerMinSize = 5
-	e.GlyphDownscaleAuto, e.PatternLines = true, true
+// videoCoders are Say's -split video coders, serial.
+func videoCoders() (*babe.Encoder, *babe.Decoder) {
+	e := babe.NewEncoder()
+	d := babe.NewDecoder()
+	e.Mode = babe.ModeSplit
+	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
-	d.Smooth = true
 	e.Parallel, d.Parallel = false, false
 	return e, d
 }

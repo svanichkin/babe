@@ -1,5 +1,5 @@
 // bigmem: a 13x9 mosaic of the PNGs given (each drawn at 576x576 from its
-// top left; 7488x5184, 38.8 MP), -smooth at quality Q, MODE=enc or dec:
+// top left; 7488x5184, 38.8 MP), split at quality Q, MODE=enc or dec:
 // the time, the process's peak RSS and the heap in use at its peak (a heap
 // profile taken near the peak goes to HEAP, if set).
 package main

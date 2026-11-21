@@ -3581,3 +3581,75 @@ q60 0.371 -> 0.358, q70 0.374 -> 0.362 (-3 to -5%), q80 0.406 -> 0.410
 pictures and video, no switch (older decoders do not read the files; Say
 uses the smooth video, not the classic one).
 
+### The old formats removed; the codecs named split, block, text (2026-11-21)
+
+The user's call: only what is needed stays, no switches for the old
+behaviour, no compatibility (the codec is not released). Kept: BSM4 (now
+split, -s), BRC2 (block, -b; BRC1 only as its expanded form), BSAY (text,
+-t). Removed with their keys and decoders: BSM3 and BSM2/BSM1 (-bsm3,
+-bsm2, -optimize, the downscaled masks), the corners BGC1-3 and the
+gradients BGG1-3 (SparseCorners, LargeGradients, CornerMinSize, CornerData,
+LegacySmooth, LegacyBSM2), the block mode's downscaled pictures BCDN
+(-cdown), the old -smooth decoding (Decoder.Smooth: glyph smoothing,
+corner gradients, deblock4, the guided chroma of block pictures,
+Dither2/3, GlyphBlend, the RGB postfilter), the dithered and simplified
+masks (DitherPatterns, SimplifyPatterns), BRC1 as written, Zstd and the
+binary range methods 0/4/8 of the container (and the zstd dependency;
+klauspost's flate stays for block video's atlases). About 4400 lines and
+15 test files; the encoder picks its codec by Encoder.Mode (ModeBlock, the
+zero value; ModeSplit; ModeText; the command line's -b, -s, -t), the
+decoder by the file. The block decoder has one path besides the 2x2 quad
+blocks: planes (GlyphsOnly there too).
+
+The names (the user's: what each codec is, not how it looks): classic ->
+block, smooth -> split, say -> text. The package classic is pkg/babe (a
+directory babe at the root clashes with the binary Babe on macOS's
+case-insensitive disk); ClassicVideo* -> BlockVideo*, the split video's
+VideoEncoder/Decoder -> SplitVideoEncoder/Decoder, Classic* -> Block*,
+ClassicSay(Direct) -> TextCellScale/TextDirect, SayScale/SayNearest/
+SayGrid -> TextScale/TextNearest/TextGrid, the codec's classic*/say*
+identifiers -> block*/text*, the files classic_* -> block_* and
+classic_say.go -> text.go, the tools smoothbench/smoothquality/
+classicscale/saybench -> splitbench/splitquality/blockscale/textbench,
+BabeCam's menu Split/Block/Text, laddercurves' Babe block + text and Babe
+split, tests' CODEC=block, docs/BRC1.md -> docs/BLOCK_FORMAT.md (the old
+formats' sections gone), the README rewritten around the three codecs.
+
+Checked against HEAD (tests/build.sh OWN=1, the old side with its own
+tools): split files and pixels the same (Kodak, GB82, GB82-SC at q0-100,
+472 cases; amd64 under Rosetta 102), block with the ladder's text cells the
+same (708; amd64 136), split video and block video the same; builds for
+linux, windows (amd64, arm64), 386, riscv64 and purego; BabeCam builds.
+Timing against HEAD (ABAB BABA AABB BBAA): block decoding of camera frames
+q43-80 -0.4 to 0.0% (median, load 4.6-5.1), block coding -0.2 to +1.0%
+(load 4.6-8.8), split decoding of GB82 -4.9 to +1.6% (median; load rising
+to 12.9). Not committed (the user's word).
+The renames finished the same day: classic and smooth gone from the
+codec's errors, comments and identifiers (BabeCam's smoothNet -> splitNet,
+classicnet.go/smoothnet.go -> blocknet.go/splitnet.go, hybridClassic ->
+hybridBlock, ladderSay* -> ladderText*), the CLI's inner -smooth gone (-s
+sets the mode), the text cells' keys -csay=, -csaydirect, -saynearest ->
+-ctext=, -ctextdirect, -textnearest; bsm4_prior_gen_test.go wrote
+"package classic"; cmd/splitbench timed the block mode (no Mode set, its
+-smooth did nothing): now split; scripts/compare-corners.py (the corners)
+removed, compare-smooth-speed.py -> compare-split-speed.py. Files and
+pixels against HEAD the same again (split 472, block+text 708, amd64 102
+and 136, both videos).
+
+Charts (2026-11-21, the user's ask): docs/charts (four camera frames,
+laddercurves -runs 25, load 3.5-4.0), docs/charts/kodak (24 Kodak photos,
+-runs 5, load 3.5-4.9) and docs/charts/video (cmd/videocurves, new: 300
+frames of the recorded call, Babe split and block video against x264, x265,
+VP9 and SVT-AV1 through ffmpeg as BabeCam sets them, one thread, ffmpeg
+less its raw copy; load 4.4-6.6); scripts/ladder-charts.py draws both
+(-video, -what, -size). Camera: block q43-q80 codes 0.24-0.43 ms, decodes
+0.19-0.35 (JPEG 0.74-0.77, 0.61-0.65); from q85 decoding 0.80-0.87 ms (the
+2x2 quad path, not planar). Kodak: split +2.5..+4.5 dB over block, +0.5..+2.2
+dB over JPEG to 1.5 bpp; block -1.4..-5 dB under JPEG, 2-20x faster both
+ways to q70, but at q90 decodes 4.67 ms against JPEG's 4.21. Video: split
+video 27.4 dB at 12 kbit/s against x264's 26.2, even near 28 kbit/s, x264
++1..+2.5 dB above; VP9 and AV1 ahead of all below 100 kbit/s (32.3 dB at
+16); block video 3-5 dB under x264; split video codes 4-25 ms a frame
+(x264 0.2-1.2), decodes 0.8-5.6 (x264 0.02-0.9); block video 0.04-5.8 and
+0.01-1.0. README: the Block numbers, a new "Curves: photos and a call".
+

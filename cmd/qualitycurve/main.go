@@ -13,7 +13,7 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 func main() {
@@ -52,7 +52,7 @@ func run(path string) error {
 			return fmt.Errorf("quality curve requires an opaque 8-bit RGB image")
 		}
 	}
-	e, d := classic.NewEncoder(), classic.NewDecoder()
+	e, d := babe.NewEncoder(), babe.NewDecoder()
 	w := csv.NewWriter(os.Stdout)
 	if err := w.Write([]string{"quality", "bytes", "rgb_psnr_db"}); err != nil {
 		return err

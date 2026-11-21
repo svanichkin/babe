@@ -23,7 +23,7 @@ if re.search(r"(^|[;&|(\s])(bash|sh)\s+(-c\s|[\w./~$\"'-])", shell):
 patterns = [
     (r"(^|[;&|(\s])(for|while|until)\s+[^\n]*?(\sdo\b|;\s*do\b)", "a loop"),
     (r"\bset\s+--\s+\$", "set -- $..."),
-    (r"(^|[;&|(\s])\w+=\$\(\s*(ls|find|seq|cat|grep|echo|printf)\b", "a list assigned from $(...)"),
+    (r"(^|[;&|(\s])\w+=\$\(\s*(ls|find|seq|cat|grep|echo|printf|git)\b", "a list assigned from $(...)"),
 ]
 for pat, what in patterns:
     if re.search(pat, shell):

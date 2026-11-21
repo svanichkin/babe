@@ -113,7 +113,7 @@ static void showQuality(int q) {
     scaleSlider.numberOfTickMarks = 0;
     scaleSlider.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
     [root addSubview:scaleSlider];
-    // Babe smooth: film grain (coded, laid by the decoder).
+    // Babe split: film grain (coded, laid by the decoder).
     NSButton *grain = [NSButton checkboxWithTitle:@"Зерно (-grain)" target:self action:@selector(grainToggled:)];
     grain.frame = NSMakeRect(410,112,200,22);
     grain.autoresizingMask = NSViewMaxYMargin;
@@ -130,7 +130,7 @@ static void showQuality(int q) {
     [root addSubview:qualitySlider];
     showQuality(savedQuality(atomic_load(&codec)));
     // The decoded picture drawn again as Say's glyphs (display only).
-    glyphsBox = [NSButton checkboxWithTitle:@"Глифы Say" target:self action:@selector(glyphsToggled:)];
+    glyphsBox = [NSButton checkboxWithTitle:@"Глифы text" target:self action:@selector(glyphsToggled:)];
     glyphsBox.frame = NSMakeRect(16,12,270,22);
     glyphsBox.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:glyphsBox];

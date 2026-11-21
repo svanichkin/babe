@@ -1,5 +1,5 @@
 // Package bt holds what the tests' tools share: the encoder as the CLI's
-// -smooth sets it and PNG loading.
+// split sets it and PNG loading.
 package bt
 
 import (
@@ -8,25 +8,23 @@ import (
 	"image/png"
 	"os"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
-// Enc returns an encoder set as -smooth.
-func Enc() *classic.Encoder {
-	e := classic.NewEncoder()
-	e.ClassicLadder = true
-	e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
-	e.GlyphDownscaleAuto, e.PatternLines = true, true
+// Enc returns an encoder set as split.
+func Enc() *babe.Encoder {
+	e := babe.NewEncoder()
+	e.BlockLadder = true
+	e.Mode = babe.ModeSplit
 	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
 	e.TextNN, e.Blend = true, true
 	return e
 }
 
-// Dec returns a decoder set as -smooth.
-func Dec() *classic.Decoder {
-	d := classic.NewDecoder()
-	d.Smooth = true
+// Dec returns a decoder set as split.
+func Dec() *babe.Decoder {
+	d := babe.NewDecoder()
 	return d
 }
 

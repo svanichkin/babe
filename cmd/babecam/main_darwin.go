@@ -129,8 +129,8 @@ func capture(ctx context.Context, p *processor) {
 				p.setCodec(c)
 				cur, m = c, meter{}
 			}
-			if o := (smoothOpts{grain: C.uiGrain() != 0}); o != smoothSwitches {
-				smoothSwitches, m = o, meter{} // Babe smooth's switches: the counts anew
+			if o := (splitOpts{grain: C.uiGrain() != 0}); o != splitSwitches {
+				splitSwitches, m = o, meter{} // Babe split's switches: the counts anew
 			}
 			if n := int(C.uiNetwork()); n != netChoice && n >= 0 && n < len(netScenarios) {
 				// Another path: the counts anew.
@@ -166,11 +166,11 @@ func capture(ctx context.Context, p *processor) {
 				// The decoded picture shown as Say's glyphs; the traffic stays
 				// the codec's, the quality is of what is shown.
 				if im, err = p.glyphs(im, gq); err != nil {
-					showError(fmt.Sprintf("Глифы Say: %v", err))
+					showError(fmt.Sprintf("Глифы text: %v", err))
 					time.Sleep(200 * time.Millisecond)
 					continue
 				}
-				label += fmt.Sprintf(" → глифы Say %d", gq)
+				label += fmt.Sprintf(" → глифы text %d", gq)
 			}
 			ssim, mse, measured := p.measure(im)
 			filterChoice = int(C.uiFilter())

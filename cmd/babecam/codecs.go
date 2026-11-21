@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 	say "github.com/svanichkin/Babe/third_party/saycodec"
 	"github.com/xfmoulet/qoi"
 )
@@ -30,12 +30,12 @@ type codec interface {
 // codecs is the list the window offers, in its order.
 func codecs() []codec {
 	return append([]codec{
-		&smoothVideo{},
-		newBabe("Smooth (фото)", true, true),
+		&splitVideo{},
+		newBabe("Split (фото)", true, true),
 		&sayCodec{video: true},
 		&sayCodec{},
-		&classicVideo{},
-		newBabe("Classic (фото)", false, false), // the classic mode's own quality, no Say below
+		&blockVideo{},
+		newBabe("Block (фото)", false, false), // the block mode's own quality, no text cells below
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
 			enc: func(q int, src, dst string) []string {
@@ -61,26 +61,24 @@ func codecs() []codec {
 	}, videoCodecs()...)
 }
 
-// babeCodec is our coder: -smooth (with or without the text network) or the
-// classic mode.
+// babeCodec is our coder: split (with or without the text network) or the
+// block mode.
 type babeCodec struct {
 	label  string
 	smooth bool
-	enc    *classic.Encoder
-	dec    *classic.Decoder
+	enc    *babe.Encoder
+	dec    *babe.Decoder
 }
 
 func newBabe(label string, smooth, textNN bool) *babeCodec {
-	e := classic.NewEncoder()
-	d := classic.NewDecoder()
+	e := babe.NewEncoder()
+	d := babe.NewDecoder()
 	if smooth {
-		// As the CLI's -smooth; q100 takes its lossless path.
-		e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
-		e.CornerMinSize = 5
-		e.GlyphDownscaleAuto, e.PatternLines = true, true
+		// As the CLI's split; q100 takes its lossless path.
+		e.Mode = babe.ModeSplit
+		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
 		e.TextNN = textNN
-		d.Smooth = true
 	}
 	return &babeCodec{label: label, smooth: smooth, enc: e, dec: d}
 }
@@ -89,7 +87,7 @@ func (c *babeCodec) name() string { return c.label }
 
 func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
 	if c.smooth {
-		smoothSwitches.apply(c.enc, c.dec)
+		splitSwitches.apply(c.enc, c.dec)
 	}
 	b, err := c.enc.Encode(frame, q, false)
 	if err != nil {
@@ -99,35 +97,35 @@ func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, 
 	return im, len(b), err
 }
 
-// smoothVideo is -smooth as video (classic.VideoEncoder): the first frame
+// splitVideo is split as video (babe.SplitVideoEncoder): the first frame
 // alone, every other against the one before as the decoder shows it, its
 // blocks copying it where the picture stands still. What is shown is the
 // separate decoder's, from the stream alone.
 //
-// Through a simulated path (netChoice) it goes as smoothNet: frames lost,
+// Through a simulated path (netChoice) it goes as splitNet: frames lost,
 // the quality and the frames' rate down to what the path takes.
-type smoothVideo struct {
-	opts  smoothOpts // the window's switches the coders were made with
-	enc   *classic.VideoEncoder
-	dec   *classic.VideoDecoder
-	net   *smoothNet
+type splitVideo struct {
+	opts  splitOpts // the window's switches the coders were made with
+	enc   *babe.SplitVideoEncoder
+	dec   *babe.SplitVideoDecoder
+	net   *splitNet
 	netSc int
 	src   []byte // the luma of the camera frame shown
 }
 
-func (c *smoothVideo) name() string {
-	return "Smooth (видео)"
+func (c *splitVideo) name() string {
+	return "Split (видео)"
 }
 
-func (c *smoothVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
-	if c.opts != smoothSwitches {
+func (c *splitVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+	if c.opts != splitSwitches {
 		// Afresh, from a keyframe: frames on the way were coded the other
 		// way.
-		c.opts, c.enc, c.dec, c.net = smoothSwitches, nil, nil, nil
+		c.opts, c.enc, c.dec, c.net = splitSwitches, nil, nil, nil
 	}
 	if netChoice > 0 {
 		if c.net == nil || c.netSc != netChoice {
-			c.net, c.netSc = newSmoothNet(&netScenarios[netChoice]), netChoice
+			c.net, c.netSc = newSplitNet(&netScenarios[netChoice]), netChoice
 		}
 		im, n, src, err := c.net.frame(frame, q)
 		if err != nil || im == nil {
@@ -139,10 +137,10 @@ func (c *smoothVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA
 	c.net = nil
 	c.src = frame.Y
 	if c.enc == nil {
-		e, _ := newSmoothCoders()
-		_, d := newSmoothCoders()
-		_, d2 := newSmoothCoders()
-		c.enc, c.dec = classic.NewVideoEncoder(e, d), classic.NewVideoDecoder(d2)
+		e, _ := newSplitCoders()
+		_, d := newSplitCoders()
+		_, d2 := newSplitCoders()
+		c.enc, c.dec = babe.NewSplitVideoEncoder(e, d), babe.NewSplitVideoDecoder(d2)
 	}
 	b, _, _, _, err := c.enc.Encode(frame, q)
 	if err != nil {
@@ -156,88 +154,86 @@ func (c *smoothVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA
 }
 
 // source is the luma of the camera frame the picture shown was made of.
-func (c *smoothVideo) source() []byte { return c.src }
+func (c *splitVideo) source() []byte { return c.src }
 
 // netStatus is the simulated path and the call, "" without one.
-func (c *smoothVideo) netStatus() string {
+func (c *splitVideo) netStatus() string {
 	if c.net == nil {
 		return ""
 	}
 	return c.net.status()
 }
 
-// newSmoothCoders are -smooth's encoder and decoder (as the CLI's, without
+// newSplitCoders are split's encoder and decoder (as the CLI's, without
 // the text network: the video copies only outside its cells).
-// smoothOpts are the window's switches for the -smooth coders: film grain
+// splitOpts are the window's switches for the split coders: film grain
 // (-grain: a model coded, laid by the decoder).
-type smoothOpts struct{ grain bool }
+type splitOpts struct{ grain bool }
 
-// smoothSwitches is the window's, set by the camera's loop before each
+// splitSwitches is the window's, set by the camera's loop before each
 // frame.
-var smoothSwitches smoothOpts
+var splitSwitches splitOpts
 
-// apply sets the switches on a -smooth encoder and decoder.
-func (o smoothOpts) apply(e *classic.Encoder, d *classic.Decoder) {
+// apply sets the switches on a split encoder and decoder.
+func (o splitOpts) apply(e *babe.Encoder, d *babe.Decoder) {
 	e.BlendGrain = o.grain
 }
 
-func newSmoothCoders() (*classic.Encoder, *classic.Decoder) {
-	e := classic.NewEncoder()
-	d := classic.NewDecoder()
-	e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
-	e.CornerMinSize = 5
-	e.GlyphDownscaleAuto, e.PatternLines = true, true
+func newSplitCoders() (*babe.Encoder, *babe.Decoder) {
+	e := babe.NewEncoder()
+	d := babe.NewDecoder()
+	e.Mode = babe.ModeSplit
+	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
-	d.Smooth = true
-	smoothSwitches.apply(e, d)
+	splitSwitches.apply(e, d)
 	return e, d
 }
 
-// classicVideo is the classic mode as video (classic.ClassicVideoEncoder:
+// blockVideo is the block mode as video (babe.BlockVideoEncoder:
 // a keyframe, then the changed tiles coded or copied), its quality the
-// video's ladder (classic.ClassicVideoLadder: the classic quality, the
+// video's ladder (babe.BlockVideoLadder: the block quality, the
 // hold and the change tiles' drop together). Through a simulated path it
-// goes as classicNet: a frame a datagram, a keyframe asked for after a
+// goes as blockNet: a frame a datagram, a keyframe asked for after a
 // loss.
-type classicVideo struct {
-	net   *classicNet // through a simulated path (netChoice)
+type blockVideo struct {
+	net   *blockNet // through a simulated path (netChoice)
 	netSc int
-	enc   *classic.ClassicVideoEncoder
-	dec   *classic.ClassicVideoDecoder
+	enc   *babe.BlockVideoEncoder
+	dec   *babe.BlockVideoDecoder
 	q     int
 	src   []byte      // the luma of the frame the picture shown was made of
 	shown *image.RGBA // the decoder's picture, copied
 }
 
 // name: the menu's before the first frame, then with the quality.
-func (c *classicVideo) name() string {
+func (c *blockVideo) name() string {
 	if c.enc == nil {
-		return "Classic (видео)"
+		return "Block (видео)"
 	}
-	cq, hold, drop := classic.ClassicVideoLadder(c.q)
-	return fmt.Sprintf("Classic (видео, q%d: classic q%d, порог %.1f, −%d)", c.q, cq, float64(hold)/10, drop)
+	cq, hold, drop := babe.BlockVideoLadder(c.q)
+	return fmt.Sprintf("Block (видео, q%d: block q%d, порог %.1f, −%d)", c.q, cq, float64(hold)/10, drop)
 }
 
 // source is the luma of the camera frame the picture shown was made of.
-func (c *classicVideo) source() []byte { return c.src }
+func (c *blockVideo) source() []byte { return c.src }
 
 // netStatus is the simulated path and the call, "" without one.
-func (c *classicVideo) netStatus() string {
+func (c *blockVideo) netStatus() string {
 	if c.net == nil {
 		return ""
 	}
 	return c.net.status()
 }
 
-func (c *classicVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
 	if c.enc == nil {
-		c.enc = classic.NewClassicVideoEncoder(classic.NewEncoder())
-		c.dec = classic.NewClassicVideoDecoder(classic.NewDecoder())
+		c.enc = babe.NewBlockVideoEncoder(babe.NewEncoder())
+		c.dec = babe.NewBlockVideoDecoder(babe.NewDecoder())
 	}
 	c.q, c.src = q, frame.Y
 	if netChoice > 0 {
 		if c.net == nil || c.netSc != netChoice {
-			c.net, c.netSc = newClassicNet(&netScenarios[netChoice]), netChoice
+			c.net, c.netSc = newBlockNet(&netScenarios[netChoice]), netChoice
 		}
 		im, n, src, err := c.net.frame(frame, q)
 		if err != nil || im == nil {
@@ -412,9 +408,9 @@ const (
 
 func (c *sayCodec) name() string {
 	if c.video {
-		return "Say (видео)"
+		return "Text (видео)"
 	}
-	return "Say (фото)"
+	return "Text (фото)"
 }
 
 func (c *sayCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {

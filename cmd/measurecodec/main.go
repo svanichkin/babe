@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 	"github.com/xfmoulet/qoi"
 )
 
@@ -152,7 +152,7 @@ func newEncoder(codec string, img *image.RGBA, quality int) func() ([]byte, erro
 			return buf.Bytes(), err
 		}
 	default:
-		enc := classic.NewEncoder()
+		enc := babe.NewEncoder()
 		return func() ([]byte, error) { return enc.Encode(img, quality, false) }
 	}
 }
@@ -165,7 +165,7 @@ func newDecoder(codec string, data []byte) func() error {
 	case "qoi":
 		return func() error { reader.Reset(data); _, err := qoi.Decode(&reader); return err }
 	default:
-		dec := classic.NewDecoder()
+		dec := babe.NewDecoder()
 		return func() error { _, err := dec.Decode(data, false); return err }
 	}
 }

@@ -1,4 +1,4 @@
-// prof: a CPU profile (PROF) of -smooth in one thread, MODE=dec (default)
+// prof: a CPU profile (PROF) of split in one thread, MODE=dec (default)
 // or enc, at quality Q over the PNGs, ROUNDS rounds; MEMPROF also writes
 // the allocations.
 package main

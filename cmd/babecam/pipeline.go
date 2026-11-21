@@ -44,7 +44,7 @@ func (p *processor) childPIDs() []int {
 	return []int{v.s.enc.Process.Pid, v.s.dec.Process.Pid}
 }
 
-// glyphs draws the decoded picture im again as Say's cells (each frame a
+// glyphs draws the decoded picture im again as text cells (each frame a
 // picture of its own) at quality q (the cells' size, as Say's codec).
 func (p *processor) glyphs(im *image.RGBA, q int) (*image.RGBA, error) {
 	if p.gframe == nil || p.gframe.Rect != im.Rect {
@@ -122,9 +122,9 @@ func stream(c codec) bool {
 		return true
 	case *sayCodec:
 		return c.video
-	case *smoothVideo:
+	case *splitVideo:
 		return true
-	case *classicVideo:
+	case *blockVideo:
 		return true
 	}
 	return false

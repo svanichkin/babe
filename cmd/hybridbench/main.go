@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-// Command hybridbench measures the in-memory -smooth -hybrid codec cycle.
+// Command hybridbench measures the in-memory split -hybrid codec cycle.
 // Image loading, RGBA conversion, warmup and pixel checks are not timed.
 package main
 
@@ -21,14 +21,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 func main() {
 	input := flag.String("input", "benchmark.jpg", "source image")
 	q := flag.Int("q", 50, "lossy quality, 0–99")
 	prof := flag.String("profile", "", "optional CPU profile (includes output verification)")
-	hybrid := flag.Bool("hybrid", true, "enable hybrid cells alongside smooth planning")
+	hybrid := flag.Bool("hybrid", true, "enable hybrid cells alongside split planning")
 	n := flag.Int("rounds", 3, "complete warmed cycles, at least three")
 	flag.Parse()
 	if *n < 3 || *q < 0 || *q > 99 {
@@ -42,12 +42,9 @@ func main() {
 	f.Close()
 	img := image.NewRGBA(im.Bounds())
 	draw.Draw(img, img.Bounds(), im, im.Bounds().Min, draw.Src)
-	enc, dec := classic.NewEncoder(), classic.NewDecoder()
-	enc.CornerMinSize = 5
-	enc.GlyphDownscaleAuto = true
-	enc.PatternLines = true
-	enc.SparseCorners = true
-	enc.LargeGradients = true
+	enc, dec := babe.NewEncoder(), babe.NewDecoder()
+	enc.Mode = babe.ModeSplit
+	enc.Mode = babe.ModeSplit
 	enc.LumaSplit = true
 	enc.ChromaSplit = true
 	enc.JointSplit = true
@@ -58,7 +55,6 @@ func main() {
 	enc.HybridHalfMask = true
 	enc.HybridFlatChroma = true
 	enc.HybridCompact = true
-	dec.Smooth = true
 	b, e := enc.Encode(im, *q, false)
 	check(e)
 	ref := bytes.Clone(b)

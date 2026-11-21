@@ -10,12 +10,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
-// bbench in.ppm quality runs [classic|plain|say]: Babe -smooth (or, with
-// classic, the default mode without -smooth on its ladder; plain, the
-// classic mode at its own quality; say, Say's cells, from the coarsest at
+// bbench in.ppm quality runs [block|plain|say]: Babe split (or, with
+// block, the default mode without split on its ladder; plain, the
+// block mode at its own quality; say, text cells, from the coarsest at
 // q0 to the picture's 4x8 blocks at q100) encode and decode in memory,
 // best of runs, plus RGB PSNR and luma SSIM of the decoded image.
 // DECODED_OUT=path also writes the decoded image as PPM.
@@ -44,26 +44,25 @@ func main() {
 		mode = os.Args[4]
 	}
 	smooth := mode == "smooth"
-	name := map[string]string{"smooth": "babe", "classic": "babe-classic", "plain": "babe-plain", "say": "babe-say"}[mode]
+	name := map[string]string{"smooth": "babe", "block": "babe-block", "plain": "babe-plain", "say": "babe-say"}[mode]
 	bestE, bestD := time.Hour, time.Hour
 	var data []byte
 	var psnr, ss float64
 	for run := 0; run < runs; run++ {
-		e := classic.NewEncoder()
-		// As the command line: the classic mode's quality through its
+		e := babe.NewEncoder()
+		// As the command line: the block mode's quality through its
 		// ladder (without it q99's file came out at q95).
-		e.ClassicLadder = mode == "classic" || mode == "smooth"
+		e.BlockLadder = mode == "block" || mode == "smooth"
 		if mode == "say" {
-			// Say's cells at the ladder's scale for q (its 43 steps over 0-100).
-			s, _ := classic.Ladder(q*42/100, w, h)
-			e.ClassicSay = s
+			// text cells at the ladder's scale for q (its 43 steps over 0-100).
+			s, _ := babe.Ladder(q*42/100, w, h)
+			e.TextCellScale = s
 		}
 		if smooth {
-			// As the command line's -smooth.
-			e.SparseCorners, e.LargeGradients, e.CornerMinSize = true, true, 5
-			e.GlyphDownscaleAuto, e.PatternLines = true, true
+			// As the command line's split.
+			e.Mode = babe.ModeSplit
 			e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
-			// As the command line's -smooth: no 1:2:1 splits, textured leaves,
+			// As the command line's split: no 1:2:1 splits, textured leaves,
 			// the screen's text cells found by the text network, the means
 			// blended along the quality scale.
 			e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
@@ -72,15 +71,14 @@ func main() {
 		t0 := time.Now()
 		eq := q
 		if mode == "say" {
-			eq = min(q, 99) // q100 is the classic mode's lossless
+			eq = min(q, 99) // q100 is the block mode's lossless
 		}
 		data, err = e.Encode(src, eq, false)
 		bestE = min(bestE, time.Since(t0))
 		if err != nil {
 			panic(err)
 		}
-		d := classic.NewDecoder()
-		d.Smooth = smooth
+		d := babe.NewDecoder()
 		t0 = time.Now()
 		img, err := d.Decode(data, false)
 		bestD = min(bestD, time.Since(t0))
