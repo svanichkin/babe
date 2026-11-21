@@ -3310,3 +3310,33 @@ except GB82 q20 (+1.4%): GB82 q20 126.5 → 128.3 ms, q60 333.0 → 329.4,
 q90 563.7 → 561.0, q95 498.8 → 494.1; Kodak q20 152.6 → 152.8, q60 439.3
 → 433.9, q90 771.0 → 766.9, q95 682.8 → 677.8. The same speed: the order
 decided. Kept (the user's call).
+
+### The decoder's junctions without array literals (2026-11-21)
+
+The profile of q90 decoding gave the junctions (each block's four corners
+given the mean of the up to four pixels around them) 10.5%, 320 of their
+430 ms on the two loops over array literals ([4][2]int of the corners and
+of the pixels around one). Now the four corners are checked in turn (one
+already set costs no call) and setJunction gives the value: an inner one
+without classic cells is the four pixels' sum times 16 (the same
+(sum·64+2)/4), the plane's edges and the cells a 2x2 loop with the same
+sums. The pixels the same bit for bit (59 pictures, Kodak, GB82, GB82-SC,
+q10-95; amd64 under Rosetta; the call's Smooth video, packets and planes
+hashed).
+
+Decoding, in the order ABAB BABA AABB BBAA (8 rounds a variant, each the
+sum over the set of the best of 5), load 7 rising to 12 (Kodak the
+noisier):
+
+| | GB82 best | GB82 median | Kodak best | Kodak median |
+|---|---|---|---|---|
+| q20 | 81.7 → 81.7 ms | 83.2 → 82.4 (−1.0%) | 105.0 → 102.4 | 113.0 → 109.8 (−2.9%) |
+| q60 | 179.5 → 176.4 | 184.9 → 178.6 (−3.4%) | 228.6 → 224.4 | 268.2 → 252.2 (−6.0%) |
+| q80 | 273.4 → 264.6 | 283.0 → 269.0 (−5.0%) | 366.3 → 350.4 | 443.3 → 412.4 (−7.0%) |
+| q90 | 338.2 → 325.5 | 346.0 → 326.8 (−5.6%) | 459.2 → 427.0 | 540.2 → 506.0 (−6.3%) |
+| q95 | 342.0 → 325.2 | 347.6 → 330.4 (−5.0%) | 460.1 → 449.4 | 553.2 → 501.9 (−9.3%) |
+
+On GB82 q60-95 the new's slowest round is faster than HEAD's median. Kept
+(the user's call); the backlog item stays (the tree's unpacking, the
+drawing).
+
