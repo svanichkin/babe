@@ -3758,3 +3758,37 @@ grey ramp) against ycbcrPixel: at most 1 level, mean 0.15 (rounding). Not
 timed (needs the user's camera) and not looked at: in its own branch for
 the user's eye.
 
+### Split's luma post-filter as VVC's ALF (2026-11-21, branch alf-postfilter)
+
+Backlog 3, first as a linear filter instead of a network. Ceiling first
+(tests/tmp/alf: 7x7 diamond, 12 pairs, 25 classes by the gradients, fitted
+per quality on every other picture): Kodak +0.14 to +0.42 dB, GB82 +0.33 to
++0.63 at q10-70 (5x5 diamond, 6 pairs: 90% of it). In the decoder
+(bsm4_alf.go): at the start of bsm4RGB on the luma plane (out of video's
+reference loop: the call's packets and planes the same), each 4x4 block
+classed by its leaf's size (ch.size, 4), activity (5, thresholds by band)
+and direction (5); the coefficients (in 1/128, at most ±64) by band. The
+level step cannot be the band (it is 1 from q30): the band is the mean
+depth of the leaves under 32x16 (Kodak ~5.5 at q10, 8.2 at q50, 12 at
+q90; the flat ones left out, or a screen's wide areas put its text in a low
+quality's band). Not filtered: tiles with cells (the network's text, block
+cells), windows of one value (no change), classes off. Trained
+(cmd/trainalf, the decoder's own plane through Decoder.ALFLog) on Kodak and
+GB82 (every other picture) and 60 pictures of ~/Downloads (local, at most
+1 MP) at q0-95; a band taking under 1% of the training error is off (the
+top, q85+). Held out, the final pictures' luma: Kodak q10-70 +0.05 to +0.26
+dB, q80 +0.04, q90 -0.11; GB82 +0.07 to +0.42, q90 +0.02; GB82-SC (only
+tested) 0 to -0.14. On the way: bands by the level step lost up to 1 dB at
+q70-90 and 11 dB on screens; skipping whole pictures with cells turned it
+off on photos too (their cell maps exist, empty); a map of the network's
+text-like cells (the user's idea, a bit an 8x8 cell; estimated with the
+scores on the source): T96 screens q70/q90 -0.18/-0.30 (from -0.21/-0.36),
+photos q50 -0.02; T48 -0.07/-0.14 but photos -0.11 to -0.16 (it takes
+texture for text): not worth the stream's change. By eye (Kodak 08, 15,
+23 at q10-50, 4x): the steps along edges and between leaves softer, no
+flat squares. Decoding against HEAD (ABAB BABA AABB BBAA, load 3.2-6.4):
+camera q20 +19%, q50 +10%, q80 +4%; Kodak q20 +13%, q50 +8%, q80 +12% (the
+filter about 9% of a profile: needs NEON/SSE2 to be free). Block, text and
+video the same. In its own branch: the user's eye and call (quality against
+speed).
+
