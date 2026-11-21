@@ -3513,3 +3513,19 @@ Rosetta, Kodak and GB82-SC, 170; riscv64 builds). Decoding a camera frame
 -> 0.214 ms (-16%), q60 0.342 -> 0.298 (-13%), q70 0.343 -> 0.301 (-12%),
 q80 0.400 -> 0.354 (-11%). Kept (the user's call).
 
+### The classic scale fitted again with the chroma blur (2026-11-21, dropped)
+
+The scale (cmd/classicscale, fit/fit.py) was fitted with the decoder before
+its chroma blur; fitted again with it (tests/tmp/scale/run.sh: the 2312
+power-of-two sets measured anew on the same training pictures, 4 camera
+frames and Kodak 01 03 05 13 19 23, PSNR of Y, Cb, Cr weighted 6:1:1, no
+slower to encode than the first curve: 1880 sets allowed, 96 on the front,
+a path of 137, 100 distinct steps). The new table differs in details (the
+chroma solid 185 for 172-176, the smoothing stepped down more finely, 4x4
+macroblocks from q36). Against the scale as it is (the ladder, at the same
+bits a pixel): camera frames below 0.75 bpp luma -0.03 to -0.35 dB, chroma
++0.1; at 0.75 luma +1.0; at 1.25-1.5 bpp luma -6.1 to -9.3 dB for chroma
++5.0; Kodak luma -0.11 to +0.06, chroma -0.16 to +0.6. The blur moved the
+balance too little to matter, and at the top the fit traded the luma away.
+Rolled back (the user's call).
+
