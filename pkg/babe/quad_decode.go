@@ -50,7 +50,10 @@ func decodeValidatedQuadPlane(data, plane []byte, w, h int) {
 	}
 }
 
-func (d *Decoder) decodeQuadImage(segments [3][]byte, w, h int, lossless bool) {
+// decodeQuadImage decodes a lossless picture (2x2 macroblocks of single
+// pixels; G, B-G and R-G); lossy pictures of those macroblocks go the
+// planar path (decode_planes.go).
+func (d *Decoder) decodeQuadImage(segments [3][]byte, w, h int) {
 	n := w * h
 	scratch := [3]*decoderChannelScratch{&d.y, &d.cb, &d.cr}
 	var planes [3][]byte
@@ -91,33 +94,17 @@ func (d *Decoder) decodeQuadImage(segments [3][]byte, w, h int, lossless bool) {
 			cr = planes[2][start:end]
 		}
 		pix := d.dst.Pix[start*4 : end*4]
-		if lossless {
-			for j, value := range y {
-				r, b := value, value
-				if cb != nil {
-					b += cb[j] - 128
-				}
-				if cr != nil {
-					r += cr[j] - 128
-				}
-				p := pix[j*4 : j*4+4]
-				p[0], p[1], p[2], p[3] = r, value, b, 255
-			}
-			return
-		}
+		// Lossless: G, B-G and R-G.
 		for j, value := range y {
-			Y, Cb, Cr := int32(value), int32(0), int32(0)
+			r, b := value, value
 			if cb != nil {
-				Cb = int32(cb[j]) - 128
+				b += cb[j] - 128
 			}
 			if cr != nil {
-				Cr = int32(cr[j]) - 128
+				r += cr[j] - 128
 			}
-			R := Y + ((91881*Cr + 32768) >> 16)
-			G := Y - ((22554*Cb + 46802*Cr + 32768) >> 16)
-			B := Y + ((116130*Cb + 32768) >> 16)
 			p := pix[j*4 : j*4+4]
-			p[0], p[1], p[2], p[3] = byte(max(0, min(255, R))), byte(max(0, min(255, G))), byte(max(0, min(255, B))), 255
+			p[0], p[1], p[2], p[3] = r, value, b, 255
 		}
 	})
 }

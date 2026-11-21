@@ -1,4 +1,4 @@
-// prof: a CPU profile (PROF) of split in one thread, MODE=dec (default)
+// prof: a CPU profile (PROF) of split (CODEC=block, text: those) in one thread, MODE=dec (default)
 // or enc, at quality Q over the PNGs, ROUNDS rounds; MEMPROF also writes
 // the allocations.
 package main
@@ -23,6 +23,7 @@ func main() {
 	rounds, _ := strconv.Atoi(os.Getenv("ROUNDS"))
 	rounds = max(rounds, 1)
 	enc := os.Getenv("MODE") == "enc"
+	newEnc, newDec := bt.Coders()
 	var ims []*image.RGBA
 	var data [][]byte
 	for _, p := range os.Args[1:] {
@@ -31,7 +32,7 @@ func main() {
 			ims = append(ims, im)
 			continue
 		}
-		b, err := bt.Enc().Encode(im, q, false)
+		b, err := newEnc().Encode(im, q, false)
 		if err != nil {
 			panic(err)
 		}
@@ -45,14 +46,14 @@ func main() {
 	t := time.Now()
 	for k := 0; k < rounds; k++ {
 		for _, im := range ims {
-			e := bt.Enc()
+			e := newEnc()
 			e.Parallel = false
 			if _, err := e.Encode(im, q, false); err != nil {
 				panic(err)
 			}
 		}
 		for _, b := range data {
-			d := bt.Dec()
+			d := newDec()
 			d.Parallel = false
 			if _, err := d.Decode(b, false); err != nil {
 				panic(err)

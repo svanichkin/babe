@@ -488,7 +488,7 @@ func validatePayload(data []byte) error {
 				return err
 			}
 		}
-		if h.small == 1 && h.macro == 2 {
+		if h.small == 1 && h.macro == 2 && !h.merged {
 			if err := validateQuadChannel(streams, h.groups, blocks, h.w*h.h-h.fullW*h.fullH); err != nil {
 				return err
 			}

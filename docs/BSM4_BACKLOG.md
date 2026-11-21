@@ -6,10 +6,8 @@ numbers) and taken off this list.
 
 ## Speed
 
-1. **The decoder's many small blocks at high qualities** (drawing them is
-   most of decoding there). Block from q85 (macroblocks of 2) decodes by
-   the 2x2 quad path, not the planes: camera 0.35 -> 0.80 ms from q80 to
-   q85, Kodak q90 4.67 ms against JPEG's 4.21 (docs/charts).
+1. **Split's many small leaves at high qualities** (drawing them and
+   their sides is most of decoding there: GB82 q90).
 2. **YCbCr shown without RGB**: Decoder.DecodeNative hands over planes
    (block, text, split without exact cell colours); still to do: BabeCam
    (and Say) showing them through Core Video / Metal, the GPU converting as
@@ -62,16 +60,18 @@ data collection are heavy: asked for before they run.
 
 ## Quality
 
-10. **Block's colours at the low qualities (the user's eye: "as if 16
-    colours", while text's palette builds well).** Block's levels are
-    even steps over 0-255: at q0 the luma and the chroma steps are 32 (8
-    levels a channel), at q1-q3 the chroma's 16; flat and two-tone blocks
-    then posterise. Text builds a palette from the picture (up to 256
-    colours, Y 6 bits, Cb and Cr 5). To try: the levels placed by the
-    picture's values (a level table a channel sent, Lloyd-Max over the
-    blocks' values, or a joint YCbCr palette as text's), the blocks coding
-    indices as now, the same bits; judged by eye on crops at q0-q10
-    against text and the block mode as it is.
+10. **Block's colour coding, with what text does well (the user's eye:
+    block "as if 16 colours", text's palette builds well; at every
+    quality, not only the low ones).** Block codes each channel's levels
+    as even steps over 0-255 (powers of two, 8 levels a channel at q0) and
+    each block's values apart; text builds a palette from the picture (up
+    to 256 colours, Y 6 bits, Cb and Cr 5, ordered and delta coded), each
+    cell's two colours indices into it, a field "as the left" or "as the
+    above" first. To look at: which of these carry over (levels or a
+    joint YCbCr palette from the picture's values, colours as indices
+    predicted from the neighbours, the two-tone blocks' pair as one
+    palette entry pair), judged by eye on crops and by size at the same
+    quality against block as it is.
 
 ## Video
 
@@ -89,13 +89,21 @@ data collection are heavy: asked for before they run.
    by a quadtree); search (the largest block that fits: a trie or a hash,
    the dictionary bounded, the least used evicted).
 
+## Say
+
+11. **Text's "cell as the left" flag (third_party/saycodec frames.go,
+    kept 2026-11-21) changes Say's key and full frames:** when Say takes
+    Babe's codec back, a new version of Say's protocol
+    (network/tcp/hello.go, README).
+
 ## Tidying
 
 6. Drop experimental keys and switches no longer needed (the curves'
    -curvemin, -curvecalm, -curvebudget: the blend sets them by quality; -hybhf,
    -nohcchroma, the block video's BlockVideoCopies, Dict, Sub,
    AtlasDrop, FastSearch; temporary helpers).
-7. A time chart for GB82-SC.
+7. Screens in the charts and the README: GB82-SC's curves (size,
+   quality, time) and text's time on screens.
 
 ## Last
 

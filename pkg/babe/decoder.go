@@ -870,12 +870,13 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	merged := false
 	if isBlock && payload[9]&channelFlagMerge != 0 {
 		// Merged flat macroblocks (block_merge.go): the planar path reads
-		// them as they are, the 2x2 quad path has them expanded back.
+		// them as they are, the lossless 2x2 quad path has them expanded
+		// back.
 		h, err := parsePayloadHeader(payload)
 		if err != nil {
 			return nil, fmt.Errorf("decode payload: %w", err)
 		}
-		if h.small == 1 && h.macro == 2 {
+		if h.small == 1 && h.macro == 2 && payload[9]&channelFlagLossless != 0 {
 			if payload, err = mergePayload(payload, false); err != nil {
 				return nil, fmt.Errorf("decode payload: %w", err)
 			}
@@ -921,12 +922,12 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 		}
 	}
 	lossless := mask&channelFlagLossless != 0
-	if smallBlock == 1 && macroBlock == 2 {
-		d.decodeQuadImage(segs, imgW, imgH, lossless)
-		return dst, nil
-	}
 	if lossless {
-		return nil, fmt.Errorf("decode: lossless needs 2x2 macroblocks of 1x1 blocks")
+		if smallBlock != 1 || macroBlock != 2 {
+			return nil, fmt.Errorf("decode: lossless needs 2x2 macroblocks of 1x1 blocks")
+		}
+		d.decodeQuadImage(segs, imgW, imgH)
+		return dst, nil
 	}
 	// Through planes (decode_planes.go); the chroma blurred at macroblocks
 	// of 4 and 8.

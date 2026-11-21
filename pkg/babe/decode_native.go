@@ -8,9 +8,9 @@ import "image"
 // decoder's formula (ycbcrPixel; text cells: color.YCbCrToRGB) gives
 // Decode's RGBA, so that whoever shows it lets the GPU convert it (Core
 // Video, Metal) and the decoder skips its last pass; else the *image.RGBA.
-// Planes: the block mode's blocks at macroblocks of 4 and 8, split's BSM4
+// Planes: the block mode's blocks (lossy), split's BSM4
 // without curves or exact cell colours, text cells. RGBA: lossless (8-bit
-// YCbCr does not keep RGB), the block 2x2 quad blocks, BSM4 with RGB
+// YCbCr does not keep RGB), BSM4 with RGB
 // drawn over it, the older formats. Either is the Decoder's own, valid
 // until its next Decode.
 func (d *Decoder) DecodeNative(data []byte) (image.Image, error) {

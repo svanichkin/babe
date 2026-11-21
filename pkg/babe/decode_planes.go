@@ -199,9 +199,89 @@ func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
 	return nil
 }
 
+// quadPlane decodes the main area (fullW x fullH) of a channel of 2x2
+// macroblocks of single pixels into plane (w a row) as planeBlock would
+// block by block, inline: a macroblock whole (solid, or two-tone with four
+// mask bits) or four pixels, each a type bit and a value (a set type bit:
+// a second value and a mask bit); lead: the merged groups (nil: none). It
+// returns the blocks read.
+func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead []int8) (int, error) {
+	blocks := 0
+	for my := 0; my < fullH; my += 2 {
+		row0, row1 := plane[my*w:my*w+fullW], plane[(my+1)*w:(my+1)*w+fullW]
+		for mx := 0; mx < fullW; mx += 2 {
+			if lead != nil {
+				if l := int(lead[(my/2)*gw+mx/2]); l < 0 {
+					continue // covered by its group's leader
+				} else if l > 0 {
+					if blocks >= cs.blockCount {
+						return 0, fmt.Errorf("unexpected end of blocks in main area")
+					}
+					// A merged group: its type bit (solid) and one value.
+					cs.typ.readBitFast()
+					v := cs.fg.nextFast()
+					s := 2 * l
+					if my+s > fullH || mx+s > fullW {
+						return 0, fmt.Errorf("decodeChannel: index out of range")
+					}
+					for r := my; r < my+s; r++ {
+						row := plane[r*w+mx : r*w+mx+s]
+						for i := range row {
+							row[i] = v
+						}
+					}
+					blocks++
+					continue
+				}
+			}
+			a, b := row0[mx:mx+2:mx+2], row1[mx:mx+2:mx+2]
+			if cs.size.readBitFast() {
+				if blocks >= cs.blockCount {
+					return 0, fmt.Errorf("unexpected end of blocks in main area")
+				}
+				t := cs.typ.readBitFast()
+				fg := cs.fg.nextFast()
+				if !t {
+					a[0], a[1], b[0], b[1] = fg, fg, fg, fg
+				} else {
+					if cs.bg.i >= cs.bg.n || cs.pattern.left() < 4 {
+						return 0, fmt.Errorf("decodeChannel: pattern streams truncated")
+					}
+					c := [2]byte{cs.bg.nextFast(), fg}
+					m := cs.pattern.readBitsFast(4)
+					a[0], a[1], b[0], b[1] = c[m>>3&1], c[m>>2&1], c[m>>1&1], c[m&1]
+				}
+				blocks++
+				continue
+			}
+			if blocks+4 > cs.blockCount {
+				return 0, fmt.Errorf("unexpected end of blocks in macro grid")
+			}
+			var v [4]byte
+			for k := range v {
+				t := cs.typ.readBitFast()
+				fg := cs.fg.nextFast()
+				if t {
+					if cs.bg.i >= cs.bg.n || cs.pattern.left() < 1 {
+						return 0, fmt.Errorf("decodeChannel: pattern streams truncated")
+					}
+					bg := cs.bg.nextFast()
+					if cs.pattern.readBitsFast(1) == 0 {
+						fg = bg
+					}
+				}
+				v[k] = fg
+			}
+			a[0], a[1], b[0], b[1] = v[0], v[1], v[2], v[3]
+			blocks += 4
+		}
+	}
+	return blocks, nil
+}
+
 // decodeChannelToPlane decodes the block channel segment data of a w x h
-// picture into plane (w a row), as decodeChannelToPix does into RGBA (not
-// the 2x2 macroblocks of 1x1 blocks: decodeQuadImage's); merged: the
+// picture into plane (w a row), as decodeChannelToPix does into RGBA (the
+// lossless 2x2 macroblocks of 1x1 blocks: decodeQuadImage's); merged: the
 // payload's flat macroblocks merged (block_merge.go), each merged group
 // filled at once.
 func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool) error {
@@ -237,7 +317,13 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool) erro
 		return fmt.Errorf("decodeChannel: type stream too short")
 	}
 	blocks := 0
-	for my := 0; my < fullH; my += macroBlock {
+	if macroBlock == 2 && smallBlock == 1 {
+		var err error
+		if blocks, err = cs.quadPlane(plane, w, fullW, fullH, gw, lead); err != nil {
+			return err
+		}
+	}
+	for my := 0; my < fullH && !(macroBlock == 2 && smallBlock == 1); my += macroBlock {
 		for mx := 0; mx < fullW; mx += macroBlock {
 			l := 0
 			if lead != nil {
