@@ -16,11 +16,32 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/svanichkin/Babe/classic"
 )
 
+// cliUsage lists the command line's variants.
+const cliUsage = `Usage:
+  babe -s <image> [quality] [decoded.png]   code with Babe smooth
+  babe -t <image> [quality] [decoded.png]   code with Say's cells
+  babe -c <image> [quality] [decoded.png]   code with Babe classic
+  babe <file.babe> [decoded.png]            decode
+Quality 0-100 (default 70; 100 lossless for -s and -c). The file is written
+next to the image as <image>.babe; a .png given also gets it decoded.
+`
+
 func main() {
+	// The coding mode: -s, -t or -c before the image.
+	mode := ""
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "-s", "-t", "-c":
+			mode = os.Args[1]
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+		}
+	}
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, "Usage:\n  babe <input-image> [quality] [bw] [-smooth [-textnn=N|-notextnn] [-thin] [-hybrid] [-minside=N] [-bsm3|-bsm2] [-optimize none|nolines|lines|8_4 4_2 ...]] [-glyphs-only] [-vertices] [-curves] [-grain[=X]] [-cblur=N] [-seam=N] [decoded.png]\n  babe <input.babe> [-smooth] [-glyphs-only] [-vertices] [-grain=X] [-cblur=N] [-seam=N] [-postfilter]\n")
+		fmt.Fprint(os.Stderr, cliUsage)
 		os.Exit(1)
 	}
 	inputPath := os.Args[1]
@@ -32,29 +53,51 @@ func main() {
 		os.Exit(1)
 	}
 	if ext == ".babe" {
-		postfilter, glyphsOnly, smooth, vertices := false, false, false, false
+		postfilter, glyphsOnly, vertices := false, false, false
+		outPath := base + ".png"
 		for _, a := range options {
 			switch a {
 			case "-postfilter":
 				postfilter = true
 			case "-glyphs-only":
 				glyphsOnly = true
-			case "-smooth":
-				smooth = true
+			case "-smooth": // drawn by the file's format now
 			case "-vertices":
 				vertices = true
 			default:
-				if !parseDecodeTuning(a) {
+				if strings.EqualFold(filepath.Ext(a), ".png") {
+					outPath = a
+				} else if !parseDecodeTuning(a) {
 					parseGrain(a)
 				}
 			}
 		}
+		// The earlier -smooth's files (stored corners) are drawn smoothly.
+		head := make([]byte, 4)
+		if f, err := os.Open(inputPath); err == nil {
+			io.ReadFull(f, head)
+			f.Close()
+		}
+		smooth := classic.StoredCorners(head)
 		showVertices = vertices
-		if err := decodeBabe(inputPath, base+".png", false, postfilter, glyphsOnly, smooth); err != nil {
+		if err := decodeBabe(inputPath, outPath, false, postfilter, glyphsOnly, smooth); err != nil {
 			fmt.Fprintln(os.Stderr, "decode error:", err)
 			os.Exit(1)
 		}
 		return
+	}
+	// Coding: the mode.
+	switch mode {
+	case "-s":
+		if !contains(options, "-smooth") {
+			options = append(options, "-smooth")
+		}
+	case "-c":
+		options = append(options, "-cplain")
+	case "-t":
+	default:
+		fmt.Fprint(os.Stderr, cliUsage)
+		os.Exit(1)
 	}
 	quality := defaultEncodeQuality
 	if len(options) > 0 {
@@ -380,6 +423,21 @@ func main() {
 	if textNN && (!smooth || bsm2 || bsm3) {
 		fmt.Fprintln(os.Stderr, "-textnn requires -smooth in the current BSM4 format")
 		os.Exit(1)
+	}
+	if mode == "-t" {
+		// Say's cells: the quality over Say's steps (classic.SayScale).
+		f, err := os.Open(inputPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		cfg, _, err := image.DecodeConfig(f)
+		f.Close()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "decode image:", err)
+			os.Exit(1)
+		}
+		csay = classic.SayScale(quality, cfg.Width, cfg.Height)
 	}
 	outPath := base + ".babe"
 	encoder, err := newCLIEncoder(smooth, bsm2, bsm3, downscale)
@@ -933,4 +991,14 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly, s
 	)
 
 	return nil
+}
+
+// contains reports whether args holds a.
+func contains(args []string, a string) bool {
+	for _, x := range args {
+		if x == a {
+			return true
+		}
+	}
+	return false
 }
