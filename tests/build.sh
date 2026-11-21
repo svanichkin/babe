@@ -25,6 +25,16 @@ build() { # build SRC OUT
 		[ -f "$d/main.go" ] || continue
 		rel=${d#"$1"/}
 		name=$(basename "$d")
+		case $rel in
+		tests/tmp/*)
+			# A temporary tool may need what only the new side has.
+			if ! (cd "$1" && go build -o "$2/$name" "./$rel" && GOARCH=amd64 go build -o "$2/${name}_amd64" "./$rel") 2>/dev/null; then
+				echo "skipped $rel for $(basename "$2")" >&2
+				rm -f "$2/$name" "$2/${name}_amd64"
+			fi
+			continue
+			;;
+		esac
 		(cd "$1" && go build -o "$2/$name" "./$rel")
 		(cd "$1" && GOARCH=amd64 go build -o "$2/${name}_amd64" "./$rel")
 	done
