@@ -184,6 +184,11 @@ powers of two, smoothing, chroma solid threshold), q0–q99 evenly by size,
 so size and quality grow together on any picture. On camera frames the
 ladder spans 240 bytes to lossless; below about 2 KB the classic blocks
 blotch the colour, and Say's cells look better there.
+The decoder blurs the classic blocks' chroma by a 5×5 box at macroblocks
+of 8 and 4 (`Decoder.ClassicChromaBlur`; classic video keeps it as decoded):
+the solid chroma blocks' coloured patches go, the chroma's PSNR +2.0–2.6 dB
+on camera frames at 3–9.5 KB and +0.9–1.5 dB on Kodak, the luma untouched,
+for about 0.13 ms a camera frame.
 
 Measured on 352×288 camera frames (4:2:0, `cmd/laddercurves`, every q,
 the best time of 25 runs; data in `docs/charts/camera-curves.csv`, charts by

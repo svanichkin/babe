@@ -2,6 +2,7 @@ package classic
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -62,6 +63,12 @@ type Decoder struct {
 	// Smooth enables experimental large-glyph reconstruction for images with
 	// stored corners. Blocks of 4x4 and smaller are preserved.
 	Smooth bool
+
+	// ClassicChromaBlur is the radius of the box blurring the classic
+	// mode's chroma at macroblocks of 4 and 8 (classic_chroma_blur.go): 0
+	// classicChromaBlurDefault, a negative value none.
+	ClassicChromaBlur int
+	cblurPlanes       [2][]byte
 
 	// ChromaBlur sets the radius of the box blurring the decoded chroma of
 	// error-split (BSM4) images, whose coarse levels leave coloured
@@ -1178,6 +1185,9 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	}
 	if d.Smooth && macroBlock == 4 && channelsMask&channelFlagLossless == 0 && !d.GlyphsOnly {
 		d.deblock4Image(pix, stride, imgW, imgH, hasCb, hasCr)
+	}
+	if r := cmp.Or(d.ClassicChromaBlur, classicChromaBlurDefault); !d.Smooth && r > 0 && (macroBlock == 4 || macroBlock == 8) && channelsMask&channelFlagLossless == 0 && !d.GlyphsOnly && smoothPlanes == nil {
+		d.classicChromaBlur(pix, stride, imgW, imgH, r, hasCb, hasCr)
 	}
 	var originalCornerGrid *cornerGrid
 	var ySizes []byte
