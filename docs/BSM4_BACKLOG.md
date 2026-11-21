@@ -92,10 +92,6 @@ data collection are heavy: asked for before they run.
 
 ## Tidying
 
-6. Drop experimental keys and switches no longer needed (the curves'
-   -curvemin, -curvecalm, -curvebudget: the blend sets them by quality; -hybhf,
-   -nohcchroma, the block video's BlockVideoCopies, Dict, Sub,
-   AtlasDrop, FastSearch; temporary helpers).
 7. Screens in the charts and the README: GB82-SC's curves (size,
    quality, time) and text's time on screens.
 

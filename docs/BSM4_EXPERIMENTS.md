@@ -3792,3 +3792,15 @@ filter about 9% of a profile: needs NEON/SSE2 to be free). Block, text and
 video the same. In its own branch: the user's eye and call (quality against
 speed).
 
+### Experimental keys removed (2026-11-21, backlog 6)
+
+The CLI's -curvemin, -curvecalm, -curvebudget, -hybhf and -nohcchroma are
+gone; Encoder.CurveMin, CurveCalm, CurveBudget and HybridHF are the
+encoder's own (curveMin, curveCalm, curveBudget, hybridHF: the blend sets
+them by quality; cmd/presetbench's curves preset takes the blend's). The
+block video's switches BlockVideoCopies (on), BlockVideoFastSearch (on) and
+BlockVideoAtlasDrop (0) are gone, their defaults kept (Dict and Sub were
+gone already). Files and pixels the same (tests/same.sh split, block,
+amd64; both videos; split with -curves through the CLI, Kodak 05 and 23 at
+q5-30).
+

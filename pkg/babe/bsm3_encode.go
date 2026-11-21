@@ -333,7 +333,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 			if color {
 				cb, cr = e.cbPlane[:w*h], e.crPlane[:w*h]
 			}
-			curveSearch = prepareCurves(min(4, e.Curves), e.CurveOuter, e.CurveMin, e.CurveCalm, e.yPlane[:w*h], cb, cr, w, h)
+			curveSearch = prepareCurves(min(4, e.Curves), e.CurveOuter, e.curveMin, e.curveCalm, e.yPlane[:w*h], cb, cr, w, h)
 			c := curveSearch
 			c.p.parallel = true
 			c.curves = findCurves(&c.p, c.yp, c.cb, c.cr, c.w, c.h)
@@ -581,7 +581,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 		if curveDone != nil {
 			<-curveDone
 		}
-		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.CurveLuma, e.CurveBudget, e.CurveLost, e.CurveMin, e.CurveCalm, e.yPlane[:w*h], cb, cr, pix, stride, w, h, pl, curveSearch))
+		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.CurveLuma, e.curveBudget, e.CurveLost, e.curveMin, e.curveCalm, e.yPlane[:w*h], cb, cr, pix, stride, w, h, pl, curveSearch))
 	}
 	return out, nil
 }
@@ -685,7 +685,7 @@ func (e *Encoder) bsmCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			if e.hybridQ > 0 {
 				hq = e.hybridQ
 			}
-			hf := e.HybridHF
+			hf := e.hybridHF
 			if e.blendScreen && hq >= blendScreenQS && e.isScreen(plane, w, h) {
 				// The blend's cells start at blendTop, on screen content at
 				// blendScreenQS.

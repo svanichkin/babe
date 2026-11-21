@@ -114,8 +114,6 @@ func main() {
 	curveOuter := false
 	curveLost := 0.0
 	curveLuma := false
-	curveMin, curveCalm := 0.0, 0.0
-	curveBudget := 0
 	blendCurves := false
 	var hybBlocks [2]int
 	nohmask := false
@@ -131,7 +129,6 @@ func main() {
 	cchromaq := 0
 	ctextdirect := false
 	h2ctx := false
-	nohcchroma := false
 	noblend := false
 	segment := false
 	noBTC := false
@@ -143,7 +140,6 @@ func main() {
 	textNN := false
 	noTextNN := false
 	textNNThreshold := 0
-	var hybHF [4]float64
 	denoise := 0.0
 	hmask := false
 	hcchroma := false
@@ -208,20 +204,8 @@ func main() {
 				curveOuter = true
 				continue
 			}
-			if v, ok := strings.CutPrefix(a, "-curvemin="); ok {
-				curveMin, _ = strconv.ParseFloat(v, 64)
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-curvecalm="); ok {
-				curveCalm, _ = strconv.ParseFloat(v, 64)
-				continue
-			}
 			if a == "-curves" {
 				blendCurves = true
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-curvebudget="); ok {
-				curveBudget, _ = strconv.Atoi(v)
 				continue
 			}
 			if a == "-curveluma" {
@@ -240,17 +224,6 @@ func main() {
 				denoise = 2
 				if v, ok := strings.CutPrefix(a, "-denoise="); ok {
 					denoise, _ = strconv.ParseFloat(v, 64)
-				}
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-hybhf="); ok {
-				for i, f := range strings.Split(v, ",") {
-					if i < 4 {
-						hybHF[i], _ = strconv.ParseFloat(f, 64)
-					}
-				}
-				if hybHF[2] == 0 {
-					hybHF[2] = 1
 				}
 				continue
 			}
@@ -291,10 +264,6 @@ func main() {
 			}
 			if a == "-noblend" {
 				noblend = true
-				continue
-			}
-			if a == "-nohcchroma" {
-				nohcchroma = true
 				continue
 			}
 			if a == "-h2ctx" {
@@ -422,12 +391,6 @@ func main() {
 		encoder.CurveLost = curveLost
 		// -curveluma (experimental): curves in luma alone.
 		encoder.CurveLuma = curveLuma
-		// -curvemin=L, -curvecalm=D (experimental): only curves at least L
-		// px long turning at most D degrees per 10 px.
-		encoder.CurveMin, encoder.CurveCalm = curveMin, curveCalm
-		// -curvebudget=B (experimental): the most valuable curves within B
-		// bytes.
-		encoder.CurveBudget = curveBudget
 		// -hblock=M[:S]: the glyph layer's macroblock and small block sides.
 		encoder.HybridBlocks = hybBlocks
 		// -hybrid: noisy 8x8 blocks coded as glyphs without the search.
@@ -461,9 +424,6 @@ func main() {
 		encoder.BlockChromaQ = cchromaq
 		// -h2ctx (experimental): the hybrid's second values context coded.
 		encoder.HybridCtxSecond = h2ctx
-		// -hybhf=A,B[,P] (experimental): the hybrid's noise threshold from A
-		// at q0 to B at q99, curved by P.
-		encoder.HybridHF = hybHF
 		// -hybshare=P (experimental): the hybrid's share of cells t^P from
 		// QS to q99 instead of the noise threshold.
 		encoder.HybridShare = hybShare
@@ -489,7 +449,7 @@ func main() {
 		encoder.HybridHalfMask = (hmask || hybrid || curveCells > 0) && !nohmask
 		// -hcchroma (experimental, -hybrid): one chroma value per block
 		// macroblock.
-		encoder.HybridFlatChroma = (hcchroma || hybrid || curveCells > 0) && !nohcchroma
+		encoder.HybridFlatChroma = hcchroma || hybrid || curveCells > 0
 		// -hcompact (experimental, -hybrid): the cell map and stream lengths
 		// coded compactly.
 		encoder.HybridCompact = hcompact || hybrid || curveCells > 0
@@ -534,7 +494,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || arg == "-textnearest" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-cglyph" || strings.HasPrefix(arg, "-ctext=") || strings.HasPrefix(arg, "-cchromaq=") || arg == "-ctextdirect" || arg == "-h2ctx" || arg == "-nohcchroma" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybhf=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || arg == "-curves" || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvemin=") || strings.HasPrefix(arg, "-curvebudget=") || strings.HasPrefix(arg, "-curvecalm=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
+		if arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || strings.HasPrefix(arg, "-crvit=") || strings.HasPrefix(arg, "-crvband=") || arg == "-nograin" || arg == "-textnearest" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-cglyph" || strings.HasPrefix(arg, "-ctext=") || strings.HasPrefix(arg, "-cchromaq=") || arg == "-ctextdirect" || arg == "-h2ctx" || arg == "-noblend" || arg == "-segment" || arg == "-nobtc" || arg == "-nobtcfine" || arg == "-paltest" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-denoise" || strings.HasPrefix(arg, "-denoise=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-curveout" || arg == "-curveluma" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || arg == "-curves" || strings.HasPrefix(arg, "-curves=") || strings.HasPrefix(arg, "-curvelost=") || strings.HasPrefix(arg, "-curvecells=") || strings.HasPrefix(arg, "-curvew=") || strings.HasPrefix(arg, "-hblock="))) {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
