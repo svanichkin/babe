@@ -3425,3 +3425,18 @@ guided chroma and the two-tone luma's patches and blur. The luma's gap to
 JPEG needs the encoder (BSM2 had downscaled masks enlarged bilinearly,
 gradients on shared vertices, stored corners).
 
+### Classic files that did not decode: the context model's overflow (2026-11-21, fix)
+
+Comparing the classic ladder's files against HEAD (tests/same.sh
+CODEC=classic, Kodak, GB82, GB82-SC, q0-100) found large screens at q90-100
+whose files the decoder refused ("invalid range frequency"): codec_wiki
+q99, gmessages q90/99/100, imac_dark q90/100, imac_g3 q90/99. The value
+streams' context models (ctxRangeModel, since the contexts of the delta
+before) are built over the whole stream, and count·remaining overflowed 32
+bits past 2^20 values. Now in 64 bits: every file of a stream up to 2^20
+values the same bit for bit (580 of the 590 cases), the 8 broken ones
+decode, and 2 whose overflowed model happened to be valid keep their
+pixels in smaller files (imac_dark q99 1376127 -> 1302901 B, -5.3%;
+imac_g3 q100 1227389 -> 1109928 B, -9.6%). (gui.png at q100 is refused on
+purpose: lossless does not take transparency.)
+

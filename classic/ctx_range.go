@@ -117,7 +117,9 @@ func ctxRangeModel(counts *[256]uint32, n int) (byteRangeModel, int) {
 			continue
 		}
 		count += k
-		next := count * remaining / uint32(n)
+		// In 64 bits: a stream of over 2^20 values (screens at q90-100)
+		// overflowed 32, its model invalid and the file unreadable.
+		next := uint32(uint64(count) * uint64(remaining) / uint64(n))
 		freq := next - allocated + 1
 		model.freq[i], model.cum[i] = uint16(freq), uint16(cum)
 		cum += freq
