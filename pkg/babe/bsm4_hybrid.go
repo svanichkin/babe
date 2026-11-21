@@ -28,7 +28,7 @@ const bsm4HybridSide = 8 // the side of a block cell
 // smoothing of bsm4HybridHF0 at q0 down to bsm4HybridHF1 at q99.
 var bsm4HybridHF0, bsm4HybridHF1 = 0.5, 0.0
 
-// bsm4HybridAt is the noise threshold at quality q; hf (Encoder.HybridHF,
+// bsm4HybridAt is the noise threshold at quality q; hf (Encoder.hybridHF,
 // experimental: A, B, P, QS) replaces the default when its curve P is set:
 // no cells below QS, then from A to B at q99 as B + (A-B)(1-t^P), t the
 // way from QS to 99.

@@ -59,7 +59,7 @@ func main() {
 		enc.BTCFine = true
 		enc.FilmGrain = true
 		if *preset == "curves" {
-			enc.MinSide, enc.Curves, enc.CurveMin, enc.CurveCalm, enc.CurveBudget = 4, 4, 32, 60, 100
+			enc.MinSide, enc.BlendCurves = 4, true // the blend's curves
 		} else {
 			dec.ChromaBlur, dec.Seam = 6, 64
 		}

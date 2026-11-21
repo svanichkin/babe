@@ -83,13 +83,12 @@ type Encoder struct {
 	// CurveLuma (experimental, -curveluma) codes and draws the edge curves
 	// in luma alone, without chroma.
 	CurveLuma bool
-	// CurveMin and CurveCalm (experimental, -curvemin=L, -curvecalm=D) keep
-	// the edge curves at least L pixels long turning at most D degrees per
-	// 10 pixels (0: any).
-	CurveMin, CurveCalm float64
-	// CurveBudget (experimental, -curvebudget=B) keeps the most valuable
-	// edge curves (the luma step the tree lost along them) within B bytes.
-	CurveBudget int
+	// curveMin and curveCalm (the blend sets them by quality) keep the edge
+	// curves at least L pixels long turning at most D degrees per 10 pixels
+	// (0: any); curveBudget keeps the most valuable edge curves (the luma
+	// step the tree lost along them) within B bytes.
+	curveMin, curveCalm float64
+	curveBudget         int
 	// BlendCurves and BlendGrain (-curves, -grain with split): the blend
 	// adds its edge curves (below q15) and its film grain (fading out by
 	// q66); by default neither.
@@ -159,11 +158,11 @@ type Encoder struct {
 	// HybridCtxSecond (-h2ctx, experimental) codes the second values of the
 	// hybrid's two-tone blocks context coded with the first values.
 	HybridCtxSecond bool
-	// HybridHF (experimental, -hybhf=A,B[,P[,QS]]) is the hybrid's noise threshold
-	// from A at q0 to B at q99 as B + (A-B)(1-t^P), t = q/99: P > 1 keeps it
-	// near A longer (1: straight; 0: the default).
-	HybridHF [4]float64
-	// HybridShare (experimental, -hybshare=P), with HybridHF's QS: the
+	// hybridHF (the blend sets it) is the hybrid's noise threshold from A at
+	// q0 to B at q99 as B + (A-B)(1-t^P), t = q/99: P > 1 keeps it near A
+	// longer (1: straight; 0: the default); QS its quality from.
+	hybridHF [4]float64
+	// HybridShare (experimental, -hybshare=P), with hybridHF's QS: the
 	// hybrid takes the share t^P of its candidate cells, the noisiest first,
 	// t the way from QS to q99, instead of a noise threshold.
 	HybridShare float64

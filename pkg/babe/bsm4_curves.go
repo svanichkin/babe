@@ -145,7 +145,7 @@ type crvParams struct {
 	minLen, qy, qc int
 	// outer keeps the outer curves alone (Encoder.CurveOuter).
 	outer bool
-	// minPx and maxTurn (Encoder.CurveMin, CurveCalm) keep the curves at
+	// minPx and maxTurn (Encoder.curveMin, curveCalm) keep the curves at
 	// least minPx pixels long turning at most maxTurn degrees per 10 pixels
 	// (0: any).
 	minPx, maxTurn float64

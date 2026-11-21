@@ -140,19 +140,19 @@ func blendSmooth(q, full, none int) float64 {
 // applyBlend sets the means of quality q the caller left unset and returns
 // the function that restores the Encoder's settings.
 func (e *Encoder) applyBlend(q int) func() {
-	curves, cmin, ccalm, cbudget := e.Curves, e.CurveMin, e.CurveCalm, e.CurveBudget
+	curves, cmin, ccalm, cbudget := e.Curves, e.curveMin, e.curveCalm, e.curveBudget
 	grain, gscale := e.FilmGrain, e.grainScale
-	hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr := e.Hybrid, e.HybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen
+	hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr := e.Hybrid, e.hybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen
 	e.screen = 0
 	restore := func() {
 		e.blendCurves, e.blendGrain, e.screen = false, false, 0
-		e.Curves, e.CurveMin, e.CurveCalm, e.CurveBudget = curves, cmin, ccalm, cbudget
+		e.Curves, e.curveMin, e.curveCalm, e.curveBudget = curves, cmin, ccalm, cbudget
 		e.FilmGrain, e.grainScale = grain, gscale
-		e.Hybrid, e.HybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen = hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr
+		e.Hybrid, e.hybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen = hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr
 	}
 	if e.Curves == 0 && e.CurveCells == 0 && e.BlendCurves {
 		if b := int(math.Round(100 * blendRamp(q, blendCurveFull, blendCurveNone))); b >= blendCurveMin {
-			e.Curves, e.CurveMin, e.CurveCalm, e.CurveBudget = 4, 32, 60, b
+			e.Curves, e.curveMin, e.curveCalm, e.curveBudget = 4, 32, 60, b
 			e.blendCurves = true
 		}
 	}
@@ -164,7 +164,7 @@ func (e *Encoder) applyBlend(q int) func() {
 	if !e.Hybrid && q >= blendScreenQS {
 		// Below blendTop only on screen content (the encoder tells).
 		e.Hybrid, e.blendScreen = true, true
-		e.HybridHF = [4]float64{1.5, 0, 1, blendTop}
+		e.hybridHF = [4]float64{1.5, 0, 1, blendTop}
 		e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact = false, false, true
 		e.hybridQ = q
 		if e.HybridShare == 0 {

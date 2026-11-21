@@ -56,7 +56,7 @@ func TestCurvePipelineReuse(t *testing.T) {
 		e.Mode = ModeSplit
 		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		e.BTCLeaves, e.BTCFine, e.Fast, e.FilmGrain = true, true, true, true
-		e.MinSide, e.Curves, e.CurveMin, e.CurveCalm, e.CurveBudget = 4, 4, 8, 60, 100
+		e.MinSide, e.Curves, e.curveMin, e.curveCalm, e.curveBudget = 4, 4, 8, 60, 100
 		return e
 	}
 	parallel := makeEncoder(true)

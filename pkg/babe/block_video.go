@@ -45,10 +45,9 @@ const (
 	blockVideoAge         = 8
 )
 
-// BlockVideoFastSearch: the copies' coarse search (every other shift)
-// compares every other row (call, hold 25: block q12 1.83 -> 1.58 ms a
-// frame, 490 -> 489 B; q50 2.75 -> 2.47 ms, 2185 -> 2198 B).
-var BlockVideoFastSearch = true
+// The copies' coarse search (every other shift) compares every other row
+// (call, hold 25: block q12 1.83 -> 1.58 ms a frame, 490 -> 489 B; q50
+// 2.75 -> 2.47 ms, 2185 -> 2198 B).
 
 // BlockVideoEdges: a tile beside one that changed is judged by its
 // worst 4x4 square too, against the hold times BlockVideoEdges tenths
@@ -60,11 +59,6 @@ var BlockVideoFastSearch = true
 // tile).
 var BlockVideoEdges = 10
 
-// BlockVideoAtlasDrop: the change frames' tiles are coded this many
-// block qualities below the keyframe's (motion hides the detail; a tile
-// standing is sent again in the end by its age).
-var BlockVideoAtlasDrop = 0
-
 // BlockVideoHold is the change frames' hold in tenths of the luma step.
 // On the call at block q26 (BabeCam's Block q50, a picture alone 4409
 // B a frame): 10 took 3424 B a frame, 25 778 B, 40 487 B (with copies).
@@ -74,11 +68,10 @@ var BlockVideoHold = 25
 // maps' bytes, the atlases' bytes.
 var BlockVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 
-// BlockVideoCopies: a changed tile may be the frame shown's pixels
-// shifted by up to BlockCopyReach (a moving head) instead of coded. On
-// the call at block q26 (reach 3): hold 25 1356 -> 778 B a frame, hold
-// 40 910 -> 487 B (29 and 19 tiles a frame copied).
-var BlockVideoCopies = true
+// A changed tile may be the frame shown's pixels shifted by up to
+// BlockCopyReach (a moving head) instead of coded. On the call at block
+// q26 (reach 3): hold 25 1356 -> 778 B a frame, hold 40 910 -> 487 B (29
+// and 19 tiles a frame copied).
 
 // Tried and dropped: a copy that misses with its difference (+128) coded
 // in the atlas, when the miss was less than the tile's own detail: more
@@ -182,8 +175,10 @@ var BlockVideoDict = true
 
 // BlockVideoEncoder codes frames as the block mode's video.
 type BlockVideoEncoder struct {
-	// Hold and Drop, when set, stand for BlockVideoHold and
-	// BlockVideoAtlasDrop (EncodeLadder sets them).
+	// Hold, when set, stands for BlockVideoHold; Drop codes the change
+	// frames' tiles that many block qualities below the keyframe's (motion
+	// hides the detail; a tile standing is sent again in the end by its
+	// age). EncodeLadder sets both.
 	Hold, Drop int
 	Enc        *Encoder
 	dec        BlockVideoDecoder // what the receiver shows
@@ -274,7 +269,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 					v.age[i]++
 				}
 				continue
-			case BlockVideoCopies:
+			default:
 				// The newest frame kept first (it is the frame shown: not
 				// itself unshifted), then the older ones.
 				var dx, dy, off, ref int
@@ -320,7 +315,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	if coded > 0 {
 		v.atlas = makeAtlas(v.atlas, frame, v.tiles.mode, tw, w, h)
 		var err error
-		if b, err = v.Enc.encode(v.atlas, max(0, q-max(v.Drop, BlockVideoAtlasDrop)), false, v.Enc.BlockChromaQ); err != nil {
+		if b, err = v.Enc.encode(v.atlas, max(0, q-v.Drop), false, v.Enc.BlockChromaQ); err != nil {
 			return nil, err
 		}
 		if z := v.flate.deflateDict(b, d.lastAtlas); BlockVideoDict && len(d.lastAtlas) > 0 && len(z) < len(b) {
@@ -797,7 +792,7 @@ func (d *BlockVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty,
 	if BlockCopyReach <= 2 {
 		step = 1
 	}
-	if step > 1 && BlockVideoFastSearch {
+	if step > 1 {
 		rows = 2
 	}
 	for dy := -BlockCopyReach; dy <= BlockCopyReach; dy += step {
