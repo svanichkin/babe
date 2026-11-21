@@ -400,8 +400,8 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	// The frames are references and the atlases unrelated tiles side by
 	// side: the chroma as decoded (block_chroma_blur.go).
 	keep := d.Dec.BlockChromaBlur
-	d.Dec.BlockChromaBlur = -1
-	defer func() { d.Dec.BlockChromaBlur = keep }()
+	d.Dec.BlockChromaBlur, d.Dec.blockVideo = -1, true
+	defer func() { d.Dec.BlockChromaBlur, d.Dec.blockVideo = keep, false }()
 	switch data[0] {
 	case blockVideoKey:
 		im, err := d.Dec.Decode(data[1:], false)
