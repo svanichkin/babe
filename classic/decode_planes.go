@@ -85,23 +85,56 @@ func parseChannel(data []byte) (channelStreams, error) {
 	return cs, nil
 }
 
-// planeBlock fills or draws (its pattern from cs) the s x s block at (x, y)
-// of plane (w a row), its type bit read from cs.
-func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
-	t, err := cs.typ.readBit()
-	if err != nil {
-		return err
+// left is the number of bits br has still to read.
+func (br *bitReader) left() int { return (len(br.data)-br.idx)*8 - int(br.bit) }
+
+// nibMask expands a row of four mask bits (the first pixel the most
+// significant) into four bytes (the first pixel the lowest), 0xff where set:
+// a row of a block drawn as fg&m | bg&^m in one word, as JPEG's decoders
+// take several bits a table look-up.
+var nibMask = func() (t [16]uint32) {
+	for n := range t {
+		for i := range 4 {
+			if n>>(3-i)&1 != 0 {
+				t[n] |= 0xff << (8 * i)
+			}
+		}
 	}
+	return t
+}()
+
+// planeBlock fills or draws (its pattern from cs) the s x s block at (x, y)
+// of plane (w a row), its type bit read from cs (the stream's length checked
+// before: decodeChannelToPlane).
+func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
+	t := cs.typ.readBitFast()
 	fg := cs.fg.nextFast()
 	o := y*w + x
 	if o < 0 || o+(s-1)*w+s > len(plane) {
 		return fmt.Errorf("decodeChannel: index out of range")
 	}
 	if !t {
-		for r := 0; r < s; r++ {
-			row := plane[o+r*w : o+r*w+s]
-			for i := range row {
-				row[i] = fg
+		switch s {
+		case 8:
+			v := uint64(fg) * 0x0101010101010101
+			for r := range 8 {
+				binary.LittleEndian.PutUint64(plane[o+r*w:], v)
+			}
+		case 4:
+			v := uint32(fg) * 0x01010101
+			for r := range 4 {
+				binary.LittleEndian.PutUint32(plane[o+r*w:], v)
+			}
+		case 2:
+			v := uint16(fg) * 0x0101
+			binary.LittleEndian.PutUint16(plane[o:], v)
+			binary.LittleEndian.PutUint16(plane[o+w:], v)
+		default:
+			for r := 0; r < s; r++ {
+				row := plane[o+r*w : o+r*w+s]
+				for i := range row {
+					row[i] = fg
+				}
 			}
 		}
 		return nil
@@ -110,20 +143,57 @@ func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
 		return fmt.Errorf("decodeChannel: BG stream truncated")
 	}
 	bg := cs.bg.nextFast()
-	pattern, err := readPatternComposite(&cs.pattern, s, s)
-	if err != nil {
-		return err
+	if cs.pattern.left() < s*s {
+		return fmt.Errorf("decodeChannel: pattern stream truncated")
 	}
-	shift := s*s - 1
-	for r := 0; r < s; r++ {
-		row := plane[o+r*w : o+r*w+s]
-		for i := range row {
-			v := bg
-			if pattern>>shift&1 != 0 {
-				v = fg
+	fg4, bg4 := uint32(fg)*0x01010101, uint32(bg)*0x01010101
+	row4 := func(dst []byte, nib uint32) {
+		m := nibMask[nib]
+		binary.LittleEndian.PutUint32(dst, fg4&m|bg4&^m)
+	}
+	pick := func(bit uint8) byte {
+		if bit != 0 {
+			return fg
+		}
+		return bg
+	}
+	switch {
+	case s == 8 && smallBlock == 4 && macroBlock == 8:
+		// Four 4x4 quadrants, each 16 bits row by row (readPatternComposite).
+		for q := range 4 {
+			bits := uint32(cs.pattern.readBitsFast(8))<<8 | uint32(cs.pattern.readBitsFast(8))
+			qo := o + (q>>1)*4*w + (q&1)*4
+			for r := range 4 {
+				row4(plane[qo+r*w:], bits>>(12-4*r)&15)
 			}
-			row[i] = v
-			shift--
+		}
+	case s == 4:
+		bits := uint32(cs.pattern.readBitsFast(8))<<8 | uint32(cs.pattern.readBitsFast(8))
+		for r := range 4 {
+			row4(plane[o+r*w:], bits>>(12-4*r)&15)
+		}
+	case s == 2:
+		b := cs.pattern.readBitsFast(4)
+		plane[o], plane[o+1] = pick(b>>3&1), pick(b>>2&1)
+		plane[o+w], plane[o+w+1] = pick(b>>1&1), pick(b&1)
+	case s == 1:
+		plane[o] = pick(cs.pattern.readBitsFast(1))
+	default:
+		pattern, err := readPatternComposite(&cs.pattern, s, s)
+		if err != nil {
+			return err
+		}
+		shift := s*s - 1
+		for r := 0; r < s; r++ {
+			row := plane[o+r*w : o+r*w+s]
+			for i := range row {
+				v := bg
+				if pattern>>shift&1 != 0 {
+					v = fg
+				}
+				row[i] = v
+				shift--
+			}
 		}
 	}
 	return nil
@@ -140,16 +210,21 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte) error {
 	w4, h4 := (w/smallBlock)*smallBlock, (h/smallBlock)*smallBlock
 	fullW, fullH := (w4/macroBlock)*macroBlock, (h4/macroBlock)*macroBlock
 	useMacro := macroBlock > smallBlock
+	// A size bit a macroblock, a type bit a block: checked once, then read
+	// without checks.
+	if cs.size.left() < (fullW/macroBlock)*(fullH/macroBlock) {
+		return fmt.Errorf("decodeChannel: size stream too short")
+	}
+	if cs.typ.left() < cs.blockCount {
+		return fmt.Errorf("decodeChannel: type stream too short")
+	}
 	blocks := 0
 	for my := 0; my < fullH; my += macroBlock {
 		for mx := 0; mx < fullW; mx += macroBlock {
 			if blocks >= cs.blockCount {
 				return fmt.Errorf("unexpected end of blocks in main area")
 			}
-			big, err := cs.size.readBit()
-			if err != nil {
-				return err
-			}
+			big := cs.size.readBitFast()
 			if useMacro && big {
 				if err := cs.planeBlock(plane, w, mx, my, macroBlock); err != nil {
 					return err

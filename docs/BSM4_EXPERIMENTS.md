@@ -3498,3 +3498,18 @@ block is one value, an 8x8 block on the half grid a flat 16x16 patch, and
 the chroma blur (above) already smooths the full one. Not worth a format
 change (and Say's protocol). Dropped (the user's call).
 
+### Classic decoding: blocks drawn by tables, bits read unchecked (2026-11-21)
+
+As JPEG's decoders take several bits a table look-up: in the planar path a
+two-tone block's mask is drawn four pixels a word (nibMask: four mask bits
+to four bytes, fg&m | bg&^m), an 8x8 block's four 4x4 quadrants as read
+(readPatternComposite built the 64 bits one by one, then the drawing took
+them one by one); a solid block filled a word a row; the size bit a
+macroblock and the type bit a block read without a check each, the
+streams' lengths checked once a channel. The pixels the same bit for bit
+(tests/same.sh CODEC=classic: Kodak and GB82 q0-99, 588 cases; amd64 under
+Rosetta, Kodak and GB82-SC, 170; riscv64 builds). Decoding a camera frame
+(the best of 25, ABAB BABA AABB BBAA against HEAD, load 4.4-5.5): q50 0.256
+-> 0.214 ms (-16%), q60 0.342 -> 0.298 (-13%), q70 0.343 -> 0.301 (-12%),
+q80 0.400 -> 0.354 (-11%). Kept (the user's call).
+
