@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/bits"
 	"sort"
+	"sync"
 )
 
 // Palettes of the block mode's masks (channel mask flag 128; the user's
@@ -112,8 +113,11 @@ type pkey [9]uint64
 
 // palTab is one palette: its keys and the index of each.
 type palTab struct {
-	keys []pkey
-	idx  map[pkey]uint16
+	keys          []pkey
+	idx           map[pkey]uint16
+	owner         *AdaptivePalette
+	channel, kind int
+	present       []bool
 }
 
 // The palettes' kinds: cells 4x4, 8x8; groups of four (pkGroup + side's
@@ -391,7 +395,7 @@ func (s *encoderChannelScratch) palTransform(l palLayout, sizes, types, pat []by
 		if t == nil {
 			continue
 		}
-		i, ok := t.idx[w.key(gr)]
+		i, ok := t.find(w.key(gr))
 		gw.writeBit(ok)
 		ng++
 		if ok {
@@ -415,7 +419,7 @@ func (s *encoderChannelScratch) palTransform(l palLayout, sizes, types, pat []by
 			t = s.pal[pkCell8]
 		}
 		if t != nil {
-			idx, ok := t.idx[pkey{w.masks[i]}]
+			idx, ok := t.find(pkey{w.masks[i]})
 			cw.writeBit(ok)
 			nc++
 			if ok {
@@ -562,7 +566,7 @@ func (cs *channelStreams) usePalette(c int, l palLayout, ap *AdaptivePalette) er
 		}
 		i := int(binary.BigEndian.Uint16(gi[2*k:]))
 		k++
-		if i >= len(t.keys) {
+		if i >= len(t.keys) || t.owner != nil && t.owner.ackMode && (i >= len(t.present) || !t.present[i]) {
 			return fmt.Errorf("block: palette index out of range")
 		}
 		key := &t.keys[i]
@@ -604,7 +608,7 @@ func (cs *channelStreams) usePalette(c int, l palLayout, ap *AdaptivePalette) er
 		}
 		x := int(binary.BigEndian.Uint16(ci[2*k:]))
 		k++
-		if x >= len(t.keys) {
+		if x >= len(t.keys) || t.owner != nil && t.owner.ackMode && (x >= len(t.present) || !t.present[x]) {
 			return fmt.Errorf("block: palette index out of range")
 		}
 		cs.palPre[w.ord[i]], cs.palOK[w.ord[i]] = t.keys[x][0], true
@@ -871,12 +875,21 @@ func decodePalStream(dst, src []byte) error {
 // BlockVideoEncoder.UseAdaptivePalette). Nothing about it is sent. Block
 // video resets the palette on keyframes, allowing recovery after frame loss.
 type AdaptivePalette struct {
-	tab    [3][pkKinds]palTab
-	cap    [3][pkKinds]int
-	counts [3][pkKinds]map[pkey]uint32
-	used   [3][pkKinds][]int
-	learn  [3][pkKinds][]pkey // noted of the payload being decoded
-	frame  int
+	ackMode   bool
+	sender    bool
+	seeded    bool
+	seedQ     byte
+	mu        sync.Mutex
+	entries   [3][pkKinds]map[pkey]uint16
+	seen      [3][pkKinds]map[pkey]uint32
+	frameDefs []paletteDefinition
+	frameSeen map[paletteID]bool
+	tab       [3][pkKinds]palTab
+	cap       [3][pkKinds]int
+	counts    [3][pkKinds]map[pkey]uint32
+	used      [3][pkKinds][]int
+	learn     [3][pkKinds][]pkey // noted of the payload being decoded
+	frame     int
 }
 
 const (
@@ -928,6 +941,10 @@ func keyLess(a, b pkey) bool {
 
 // commit learns from what was noted of the payload decoded.
 func (p *AdaptivePalette) commit() {
+	if p.ackMode {
+		p.forget()
+		return
+	}
 	p.frame++
 	halve := p.frame%adaptHalve == 0
 	for c := range p.tab {
