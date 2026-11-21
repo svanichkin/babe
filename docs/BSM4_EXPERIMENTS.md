@@ -3829,3 +3829,36 @@ posterised colour of q0 untouched. Seen in BabeCam by the user: not liked;
 not taken. The drawing of the corners as in split was tried before (the
 classic mode's quality, above): the luma lost by it.
 
+### Block's corners as rhombi (2026-11-21, kept)
+
+The user's idea: where four blocks meet, a rhombus of their mean. Estimate
+(tests/tmp/rhomb, on the decoded RGB, Kodak and camera frames): blending
+toward the mean, (r+1-d)/(r+1) at city-block distance d, beat filling; r 3
+best at q0 (camera +0.66 dB luma, Kodak +0.38), r 1 above (+0.02 to +0.29).
+In the decoder (block_rhomb.go): at each vertex of the 4x4 grid (lossy,
+macroblocks of 4 and 8; not in block video), the radius by the blocks
+around it (the planar decoder keeps the luma's block sizes by 4x4 cell): 3
+where all four are 8x8, 1 beside 4x4, none beside smaller (r 2 and 3 there
+took 0.2-1.3 dB at camera q20-30); a vertex whose four lumas differ by over
+64 (an edge) or are one value is left; each rhombus reads the plane as
+decoded, the lower row drawn last where rows overlap. The luma alone (first
+drawn on all planes by mistake; the chroma has its blur, and luma-only
+looked the same in Kodak crops, chroma 0.03-0.36 dB less). Luma PSNR at the
+same files (the all-plane version): camera +0.56 dB at q0, +0.45 to +0.53
+at q5-15, +0.21 to +0.32 at q20-30, +0.05 to +0.08 at q40-60; Kodak +0.45 at
+q0, +0.01 to +0.15 above; none lower. By eye (Kodak 23, 08 at q0: the
+staircase between flat patches rounds off; BabeCam: the user's) liked.
+Speed: a separate wave of goroutines (the three planes, then chunks) cost
+camera frames +20 to +42% (waking threads, 77% of a profile); drawn in the
+luma's goroutine as it is decoded, while the chroma decodes and blurs, a
+camera frame's decoding is as before; large pictures (from 256K pixels) by
+chunks of vertex rows in parallel, the seams' overlap kept in order (the
+chunk's last row draws its two lower rows into a side buffer, the next
+chunk's first row marks what it draws there; then the rest from the side):
+Kodak +9 to +16% (q20 0.75 -> 0.87 ms; JPEG 2.3-3.0 ms). The drawing
+unrolled by rows (weights 1-3 over 16, (a·m4 + 8 + k·v) >> 4). SIMD looked
+at: the cost is the vertices' logic and their overlap, not the arithmetic;
+not done. Every version checked bit for bit against the one seen (Kodak,
+GB82, GB82-SC, amd64, the camera frames). tests: speed's REUSE=1. Kept
+(the user's call), merged.
+
