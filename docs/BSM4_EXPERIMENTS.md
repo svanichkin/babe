@@ -3340,3 +3340,19 @@ On GB82 q60-95 the new's slowest round is faster than HEAD's median. Kept
 (the user's call); the backlog item stays (the tree's unpacking, the
 drawing).
 
+### The junctions beside classic cells without loops (2026-11-21)
+
+A fresh profile of q90 decoding (one thread, Kodak 01-08 and GB82) after
+the change above: the tree's unpacking 50% (splitLeaf 36%, the arithmetic
+decoder about 15%), the drawing 20% (drawSplitBlock 13% flat, splitSide
+6.5%), the junctions 9.2%, of it inHybridCell 3.2%: photos at q90 have
+classic cells, so the cell-free path was rarely taken. Now an inner
+junction reads its four pixels at once and asks for their cells only once
+to three times: the four share a cell but across a cell's edge. All four
+in cells or none: the sum times 16; else the mean of those outside cells,
+as before. inHybridCell divides as unsigned (shifts). The pixels the same
+bit for bit (59 pictures, q10-95; amd64 under Rosetta; the call's Smooth
+video). Not timed. Committed (the user's call). The allocations of
+decoding are unchanged: about 53 MB a picture, 1.37 of 1.75 GB the block
+lists (bands' growth 750 MB, the merge 620 MB, 413 MB of it chroma).
+
