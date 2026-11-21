@@ -3724,3 +3724,24 @@ differently, the hold keeps stale cells), coding 0.18-0.49 ms, decoding
 0.01-0.06 ms (load 4.5-4.8). The charts' legend wraps; VP9 magenta, AV1 a
 ring.
 
+### Block's 2x2 macroblocks through the planes (2026-11-21)
+
+Block from q80 on camera frames (q85 on its old ladder) uses macroblocks of 2
+with single-pixel blocks; they went the 2x2 quad path: merged groups
+expanded back into plain streams first (mergePayload, 12% of a camera
+frame's decoding at q90), a validation pass over every bit
+(validateQuadChannel, 9%), the planes converted to RGBA by a Go loop, no
+DecodeNative planes. Now lossy 2x2 pictures go the planar path: merged
+groups read as they are, a macroblock whole or its four pixels in one
+inline loop (quadPlane: planeBlock's reading, the type bits and values a
+pixel; planeBlock called a pixel was +14-17% slower on Kodak q90-99), the
+validation the planar one (merge-aware), ycc2rgba, DecodeNative's planes;
+the quad path keeps lossless only. Files and pixels the same (tests/same.sh
+CODEC=block, Kodak, GB82, GB82-SC q0-100, 590; amd64 q80-100; block video).
+tests/cmd/hash prints a refused or undecodable case and goes on (gui.png at
+q100 stopped the run: the rest went unchecked); tests/cmd/prof takes CODEC.
+Decoding against HEAD (best of 25 / 5, ABAB BABA AABB BBAA, load 5-7),
+median: camera q70 +0.4% (unchanged path), q80 -24.0%, q90 -20.4%, q99
+-16.8%; Kodak q70 -0.5%, q80 -12.2%, q90 -7.0%, q99 -2.7%. Kept (no
+regression: the user's standing rule while away).
+

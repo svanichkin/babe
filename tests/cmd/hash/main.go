@@ -23,11 +23,14 @@ func main() {
 			q, _ := strconv.Atoi(s)
 			b, err := enc().Encode(im, q, false)
 			if err != nil {
-				panic(err)
+				// Refused (as lossless with transparency): a line, and on.
+				fmt.Printf("%s q%d refused: %v\n", filepath.Base(p), q, err)
+				continue
 			}
 			out, err := dec().Decode(b, false)
 			if err != nil {
-				panic(err)
+				fmt.Printf("%s q%d %d %x undecodable: %v\n", filepath.Base(p), q, len(b), sha256.Sum256(b), err)
+				continue
 			}
 			fmt.Printf("%s q%d %d %x %x\n", filepath.Base(p), q, len(b), sha256.Sum256(b), sha256.Sum256(out.Pix))
 		}
