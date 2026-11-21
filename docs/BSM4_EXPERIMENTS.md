@@ -3440,3 +3440,22 @@ pixels in smaller files (imac_dark q99 1376127 -> 1302901 B, -5.3%;
 imac_g3 q100 1227389 -> 1109928 B, -9.6%). (gui.png at q100 is refused on
 purpose: lossless does not take transparency.)
 
+### Classic decoding in planes, one pass to RGBA (2026-11-21)
+
+As libjpeg-turbo: a plain classic picture (no -smooth, corners, gradients,
+dithering; lossy; macroblocks of 4 and 8: Say's cells, the 2x2 quad
+blocks and lossless keep their paths) is decoded channel by channel into
+planes of its own (decode_planes.go: the streams' parsing shared, a block's
+rows written whole, one bounds check a block), the three in parallel, the
+chroma blurred there (boxBlurPlane), then converted into RGBA in one
+NEON/SSE2 pass (ycc2rgba, the same formula). Before, each channel was
+written into the RGBA picture a byte in four (fillBlockPix 9.5% of a
+profile), the chroma blur took it out and back, and ycbcrToRGB walked the
+picture again (14%). The pixels the same bit for bit (tests/same.sh
+CODEC=classic: Kodak, GB82, GB82-SC at q0-100, 648 cases; amd64 under
+Rosetta, 170). Decoding a camera frame (4 frames, the best of 25, ABAB BABA
+AABB BBAA against HEAD, load 3.8-4.1): q50 0.407 -> 0.256 ms (-37%), q60
+0.500 -> 0.342 (-32%), q70 0.506 -> 0.343 (-32%), q80 0.562 -> 0.402
+(-29%): faster than the classic before its chroma blur (q50 0.279), about
+half of JPEG's 0.61-0.71 ms. Kept (the user's call).
+
