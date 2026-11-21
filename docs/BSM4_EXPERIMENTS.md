@@ -3529,3 +3529,55 @@ bits a pixel): camera frames below 0.75 bpp luma -0.03 to -0.35 dB, chroma
 balance too little to matter, and at the top the fit traded the luma away.
 Rolled back (the user's call).
 
+### The classic mode's flat macroblocks merged (2026-11-21, kept)
+
+The classic mode stores a size flag, a type flag and a value for every
+macroblock, a quadtree of two levels. An estimate first (tests/tmp/merge,
+temporary): aligned groups of 2x2, 4x4, 8x8 whole solid macroblocks of
+one value would take away, on camera frames, 43-65% of the luma's values
+and 47-87% of the chroma's (the grey wall), on Kodak 0.6-4.4% and 4-58%.
+Then the format (channel mask bit 6, docs/BRC1.md): a channel's size stream
+starts with a merged bit, then the merge quadtree and the size flags of the
+macroblocks not merged; a merged group a type flag and a value. The decoder
+reads the groups at once in the planar path (a group filled whole) and has
+the streams expanded back for the others; validatePayload knows the layout.
+
+The encoder's merging, in turn:
+- A pass over the raw payload after coding (parse, merge, re-code the
+  deltas): camera frames -4.9 to -11.8%, screens -1.8 to -9.6%, Kodak -0.4
+  to +1.7% (no threshold of the merged share 0.1-0.5 kept Kodak out);
+  coding +10 to +44%.
+- With the container's estimate of the streams' coded size per channel:
+  Kodak -0.4 to +0.1%, coding +21 to +61% (the estimate).
+- A cheaper estimate (the deltas' costs from their counts, the size and
+  type bits at their shares, the map at its entropy, half the saving
+  trusted): Kodak -0.3 to +0.2%, coding +15 to +57% (the pass itself: three
+  walks over every block).
+- The user's way: plan the macroblocks first and code from the plan. The
+  pyramid gives each macroblock's whole-or-split as the coder decides it;
+  squareCore (square() without its mask write) gives a whole one's values
+  and mask; the groups are found bottom up (one check a group) and walked
+  top down for the flags; the merge's estimate from the plan (the shares
+  of whole and solid macroblocks, a covered value a repeat of the solid one
+  before it or not, the map's entropy, three quarters of the saving
+  trusted); a channel with fewer solid macroblocks than the threshold (0.1
+  of them) skips it. The main loop codes from the plan and skips the merged
+  macroblocks: no second pass. Only at macroblocks of 4 and 8 (the
+  pyramid); a channel at 2 gets the merged bit 0.
+
+The pixels the same as before bit for bit (tests: classic q0-100 on Kodak,
+GB82, GB82-SC, 688 cases; amd64 under Rosetta 295; -smooth files the same;
+classic video's pictures the same over the call's frames at q20-80, its
+packets -0.4% at q20-60, +0.04% at q80). Sizes (the ladder, the frames'
+sum): camera frames q43 -10.1%, q50 -10.6%, q55 -11.8%, q60 -7.3%, q65
+-5.5%, q70 -4.9%, q75 -6.7%, q80 -10.8%, q90 +0.1% (2x2 macroblocks);
+GB82-SC q43-80 -1.7 to -5.3%, q90 -0.1%; Kodak -0.4 to +0.2%. Camera
+frames, the best of 25, ABAB BABA AABB BBAA against no merging (load
+4-4.8): decoding q43 0.207 -> 0.192 ms, q50 0.217 -> 0.199, q55 0.249 ->
+0.226, q60 0.298 -> 0.277, q70 0.299 -> 0.286, q80 0.355 -> 0.341 (-4 to
+-9%); coding q43 0.262 -> 0.248 ms, q50 0.279 -> 0.265, q55 0.292 -> 0.279,
+q60 0.371 -> 0.358, q70 0.374 -> 0.362 (-3 to -5%), q80 0.406 -> 0.410
+(noise). Kept (the user's call) on by default for the classic mode's
+pictures and video, no switch (older decoders do not read the files; Say
+uses the smooth video, not the classic one).
+
