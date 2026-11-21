@@ -26,6 +26,8 @@ type blockNet struct {
 	sentNow  int
 	pkts     []blockDgram // on the way, by arrival
 	requests []time.Duration
+	acks     []blockAck
+	sent     map[int][]byte
 
 	// the receiver
 	dec       *babe.BlockVideoDecoder
@@ -50,14 +52,20 @@ type blockDgram struct {
 	src        []byte
 }
 
+type blockAck struct {
+	at  time.Duration
+	seq int
+}
+
 // blockNetAsk is how often a frozen receiver asks for a keyframe again.
 const blockNetAsk = 300 * time.Millisecond
 
 func newBlockNet(sc *netScenario) *blockNet {
 	n := &blockNet{path: newNetPath(sc), enc: babe.NewBlockVideoEncoder(countCells(babe.NewEncoder())),
 		dec: babe.NewBlockVideoDecoder(babe.NewDecoder()), lastKey: -time.Hour, askedAt: -time.Hour}
-	n.enc.UseAdaptivePalette()
-	n.dec.UseAdaptivePalette()
+	n.enc.UseAcknowledgedPalette()
+	n.dec.UseAcknowledgedPalette()
+	n.sent = make(map[int][]byte)
 	return n
 }
 
@@ -67,6 +75,16 @@ func newBlockNet(sc *netScenario) *blockNet {
 func (n *blockNet) frame(frame *image.YCbCr, q int) (*image.RGBA, int, []byte, error) {
 	now := n.path.now()
 	n.sentNow = 0
+	for len(n.acks) > 0 && n.acks[0].at <= now {
+		ack := n.acks[0]
+		n.acks = n.acks[1:]
+		if frame, ok := n.sent[ack.seq]; ok {
+			if err := n.enc.AcknowledgePaletteFrame(frame); err != nil {
+				return nil, 0, nil, err
+			}
+			delete(n.sent, ack.seq)
+		}
+	}
 	// The receiver's requests that have arrived: a keyframe next.
 	for len(n.requests) > 0 && n.requests[0] <= now {
 		n.requests = n.requests[1:]
@@ -79,7 +97,7 @@ func (n *blockNet) frame(frame *image.YCbCr, q int) (*image.RGBA, int, []byte, e
 		return nil, 0, nil, err
 	}
 	if b != nil {
-		if len(b) > 0 && b[0] == 'k' {
+		if len(b) > 0 && (b[0] == 'k' || b[0] == 'K') {
 			n.lastKey = now
 			n.keys++
 		}
@@ -87,12 +105,20 @@ func (n *blockNet) frame(frame *image.YCbCr, q int) (*image.RGBA, int, []byte, e
 		n.sentNow = len(b)
 		src := append([]byte(nil), frame.Y...)
 		if at, ok := n.path.send(now, len(b)); ok {
+			announcement, err := babe.PaletteFrameAcknowledgement(b)
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			if len(announcement) > 0 {
+				n.sent[n.seq] = announcement
+			}
 			n.pkts = append(n.pkts, blockDgram{at: at, sentAt: now, seq: n.seq, data: append([]byte(nil), b...), src: src})
 			sort.Slice(n.pkts, func(i, j int) bool { return n.pkts[i].at < n.pkts[j].at })
 		} else {
 			n.lostPkts++
 		}
 		n.seq++
+		delete(n.sent, n.seq-513)
 	}
 	n.receive(now)
 	return n.img, n.sentNow, n.shownSrc, nil
@@ -108,7 +134,7 @@ func (n *blockNet) receive(now time.Duration) {
 		if d.seq < n.next {
 			continue
 		}
-		key := len(d.data) > 0 && d.data[0] == 'k'
+		key := len(d.data) > 0 && (d.data[0] == 'k' || d.data[0] == 'K')
 		if d.seq != n.next && !key {
 			n.broken = true
 		}
@@ -123,6 +149,10 @@ func (n *blockNet) receive(now time.Duration) {
 			n.broken = true
 			n.frozen++
 			continue
+		}
+		if at, ok := n.path.back(now); ok {
+			n.acks = append(n.acks, blockAck{at: at, seq: d.seq})
+			sort.Slice(n.acks, func(i, j int) bool { return n.acks[i].at < n.acks[j].at })
 		}
 		n.broken = false
 		p := n.dec.Picture()

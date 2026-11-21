@@ -251,9 +251,8 @@ func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 	if c.enc == nil {
 		c.enc = babe.NewBlockVideoEncoder(countCells(babe.NewEncoder()))
 		c.dec = babe.NewBlockVideoDecoder(babe.NewDecoder())
-		// The receiver learns the same palette from decoded frames.
-		c.enc.UseAdaptivePalette()
-		c.dec.UseAdaptivePalette()
+		c.enc.UseAcknowledgedPalette()
+		c.dec.UseAcknowledgedPalette()
 	}
 	c.q, c.src = q, frame.Y
 	if netChoice > 0 {
@@ -274,6 +273,9 @@ func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 	}
 	if b != nil {
 		if err := c.dec.Decode(b); err != nil {
+			return nil, 0, err
+		}
+		if err := c.enc.AcknowledgePaletteFrame(b); err != nil {
 			return nil, 0, err
 		}
 	}
