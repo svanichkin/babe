@@ -69,6 +69,7 @@ type Decoder struct {
 	// classicChromaBlurDefault, a negative value none.
 	ClassicChromaBlur int
 	cblurPlanes       [2][]byte
+	planes            [3][]byte // a plain classic picture's Y, Cb, Cr (decode_planes.go)
 
 	// ChromaBlur sets the radius of the box blurring the decoded chroma of
 	// error-split (BSM4) images, whose coarse levels leave coloured
@@ -1120,6 +1121,20 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 		}
 		d.decodeQuadImage([3][]byte{ySeg, cbSeg, crSeg}, imgW, imgH, channelsMask&channelFlagLossless != 0, storedCorners)
 		// The existing postfilter is a no-op for 1x1 small blocks.
+		return dst, nil
+	}
+
+	lossless := channelsMask&channelFlagLossless != 0
+	if smoothPlanes == nil && !lossless && !postfilter && !d.Smooth && !d.Dither2 && !d.Dither3 && !d.GlyphsOnly && !d.CornerGradient && !d.GlyphBlend &&
+		storedCorners == nil && len(gradients) == 0 && !d.sharedGradient {
+		// A plain classic picture: through planes (decode_planes.go).
+		r := 0
+		if macroBlock == 4 || macroBlock == 8 {
+			r = cmp.Or(d.ClassicChromaBlur, classicChromaBlurDefault)
+		}
+		if err := d.decodePlainPlanes([3][]byte{ySeg, cbSeg, crSeg}, imgW, imgH, r, pix, stride); err != nil {
+			return nil, err
+		}
 		return dst, nil
 	}
 
