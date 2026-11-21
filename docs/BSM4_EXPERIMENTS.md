@@ -3352,7 +3352,13 @@ to three times: the four share a cell but across a cell's edge. All four
 in cells or none: the sum times 16; else the mean of those outside cells,
 as before. inHybridCell divides as unsigned (shifts). The pixels the same
 bit for bit (59 pictures, q10-95; amd64 under Rosetta; the call's Smooth
-video). Not timed. Committed (the user's call). The allocations of
+video). Decoding against the version before (26c5729), in the order
+ABAB BABA AABB BBAA (8 rounds a variant), load 3.2 rising to 9: GB82
+median q20 86.8 → 84.6 ms (−2.6%), q60 182.3 → 177.8 (−2.5%), q80 272.9
+→ 263.4 (−3.5%), q90 334.8 → 328.3 (−1.9%), q95 337.6 → 331.3 (−1.9%)
+(the best rounds 0 to −1.4%); Kodak median q20 −3.8%, q60 −10.3%, q80
+−6.1%, q90 −4.9%, q95 −6.4% (the best −1.1 to −5.6%; noisy). Kept (the
+user's call). The allocations of
 decoding are unchanged: about 53 MB a picture, 1.37 of 1.75 GB the block
 lists (bands' growth 750 MB, the merge 620 MB, 413 MB of it chroma).
 
