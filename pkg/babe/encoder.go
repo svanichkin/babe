@@ -28,6 +28,8 @@ type Encoder struct {
 	// (SplitVideoEncoder, error-split split only): a block may copy them. Nil:
 	// a picture alone.
 	Ref [3][]byte
+	// sourceRef is the camera frame corresponding to Ref, for video decisions.
+	sourceRef [3][]byte
 
 	// Parallel enables plane extraction, per-channel encoding and entropy workers.
 	// Set to false to reduce goroutine overhead and allocations.
@@ -112,6 +114,16 @@ type Encoder struct {
 	// context coded (method 22: the place in the mask and the neighbouring
 	// pixels' mask bits), keeping the smaller packing.
 	BlockMask bool
+	// Cells, when set, counts the masks of the block pictures coded
+	// (block_cells.go); the files are not changed.
+	Cells *CellStats
+	// Palette, when set, codes the masks by this palette learnt from the
+	// stream (block_palette.go; its decoder's: BlockVideoEncoder), not the
+	// built-in one.
+	Palette *AdaptivePalette
+	// BlockPalette (experimental) writes 4x4 and 8x8 masks as indices
+	// into the palette of cells learnt from calls (block_palette.go).
+	BlockPalette bool
 	// BlockPredict (-cpred, experimental) stores the block mode's block
 	// values as differences from the median of the decoded pixels at each
 	// block's corner, the second value of a two-tone block from its first
@@ -267,6 +279,20 @@ func (e *Encoder) ensurePlanes(w, h int) {
 }
 
 func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH int, useMacro bool, scratch *encoderChannelScratch) (uint32, []byte, []byte, []byte, []uint8, []uint8, error) {
+	if !scratch.palOn {
+		return e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
+	}
+	// The palettes (block_palette.go): the masks as ever, then the stream
+	// rewritten by the channel's layout.
+	n, sz, ty, pat, fg, bg, err := e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
+	if err == nil {
+		l := palLayout{w4, h4, fullW, fullH, macroBlock, smallBlock, scratch.merge}
+		pat, err = scratch.palTransform(l, sz, ty, pat, encQuality)
+	}
+	return n, sz, ty, pat, fg, bg, err
+}
+
+func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH int, useMacro bool, scratch *encoderChannelScratch) (uint32, []byte, []byte, []byte, []uint8, []uint8, error) {
 	step := scratch.quantStep
 	// macro-block decision bits (only for main fullW x fullH area)
 	// Precompute an upper bound on the total block count so we can
@@ -493,7 +519,7 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 				if r.big {
 					scratch.fgVals = append(scratch.fgVals, r.fg)
 					if r.pat {
-						writeSquareMask(&patternW, r.bits, macroBlock)
+						scratch.writeMask(&patternW, r.bits, macroBlock)
 						scratch.bgVals = append(scratch.bgVals, r.bg)
 					}
 					typeW.writeBit(r.pat)
@@ -827,6 +853,18 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	if merge {
 		channelsMask |= channelFlagMerge
 	}
+	// The cells' palette (block_palette.go).
+	palOn := (e.BlockPalette || e.Palette != nil) && encQuality != 100 && smallBlock >= 2 && e.Mode != ModeSplit && !e.Hybrid && !e.BlockPredict && !e.BlockGlyphs
+	if palOn {
+		channelsMask |= channelFlagPalette
+	}
+	for c := range e.ch {
+		e.ch[c].palOn = palOn
+		e.ch[c].palAdaptive = e.Palette != nil
+		if palOn {
+			e.ch[c].pal = palTabs(encQuality, c, smallBlock == 4 && macroBlock == 8, e.Palette)
+		}
+	}
 	for c := range e.ch {
 		e.ch[c].merge = merge
 		e.ch[c].mergeMin = blockMergeMin
@@ -994,6 +1032,9 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	e.packer.ctx = e.BlockCtx
 	e.packer.mask = e.BlockMask
 	raw := e.raw.Bytes()
+	if e.Cells != nil && encQuality != 100 && !e.Hybrid {
+		e.Cells.hand(raw, encQuality)
+	}
 	if e.BlockPredict {
 		// Predicted values (block_predict.go).
 		var err error

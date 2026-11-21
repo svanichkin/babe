@@ -1262,18 +1262,9 @@ func (s *encoderChannelScratch) squareCore(plane []uint8, stride, x0, y0, n int)
 func (s *encoderChannelScratch) square(plane []uint8, stride, x0, y0, n int, pw *bitWriter) (uint8, uint8, bool) {
 	fg, bg, pat, bits := s.squareCore(plane, stride, x0, y0, n)
 	if pat {
-		writeSquareMask(pw, bits, n)
+		s.writeMask(pw, bits, n)
 	}
 	return fg, bg, pat
-}
-
-// writeSquareMask writes squareCore's mask bits of an n x n block.
-func writeSquareMask(pw *bitWriter, bits uint64, n int) {
-	if n == 8 && smallBlock == 4 && macroBlock == 8 {
-		pw.writeBits(bits, 64)
-	} else {
-		writePatternComposite(pw, bits, n, n)
-	}
 }
 
 // pyr2Go fills the 2x2 blocks of rows r0 and r1 from block from: their
@@ -1353,15 +1344,22 @@ func encodeChannelBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, step 
 type encoderChannelScratch struct {
 	quantStep      int
 	solidThreshold int
-	wholeMacro     bool    // every macroblock whole (Encoder.BlockChroma)
-	lambda         float64 // two-tone blocks must pay this per bit (Encoder.BlockSolidLuma)
-	glyph          bool    // two-tone 8x8 blocks drawn by glyph tiles (Encoder.BlockGlyphs)
-	sizeBuf        bytes.Buffer
-	typeBuf        bytes.Buffer
-	patternBuf     bytes.Buffer
-	fgVals         []uint8
-	bgVals         []uint8
-	pyr            [3]blockStats // the plane's 2x2, 4x4 and 8x8 blocks (pyramid)
+	wholeMacro     bool // every macroblock whole (Encoder.BlockChroma)
+	// The palettes (block_palette.go): on, the channel's by kind, the
+	// stream rewritten, the scratch of its layout.
+	palOn       bool
+	palAdaptive bool
+	pal         [pkKinds]*palTab
+	palOut      []byte
+	palW        palWork
+	lambda      float64 // two-tone blocks must pay this per bit (Encoder.BlockSolidLuma)
+	glyph       bool    // two-tone 8x8 blocks drawn by glyph tiles (Encoder.BlockGlyphs)
+	sizeBuf     bytes.Buffer
+	typeBuf     bytes.Buffer
+	patternBuf  bytes.Buffer
+	fgVals      []uint8
+	bgVals      []uint8
+	pyr         [3]blockStats // the plane's 2x2, 4x4 and 8x8 blocks (pyramid)
 
 	// Merging (block_merge.go): on, and the share a channel's merge
 	// must take away; each macroblock's planned coding and merge state.
