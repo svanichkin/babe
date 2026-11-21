@@ -18,25 +18,13 @@ var bsm4SplitRate = 0.25
 var bsm4SplitK = 2.0
 
 type bsm4PlanNode struct {
-	gen   uint32 // the plan generation (tile) that decided this node
-	split bool
-	chere bool // the chroma of the subtree is coded at this node
-	dir   bool // split into top and bottom halves (else left and right)
-	tern  bool // a 1:2:1 split instead of halves
-	cost  float64
+	bsm4KeptNode         // the decisions: what coding reads
+	gen          uint32  // the plan generation (tile) that decided this node
+	classic      bool    // a hybrid cell, coded as the classic mode does
+	cost         float64 // the subtree's cost
 	// The tree and cost when the chroma is inherited from above: only
 	// luma decides.
-	costL   float64
-	splitL  bool
-	dirL    bool
-	ternL   bool
-	level   byte
-	clevel  [2]byte // joint chroma levels
-	btc     bool    // the leaf is two-tone
-	classic bool    // a hybrid cell, coded as the classic mode does
-	copy    bool    // video: the block copies the reference frame
-	copyMV  int8    // ... moved by the tile's shift copyMV-1 (0: not moved)
-	copyOff int8    // ... its luma offset, in copyOffStep
+	costL float64
 }
 
 // bsm4SplitDir lets square blocks choose the direction of their split.
@@ -882,7 +870,7 @@ func (c *bsm3Coder) plannedMVs(t int) {
 	if len(mvs) == 0 {
 		return
 	}
-	var nodes []bsm4PlanNode
+	var nodes tilePlan
 	if c.tilePlan != nil {
 		nodes = c.tilePlan
 	} else {
@@ -1356,16 +1344,35 @@ var bsm4ParallelPlan = true
 
 // tilePlan stores only reachable decisions, in the same preorder in which
 // splitNode emits them. No rectangle-key lookup is needed while coding.
-type tilePlan []bsm4PlanNode
+type tilePlan []bsm4KeptNode
+
+// bsm4KeptNode is what coding reads of a planned node: its decisions
+// without the costs that made them (14 bytes against the plan node's 40,
+// most of a large picture's memory at high qualities).
+type bsm4KeptNode struct {
+	split bool
+	chere bool // the chroma of the subtree is coded at this node
+	dir   bool // split into top and bottom halves (else left and right)
+	tern  bool // a 1:2:1 split instead of halves
+	// The tree when the chroma is inherited from above.
+	splitL, dirL, ternL bool
+	level               byte
+	clevel              [2]byte // joint chroma levels
+	btc                 bool    // the leaf is two-tone
+	copy                bool    // video: the block copies the reference frame
+	copyMV              int8    // ... moved by the tile's shift copyMV-1 (0: not moved)
+	copyOff             int8    // ... its luma offset, in copyOffStep
+}
 
 func (c *bsm3Coder) hasPlan() bool { return c.splitPlan != nil || c.tilePlan != nil }
 
-// planNode returns the plan's node index of the current tile.
-func (c *bsm3Coder) planNode(index int) *bsm4PlanNode {
+// planNode returns the decisions of the plan's node index of the current
+// tile.
+func (c *bsm3Coder) planNode(index int) *bsm4KeptNode {
 	if c.tilePlan != nil {
 		return &c.tilePlan[index]
 	}
-	return &c.splitPlan.nodes[index]
+	return &c.splitPlan.nodes[index].bsm4KeptNode
 }
 
 // keepPlan collects the nodes of the planned tile at (tx, ty) that coding
@@ -1380,8 +1387,8 @@ func (c *bsm3Coder) keepPlan(tx, ty int) tilePlan {
 			return
 		}
 		id := rectID(tx, ty, x, y, w, h)
-		nd := c.splitPlan.nodes[id]
-		out = append(out, nd)
+		nd := &c.splitPlan.nodes[id]
+		out = append(out, nd.bsm4KeptNode)
 		if nd.copy && !inherited {
 			return // copied: nothing below
 		}
@@ -1434,6 +1441,10 @@ var (
 	planArenaFree []*planArena
 )
 
+// planArenaKeepMax is the most nodes an arena given back is kept with (16
+// MB of nodes: video frames' arenas stay, a large picture's are freed).
+const planArenaKeepMax = 16 << 20 / 14
+
 func getPlanArena() *planArena {
 	planArenaMu.Lock()
 	defer planArenaMu.Unlock()
@@ -1450,7 +1461,9 @@ func putPlanArenas(as []*planArena) {
 	planArenaMu.Lock()
 	defer planArenaMu.Unlock()
 	for _, a := range as {
-		clear(a.nodes) // nothing to keep alive, but the next frame's are new
+		if cap(a.nodes) > planArenaKeepMax {
+			continue // a large picture's: not held for the next
+		}
 		a.nodes = a.nodes[:0]
 		planArenaFree = append(planArenaFree, a)
 	}

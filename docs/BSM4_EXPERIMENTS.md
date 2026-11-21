@@ -3279,3 +3279,34 @@ GB82 q80 272.3 → 264.6 ms, q90 324.7 → 321.5, q95 327.9 →323.9; Kodak q80
 354.4 → 355.7, q90 446.4 → 441.8, q95 454.1 → 443.2: within noise (the
 second GB82 round slower). Dropped (the user's call). Not tried: the
 bands' lists sized from their streams' lengths.
+
+### Memory at high qualities: kept plans of decisions only (2026-11-21)
+
+A 40 MP picture at q90-95 peaked at 4-7 GB. Most of it was the plans kept
+for coding (keepPlan): every reachable node of every tile copied whole
+(40 bytes, with the planning's costs and generation), in arenas grown by
+doubling and pooled for good after the picture. Now a kept node holds only
+the decisions coding reads (bsm4KeptNode, 14 bytes), embedded first in the
+planner's node (still 40 bytes) so that planNode returns a pointer either
+way, and an arena over 16 MB of nodes given back is freed rather than
+pooled (video frames' arenas stay). A first version that copied the
+decisions at every planNode call measured 0-2% slower on Kodak and GB82
+under load 11-17 and was reworked. The files the same bit for bit (59
+pictures, Kodak, GB82, GB82-SC, q10-95; the call's Smooth video q20-40;
+amd64 under Rosetta).
+
+A 13x9 mosaic of GB82 (7488x5184, 38.8 MP), coding, two rounds in turn
+(load 10-16):
+
+| | peak RSS | heap in use at peak | time |
+|---|---|---|---|
+| q90 | 4046 / 6983 → 3248 / 3210 MB | 7477 / 7640 → 2988 / 3014 MB | 4.6 / 3.6 → 3.0 / 2.9 s |
+| q95 | 6330 / 5942 → 2682 / 2634 MB | 6198 / 5662 → 2481 / 2560 MB | 2.5 / 2.6 → 2.4 / 2.4 s |
+
+(0.3 GB of it the mosaic itself.) Coding Kodak and GB82, sum of best of 5,
+best of two rounds: with HEAD first the new looked 0-4.5% slower (load 6
+rising to 10); with the new first (load 5.1-7.5) it was 0.5-1.2% faster
+except GB82 q20 (+1.4%): GB82 q20 126.5 → 128.3 ms, q60 333.0 → 329.4,
+q90 563.7 → 561.0, q95 498.8 → 494.1; Kodak q20 152.6 → 152.8, q60 439.3
+→ 433.9, q90 771.0 → 766.9, q95 682.8 → 677.8. The same speed: the order
+decided. Kept (the user's call).
