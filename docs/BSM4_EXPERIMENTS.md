@@ -3479,3 +3479,22 @@ frames q50-80 -1.0 to -2.2% (median), -smooth GB82 q20-90 -0.1 to +1.2%
 -smooth -0.3 to +0.2% (it hands over RGBA). Kept (the user's call); the
 display in BabeCam through Core Video is still to do.
 
+### The classic mode's chroma at 4:2:0: an estimate (2026-11-21, dropped)
+
+As JPEG: Cb and Cr halved (2x2 means), coded as a half-size picture of
+flat luma (its flat luma's bytes taken off), decoded and enlarged
+bilinearly (samples at their 2x2 blocks' centres), the luma as now
+(tests/tmp/c420: classic's own q15-99 step 3, 4 camera frames 352x288 and
+24 Kodak pictures; luma and chroma PSNR against the RGB, at the same bits a
+pixel against the classic as now, its chroma blurred r2). The chroma
+halved at the same quality: luma +0.1-0.7 dB, chroma -1.2 to -4.7 dB
+(camera frames 3-6 KB -3.4 to -4.7). Coded at q+10, +20, +30 and blurred r1
+or r2 on the half grid before enlarging: the luma's gain goes to 0 as the
+chroma's loss shrinks; camera frames 3-6 KB chroma -1.9 to +0.3, Kodak
+0.5-2 bpp -0.1 to -2.4; only camera frames at 9.5-12 KB with the chroma at
+q+20 gain (+2.2-2.7 dB, luma +0.1). JPEG gains from 4:2:0 because its
+chroma blocks are DCTs, smooth within (a few coefficients); a classic
+block is one value, an 8x8 block on the half grid a flat 16x16 patch, and
+the chroma blur (above) already smooths the full one. Not worth a format
+change (and Say's protocol). Dropped (the user's call).
+
