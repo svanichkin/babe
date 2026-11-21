@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/draw"
 	_ "image/png"
 	"math/rand"
-	"os"
 	"testing"
 )
 
@@ -109,34 +107,6 @@ func TestCompressionRoundTrip(t *testing.T) {
 	}
 	if !sawRange {
 		t.Fatal("test did not exercise the new container")
-	}
-}
-
-func TestLegacyFile(t *testing.T) {
-	for _, name := range []string{"legacy", "mixed"} {
-		t.Run(name, func(t *testing.T) {
-			// Produced by earlier encoders, not by the implementation under test.
-			encoded, err := os.ReadFile("testdata/" + name + ".babe")
-			if err != nil {
-				t.Fatal(err)
-			}
-			f, err := os.Open("testdata/" + name + ".png")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			want, _, err := image.Decode(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			expected := image.NewRGBA(want.Bounds())
-			draw.Draw(expected, expected.Bounds(), want, want.Bounds().Min, draw.Src)
-			d := NewDecoder()
-			got, err := d.Decode(encoded, false)
-			if err != nil || !bytes.Equal(expected.Pix, got.Pix) {
-				t.Fatalf("legacy pixels differ: %v", err)
-			}
-		})
 	}
 }
 

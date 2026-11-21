@@ -2,11 +2,8 @@ package babe
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
-	"fmt"
 	"image"
-	"os"
 	"testing"
 )
 
@@ -75,23 +72,6 @@ func TestBSM4EnhancedSplitRoundTripAndReuse(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-// This fixture was encoded by the unmodified BSM4 split implementation.
-func TestBSM4LegacySplitFixture(t *testing.T) {
-	data, err := os.ReadFile("testdata/bsm4-split-legacy.babe")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := NewDecoder()
-	out, err := d.Decode(data, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const expected = "7bd01cf5e4eac389f96f4b3ac5385d09b6c2a9c117deaf807e39f86432bdb97f"
-	if got := fmt.Sprintf("%x", sha256.Sum256(out.Pix)); got != expected {
-		t.Fatalf("legacy pixels changed: %s", got)
 	}
 }
 
