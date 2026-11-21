@@ -1,5 +1,7 @@
 //go:build darwin && cgo
 #import <AppKit/AppKit.h>
+#import <CoreImage/CoreImage.h>
+#import <CoreVideo/CoreVideo.h>
 #import <stdatomic.h>
 #import <string.h>
 
@@ -243,6 +245,59 @@ void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frame
         if (view) {
             NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];
             [image addRepresentation:bitmap];
+            view.image = image;
+            metrics.stringValue = text;
+        }
+        atomic_store(&publishing,0);
+    });
+}
+// metricsText is the line under the picture.
+static NSString *metricsText(double fps,double frameB,double rateB,double ssim,double psnr,double cpu,int q,int w,int h,const char *name,const char *net) {
+    NSString *text = [NSString stringWithFormat:@"%@  ·  %.1f FPS  |  кадр в среднем %@  |  передаётся %@/с\nSSIM %.1f%%  |  PSNR %.1f дБ  |  CPU %.0f%% из %ld%%  ·  %d × %d  ·  q%d",
+        [NSString stringWithUTF8String:name],fps,bytesText(frameB),bytesText(rateB),100*ssim,psnr,cpu,(long)(100*NSProcessInfo.processInfo.activeProcessorCount),w,h,q];
+    if (net[0]) text = [text stringByAppendingFormat:@"\n%@",[NSString stringWithUTF8String:net]];
+    return text;
+}
+static CVPixelBufferPoolRef yccPool;
+static int yccPoolW, yccPoolH;
+// uiPublishYCC shows a frame of Y, Cb, Cr planes (4:4:4, full range, BT.601
+// as JFIF: the decoder's DecodeNative) without converting it here: copied
+// into a Core Video buffer (Y, then Cb and Cr interleaved) that Core Image
+// draws, the GPU converting as it draws. Dropped as uiPublish's.
+void uiPublishYCC(const uint8_t *py,const uint8_t *pcb,const uint8_t *pcr,int w,int h,int ystride,int cstride,double fps,double frameB,double rateB,double ssim,double psnr,double cpu,int q,const char *name,const char *net) {
+    if (atomic_exchange(&publishing,1)) return;
+    if (!yccPool || yccPoolW != w || yccPoolH != h) {
+        if (yccPool) CVPixelBufferPoolRelease(yccPool);
+        NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_444YpCbCr8BiPlanarFullRange),
+            (id)kCVPixelBufferWidthKey:@(w),(id)kCVPixelBufferHeightKey:@(h),(id)kCVPixelBufferIOSurfacePropertiesKey:@{}};
+        yccPool = NULL;
+        if (CVPixelBufferPoolCreate(NULL,NULL,(__bridge CFDictionaryRef)attrs,&yccPool) != kCVReturnSuccess) { atomic_store(&publishing,0); return; }
+        yccPoolW = w; yccPoolH = h;
+    }
+    CVPixelBufferRef pb = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(NULL,yccPool,&pb) != kCVReturnSuccess) { atomic_store(&publishing,0); return; }
+    CVBufferSetAttachment(pb,kCVImageBufferYCbCrMatrixKey,kCVImageBufferYCbCrMatrix_ITU_R_601_4,kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(pb,kCVImageBufferColorPrimariesKey,kCVImageBufferColorPrimaries_ITU_R_709_2,kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(pb,kCVImageBufferTransferFunctionKey,kCVImageBufferTransferFunction_sRGB,kCVAttachmentMode_ShouldPropagate);
+    CVPixelBufferLockBaseAddress(pb,0);
+    uint8_t *Y = CVPixelBufferGetBaseAddressOfPlane(pb,0), *C = CVPixelBufferGetBaseAddressOfPlane(pb,1);
+    size_t ys = CVPixelBufferGetBytesPerRowOfPlane(pb,0), cs = CVPixelBufferGetBytesPerRowOfPlane(pb,1);
+    for (int y=0;y<h;y++) {
+        memcpy(Y+y*ys,py+(size_t)y*ystride,(size_t)w);
+        const uint8_t *b = pcb+(size_t)y*cstride, *r = pcr+(size_t)y*cstride;
+        uint8_t *c = C+y*cs;
+        for (int x=0;x<w;x++) { c[2*x]=b[x]; c[2*x+1]=r[x]; }
+    }
+    CVPixelBufferUnlockBaseAddress(pb,0);
+    CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
+    CVPixelBufferRelease(pb);
+    if (!ci) { atomic_store(&publishing,0); return; }
+    NSCIImageRep *rep = [NSCIImageRep imageRepWithCIImage:ci];
+    NSString *text = metricsText(fps,frameB,rateB,ssim,psnr,cpu,q,w,h,name,net);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (view) {
+            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];
+            [image addRepresentation:rep];
             view.image = image;
             metrics.stringValue = text;
         }

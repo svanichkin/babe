@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc -fblocks
-#cgo LDFLAGS: -framework AppKit -framework Foundation
+#cgo LDFLAGS: -framework AppKit -framework Foundation -framework CoreImage -framework CoreVideo
 #include <stdint.h>
 #include <stdlib.h>
 #include <libproc.h>
@@ -30,6 +30,7 @@ void uiAddNetwork(const char*);
 int uiGlyphs(void);
 void uiAddCodec(const char*);
 void uiPublish(const uint8_t*,int,int,int,double,double,double,double,double,double,int,const char*,const char*);
+void uiPublishYCC(const uint8_t*,const uint8_t*,const uint8_t*,int,int,int,int,double,double,double,double,double,double,int,const char*,const char*);
 void uiError(const char*);
 */
 import "C"
@@ -37,6 +38,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/svanichkin/gocam"
+	"image"
 	"os"
 	"runtime"
 	"syscall"
@@ -146,6 +148,30 @@ func capture(ctx context.Context, p *processor) {
 				data, fw, fh = shrinkPacked(f.Data, f.Width, f.Height, scaleWas, &scaled)
 			}
 			q := int(C.uiQuality())
+			if gq, fc := int(C.uiGlyphs()), int(C.uiFilter()); gq < 0 && fc == 0 {
+				// Babe's pictures as their decoder holds them: planes
+				// the window's GPU converts as it draws.
+				pic, size, native, err := p.processNative(data, fw, fh, q)
+				if native && err == nil {
+					if ycc, ok := pic.(*image.YCbCr); ok {
+						if glyphsWas {
+							glyphsWas, m = false, meter{}
+						}
+						filterChoice = 0
+						w, h := ycc.Rect.Dx(), ycc.Rect.Dy()
+						ssim, mse, measured := p.measureY(ycc.Y, ycc.YStride, w, h)
+						now := time.Now()
+						m.add(now, size, ssim, mse, measured)
+						cpu.update(now, p.childPIDs())
+						name := C.CString(p.codecName())
+						net := C.CString(p.netStatus())
+						C.uiPublishYCC((*C.uint8_t)(unsafe.Pointer(&ycc.Y[0])), (*C.uint8_t)(unsafe.Pointer(&ycc.Cb[0])), (*C.uint8_t)(unsafe.Pointer(&ycc.Cr[0])), C.int(w), C.int(h), C.int(ycc.YStride), C.int(ycc.CStride), C.double(m.fps), C.double(m.frameB), C.double(m.rateB), C.double(m.ssim), C.double(m.psnr), C.double(cpu.load), C.int(q), name, net)
+						C.free(unsafe.Pointer(name))
+						C.free(unsafe.Pointer(net))
+						continue
+					}
+				}
+			}
 			im, size, err := p.process(data, fw, fh, q)
 			if err != nil {
 				// A codec's failure (a missing program) leaves the others usable.

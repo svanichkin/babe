@@ -85,6 +85,21 @@ func newBabe(label string, smooth, textNN bool) *babeCodec {
 
 func (c *babeCodec) name() string { return c.label }
 
+// runNative is run with the picture as the decoder holds it
+// (Decoder.DecodeNative): Y, Cb and Cr planes the window's GPU converts as
+// it draws, or the RGBA. Either is the decoder's own until its next frame.
+func (c *babeCodec) runNative(frame *image.YCbCr, q int) (image.Image, int, error) {
+	if c.smooth {
+		splitSwitches.apply(c.enc, c.dec)
+	}
+	b, err := c.enc.Encode(frame, q, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	im, err := c.dec.DecodeNative(b)
+	return im, len(b), err
+}
+
 func (c *babeCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
 	if c.smooth {
 		splitSwitches.apply(c.enc, c.dec)
