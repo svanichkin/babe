@@ -52,6 +52,9 @@ type Decoder struct {
 	ycc                 image.YCbCr
 	yccBuf              [3][]byte
 	yccGrey             []byte
+	blockVideo          bool      // the block mode's video: no rhombi (block_rhomb.go)
+	rhombSrc            [3][]byte // the planes as decoded (block_rhomb.go)
+	blockKinds          []byte    // the luma's block sizes by 4x4 cell (block_rhomb.go)
 
 	// ChromaBlur sets the radius of the box blurring the decoded chroma of
 	// error-split (BSM4) images, whose coarse levels leave coloured

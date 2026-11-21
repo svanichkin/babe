@@ -18,6 +18,28 @@ type channelStreams struct {
 	blockCount         int
 	size, typ, pattern bitReader
 	fg, bg             deltaStream
+	kinds              []byte // the luma's block sizes by 4x4 cell (block_rhomb.go), nil: not kept
+	kw                 int    // kinds' row
+}
+
+// mark records the s x s block at (x, y) in cs.kinds: by 4x4 cell its size
+// (8 for 8 and more, 4, 2 for smaller).
+func (cs *channelStreams) mark(x, y, s int) {
+	if cs.kinds == nil {
+		return
+	}
+	if s < 4 {
+		cs.kinds[(y/4)*cs.kw+x/4] = 2
+		return
+	}
+	v := byte(min(8, s))
+	for cy := y / 4; cy < (y+s+3)/4; cy++ {
+		for cx := x / 4; cx < min(cs.kw, (x+s+3)/4); cx++ {
+			if i := cy*cs.kw + cx; i < len(cs.kinds) {
+				cs.kinds[i] = v
+			}
+		}
+	}
 }
 
 // parseChannel reads the streams of a block channel's segment data.
@@ -108,6 +130,7 @@ var nibMask = func() (t [16]uint32) {
 // before: decodeChannelToPlane).
 func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
 	t := cs.typ.readBitFast()
+	cs.mark(x, y, s)
 	fg := cs.fg.nextFast()
 	o := y*w + x
 	if o < 0 || o+(s-1)*w+s > len(plane) {
@@ -221,6 +244,7 @@ func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead 
 					cs.typ.readBitFast()
 					v := cs.fg.nextFast()
 					s := 2 * l
+					cs.mark(mx, my, s)
 					if my+s > fullH || mx+s > fullW {
 						return 0, fmt.Errorf("decodeChannel: index out of range")
 					}
@@ -284,10 +308,14 @@ func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead 
 // lossless 2x2 macroblocks of 1x1 blocks: decodeQuadImage's); merged: the
 // payload's flat macroblocks merged (block_merge.go), each merged group
 // filled at once.
-func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool) error {
+func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kinds []byte) error {
 	cs, err := parseChannel(data)
 	if err != nil {
 		return err
+	}
+	if kinds != nil {
+		cs.kinds, cs.kw = kinds, (w+3)/4
+		clear(kinds)
 	}
 	w4, h4 := (w/smallBlock)*smallBlock, (h/smallBlock)*smallBlock
 	fullW, fullH := (w4/macroBlock)*macroBlock, (h4/macroBlock)*macroBlock
@@ -341,6 +369,7 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool) erro
 					cs.typ.readBitFast()
 					v := cs.fg.nextFast()
 					s := l * macroBlock
+					cs.mark(mx, my, s)
 					for r := my; r < my+s; r++ {
 						row := plane[r*w+mx : r*w+mx+s]
 						for i := range row {
@@ -427,11 +456,18 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged bool, pi
 		}
 	}
 	var errs [3]error
+	if !d.blockVideo && macroBlock >= 4 {
+		d.blockKinds = grow(d.blockKinds, ((w+3)/4)*((h+3)/4))
+	}
 	runParallel(3, d.Parallel, func(c int) {
 		if segs[c] == nil {
 			return
 		}
-		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged); errs[c] != nil {
+		var kinds []byte
+		if c == 0 && !d.blockVideo && macroBlock >= 4 {
+			kinds = d.blockKinds
+		}
+		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged, kinds); errs[c] != nil {
 			return
 		}
 		if c > 0 && r > 0 {
@@ -442,6 +478,14 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged bool, pi
 		if err != nil {
 			return err
 		}
+	}
+	if !d.blockVideo && macroBlock >= 4 {
+		// The corners' rhombi (block_rhomb.go).
+		var pcb, pcr []byte
+		if segs[1] != nil && segs[2] != nil {
+			pcb, pcr = cb, cr
+		}
+		d.blockRhombi(y, pcb, pcr, d.blockKinds, w, h)
 	}
 	if d.yccWanted {
 		d.setYCC(y, cb, cr, w, w, w, h) // DecodeNative: no conversion
