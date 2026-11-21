@@ -700,6 +700,9 @@ func channelMacroSpread(stride, height int) int32 {
 	return spread
 }
 
+// Encode codes img at quality (0-100). The classic mode's file is the
+// Encoder's own buffer, valid only until its next Encode (a camera's frames
+// coded without an allocation each): copy it to keep it longer.
 func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, error) {
 	chromaQ := e.ClassicChromaQ
 	if e.ClassicLadder && !e.SparseCorners && !e.LargeGradients && !e.Hybrid && e.ClassicSay == 0 && e.ClassicDown <= 1 && quality >= 0 && quality < 100 {
