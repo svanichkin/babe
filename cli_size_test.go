@@ -11,7 +11,7 @@ func TestCLIFlags(t *testing.T) {
 		}
 	}
 	for _, decoding := range []bool{false, true} {
-		if err := validateCLIFlags([]string{"-smooth", "-glyphs-only"}, decoding); err != nil {
+		if err := validateCLIFlags([]string{"-nograin", "-glyphs-only"}, decoding); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,5 +1,5 @@
 // Command labeltextmap labels the text network's training cells by the
-// codec itself (classic.TextNNCellCosts).
+// codec itself (babe.TextNNCellCosts).
 package main
 
 import (
@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/svanichkin/Babe/classic"
 	"github.com/svanichkin/Babe/internal/textmap"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 // labeltextmap -out file -q 16,32 img[:jpegQ][:inv]...: per image (as given, or
@@ -88,19 +88,19 @@ func main() {
 			cw, ch := (w+7)/8, (h+7)/8
 			vote := make([]int, cw*ch)
 			for _, q := range qv {
-				m, err := classic.TextNNCellCosts(img, q, true)
+				m, err := babe.TextNNCellCosts(img, q, true)
 				if err != nil {
 					panic(err)
 				}
-				t, err := classic.TextNNCellCosts(img, q, false)
+				t, err := babe.TextNNCellCosts(img, q, false)
 				if err != nil {
 					panic(err)
 				}
-				lo, err := classic.TextNNCellCosts(img, max(0, q-6), false)
+				lo, err := babe.TextNNCellCosts(img, max(0, q-6), false)
 				if err != nil {
 					panic(err)
 				}
-				hi, err := classic.TextNNCellCosts(img, q+6, false)
+				hi, err := babe.TextNNCellCosts(img, q+6, false)
 				if err != nil {
 					panic(err)
 				}

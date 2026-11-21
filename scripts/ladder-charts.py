@@ -1,23 +1,47 @@
 #!/usr/bin/env python3
-"""Charts of cmd/laddercurves' CSV as SVG files (no dependencies).
+"""Charts of cmd/laddercurves' or cmd/videocurves' CSV as SVG files (no
+dependencies).
 
-    python3 scripts/ladder-charts.py curves.csv docs/charts
+    python3 scripts/ladder-charts.py curves.csv docs/charts [-what TEXT] [-size WxH]
+    python3 scripts/ladder-charts.py video.csv docs/charts/video -video [-what TEXT]
 
-Writes rd-psnr.svg, rd-ssim.svg, size-q.svg, encode-q.svg and decode-q.svg.
+Pictures: rd-psnr.svg, rd-ssim.svg, size-q.svg, encode-q.svg and
+decode-q.svg; -what names the pictures (default "camera frames"), -size
+their size (default 352×288). Video (-video): rd-psnr.svg and rd-ssim.svg
+by kbit/s at 30 frames a second, encode.svg and decode.svg (ms a frame by
+kbit/s).
 """
 import csv
 import math
 import sys
 
-SRC, OUT = sys.argv[1], sys.argv[2]
+args = sys.argv[1:]
+SRC, OUT = args[0], args[1]
+VIDEO = "-video" in args
+
+
+def opt(name, default):
+    return args[args.index(name) + 1] if name in args else default
+
+
+SIZE = opt("-size", "352×288")
+WHAT = opt("-what", "a recorded call, 300 frames" if VIDEO else "camera frames")
 rows = list(csv.DictReader(open(SRC)))
-ORDER = ["Babe classic + Say", "Babe smooth", "JPEG"]
-COL = {"Babe classic + Say": "#2a78d6", "Babe smooth": "#1baf7a", "JPEG": "#eda100"}
-MARK = {"Babe classic + Say": "circle", "Babe smooth": "triangle", "JPEG": "diamond"}
+ORDER = list(dict.fromkeys(r["codec"] for r in rows))
+# Fixed hues by codec (the reference palette's slots), the rest in slot order.
+FIXED = {"Babe block + text": "#2a78d6", "Babe block video": "#2a78d6", "Babe split": "#1baf7a",
+         "Babe split video": "#1baf7a", "JPEG": "#eda100", "x264": "#eda100", "x265": "#eb6834",
+         "VP9": "#6250d6", "AV1": "#e34948"}
+SPARE = ["#e87ba4", "#008300", "#52514e"]
+COL, MARK = {}, {}
+SHAPES = ["circle", "triangle", "diamond", "square", "triangle-down", "cross"]
+for i, c in enumerate(ORDER):
+    COL[c] = FIXED.get(c) or SPARE[i % len(SPARE)]
+    MARK[c] = SHAPES[i % len(SHAPES)]
 DATA = {c: [r for r in rows if r["codec"] == c] for c in ORDER}
 FONT = 'font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif"'
 INK, INK2, INK3, GRID, SURF = "#1f2328", "#4b5563", "#6b7280", "#e5e7eb", "#ffffff"
-LOSSLESS = 99  # laddercurves' PSNR of an exact picture
+LOSSLESS = 99  # the tools' PSNR of an exact picture
 
 
 def marker(kind, x, y, c, r=4.5):
@@ -26,6 +50,15 @@ def marker(kind, x, y, c, r=4.5):
     if kind == "triangle":
         return (f'<polygon points="{x:.1f},{y-r-1:.1f} {x+r+0.5:.1f},{y+r:.1f} {x-r-0.5:.1f},{y+r:.1f}" '
                 f'fill="{c}" stroke="{SURF}" stroke-width="1.5"/>')
+    if kind == "square":
+        return (f'<rect x="{x-r+0.5:.1f}" y="{y-r+0.5:.1f}" width="{2*r-1:.1f}" height="{2*r-1:.1f}" '
+                f'fill="{c}" stroke="{SURF}" stroke-width="1.5"/>')
+    if kind == "triangle-down":
+        return (f'<polygon points="{x:.1f},{y+r+1:.1f} {x+r+0.5:.1f},{y-r:.1f} {x-r-0.5:.1f},{y-r:.1f}" '
+                f'fill="{c}" stroke="{SURF}" stroke-width="1.5"/>')
+    if kind == "cross":
+        return (f'<path d="M{x-r:.1f},{y-r:.1f}L{x+r:.1f},{y+r:.1f}M{x+r:.1f},{y-r:.1f}L{x-r:.1f},{y+r:.1f}" '
+                f'stroke="{c}" stroke-width="3" stroke-linecap="round"/>')
     return (f'<polygon points="{x:.1f},{y-r-1:.1f} {x+r+1:.1f},{y:.1f} {x:.1f},{y+r+1:.1f} {x-r-1:.1f},{y:.1f}" '
             f'fill="{c}" stroke="{SURF}" stroke-width="1.5"/>')
 
@@ -54,7 +87,7 @@ def chart(name, title, sub, fx, fy, xlog, ylog, xr, yr, xticks, yticks, xlabel, 
         o.append(f'<line x1="{lx}" y1="88" x2="{lx+24}" y2="88" stroke="{COL[c]}" stroke-width="2"/>')
         o.append(marker(MARK[c], lx + 12, 88, COL[c]))
         o.append(f'<text x="{lx+32}" y="92" {FONT} font-size="13" fill="{INK2}">{c}</text>')
-        lx += 32 + 7 * len(c) + 28
+        lx += 32 + 7 * len(c) + 22
     yticks = [t for t in yticks if yr[0] <= t[0] <= yr[1]]
     xticks = [t for t in xticks if xr[0] <= t[0] <= xr[1]]
     for v, lab in yticks:
@@ -95,29 +128,59 @@ def size_label(v):
 
 Q = lambda r: int(r["q"])
 BYTES = lambda r: float(r["bytes"])
-SIZE_T = [(v, size_label(v)) for v in (200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000)]
+PSNR = lambda r: min(80.0, float(r["psnr"])) if float(r["psnr"]) < LOSSLESS else 80.0
+SSIM = lambda r: float(r["ssim"])
 Q_T = [(v, f"q{v}") for v in range(0, 101, 10)]
-TIME_T = [(v, f"{v:g}") for v in (0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10)]
-SUB = "352×288 camera frames (4:2:0), mean of the frames, luma against the frame in RGB."
-lo = min(BYTES(r) for r in rows) * 0.8
-hi = max(BYTES(r) for r in rows) * 1.25
-chart("rd-psnr", "Quality by size: PSNR (higher and further left is better)",
-      SUB + " Lossless at the top (∞).",
-      BYTES, lambda r: min(80.0, float(r["psnr"])) if float(r["psnr"]) < LOSSLESS else 80.0,
-      True, False, (lo, hi), (20, 80), SIZE_T, [(v, str(v)) for v in range(20, 71, 10)] + [(80, "∞")],
-      "frame size (log scale, 1 KB = 1000 bytes)", "PSNR, dB")
-chart("rd-ssim", "Quality by size: SSIM (higher and further left is better)", SUB,
-      BYTES, lambda r: float(r["ssim"]), True, False, (lo, hi), (0.7, 1.0), SIZE_T,
-      [(v / 100, f"{v/100:.2f}") for v in range(70, 101, 5)],
-      "frame size (log scale, 1 KB = 1000 bytes)", "SSIM")
-chart("size-q", "Frame size by quality", SUB,
-      Q, BYTES, False, True, (0, 100), (lo, hi), Q_T, SIZE_T,
-      "quality q", "frame size (log scale)")
-tmin = min(min(float(r["enc_ms"]), float(r["dec_ms"])) for r in rows) * 0.8
-tmax = max(max(float(r["enc_ms"]), float(r["dec_ms"])) for r in rows) * 1.25
-TT = [t for t in TIME_T if tmin <= t[0] <= tmax]
-TSUB = "Milliseconds a 352×288 frame, the best of the runs, log scale. Lower is faster."
-chart("encode-q", "Encoding time by quality", TSUB,
-      Q, lambda r: float(r["enc_ms"]), False, True, (0, 100), (tmin, tmax), Q_T, TT, "quality q", "ms per frame")
-chart("decode-q", "Decoding time by quality", TSUB,
-      Q, lambda r: float(r["dec_ms"]), False, True, (0, 100), (tmin, tmax), Q_T, TT, "quality q", "ms per frame")
+TIME_T = [(v, f"{v:g}") for v in (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50)]
+
+
+def span(vals, lo_k=0.8, hi_k=1.25):
+    return min(vals) * lo_k, max(vals) * hi_k
+
+
+def ticks_in(ts, r):
+    return [t for t in ts if r[0] <= t[0] <= r[1]]
+
+
+if VIDEO:
+    KBPS = lambda r: float(r["bytes"]) * 8 * 30 / 1000
+    rate = span([KBPS(r) for r in rows if KBPS(r) > 0])
+    RATE_T = [(v, f"{v:g}") for v in (2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000)]
+    SUB = f"{WHAT[0].upper() + WHAT[1:]} of {SIZE} (4:2:0); luma of the frames shown against the camera's, mean of the frames."
+    pmin = max(10, math.floor(min(PSNR(r) for r in rows) / 5) * 5)
+    pmax = min(80, math.ceil(max(PSNR(r) for r in rows) / 5) * 5)
+    smin = max(0.5, math.floor(min(SSIM(r) for r in rows) * 20) / 20)
+    chart("rd-psnr", "Quality by bitrate: PSNR (higher and further left is better)", SUB,
+          KBPS, PSNR, True, False, rate, (pmin, pmax), RATE_T, [(v, str(v)) for v in range(pmin, pmax + 1, 5)],
+          "kbit/s at 30 frames a second (log scale)", "PSNR, dB")
+    chart("rd-ssim", "Quality by bitrate: SSIM (higher and further left is better)", SUB,
+          KBPS, SSIM, True, False, rate, (smin, 1.0), RATE_T,
+          [(v / 100, f"{v/100:.2f}") for v in range(int(smin * 100), 101, 5)],
+          "kbit/s at 30 frames a second (log scale)", "SSIM")
+    t = span([float(r[k]) for r in rows for k in ("enc_ms", "dec_ms") if float(r[k]) > 0])
+    TSUB = f"CPU milliseconds a {SIZE} frame in one thread, log scale; lower is faster (ffmpeg less its raw I/O)."
+    chart("encode", "Encoding time by bitrate", TSUB, KBPS, lambda r: max(float(r["enc_ms"]), t[0]),
+          True, True, rate, t, RATE_T, ticks_in(TIME_T, t), "kbit/s at 30 frames a second (log scale)", "ms per frame")
+    chart("decode", "Decoding time by bitrate", TSUB, KBPS, lambda r: max(float(r["dec_ms"]), t[0]),
+          True, True, rate, t, RATE_T, ticks_in(TIME_T, t), "kbit/s at 30 frames a second (log scale)", "ms per frame")
+else:
+    SIZE_T = [(v, size_label(v)) for v in (200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000)]
+    SUB = f"{SIZE} {WHAT} (4:2:0), mean of the pictures, luma against the picture in RGB."
+    lo, hi = span([BYTES(r) for r in rows])
+    chart("rd-psnr", "Quality by size: PSNR (higher and further left is better)",
+          SUB + " Lossless at the top (∞).",
+          BYTES, PSNR, True, False, (lo, hi), (20, 80), SIZE_T, [(v, str(v)) for v in range(20, 71, 10)] + [(80, "∞")],
+          "picture size (log scale, 1 KB = 1000 bytes)", "PSNR, dB")
+    chart("rd-ssim", "Quality by size: SSIM (higher and further left is better)", SUB,
+          BYTES, SSIM, True, False, (lo, hi), (0.7, 1.0), SIZE_T,
+          [(v / 100, f"{v/100:.2f}") for v in range(70, 101, 5)],
+          "picture size (log scale, 1 KB = 1000 bytes)", "SSIM")
+    chart("size-q", "Picture size by quality", SUB,
+          Q, BYTES, False, True, (0, 100), (lo, hi), Q_T, SIZE_T,
+          "quality q", "picture size (log scale)")
+    t = span([float(r[k]) for r in rows for k in ("enc_ms", "dec_ms")])
+    TSUB = f"Milliseconds a {SIZE} picture, the best of the runs, log scale. Lower is faster."
+    chart("encode-q", "Encoding time by quality", TSUB,
+          Q, lambda r: float(r["enc_ms"]), False, True, (0, 100), t, Q_T, ticks_in(TIME_T, t), "quality q", "ms per picture")
+    chart("decode-q", "Decoding time by quality", TSUB,
+          Q, lambda r: float(r["dec_ms"]), False, True, (0, 100), t, Q_T, ticks_in(TIME_T, t), "quality q", "ms per picture")

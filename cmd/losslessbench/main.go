@@ -15,7 +15,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 	"github.com/xfmoulet/qoi"
 )
 
@@ -32,15 +32,11 @@ func main() {
 
 func run(op, codec, input, output string) error {
 	quality := 100
-	glyphMinSize := 0
 	if name, value, ok := strings.Cut(codec, ":"); ok {
 		var err error
 		quality, err = strconv.Atoi(value)
-		if err != nil || quality < 0 || quality > 100 || (name != "babe" && name != "babe-cornerdata" && name != "babe-glyphs" && name != "babe-sparse" && name != "babe-dither" && name != "babe-pattern2" && name != "babe-combined" && name != "jpeg") {
+		if err != nil || quality < 0 || quality > 100 || (name != "babe" && name != "babe-split" && name != "jpeg") {
 			return fmt.Errorf("invalid codec quality %q", codec)
-		}
-		if name == "babe-glyphs" {
-			glyphMinSize = quality
 		}
 		codec = name
 	}
@@ -66,44 +62,11 @@ func run(op, codec, input, output string) error {
 		img, err = readPPM(f)
 	case "decode":
 		switch codec {
-		case "babe":
+		case "babe", "babe-split":
 			var data []byte
 			data, err = io.ReadAll(f)
 			if err == nil {
-				img, err = classic.NewDecoder().Decode(data, false)
-			}
-		case "babe-corners":
-			var data []byte
-			data, err = io.ReadAll(f)
-			if err == nil {
-				decoder := classic.NewDecoder()
-				decoder.CornerGradient = true
-				img, err = decoder.Decode(data, false)
-			}
-		case "babe-glyphs":
-			var data []byte
-			data, err = io.ReadAll(f)
-			if err == nil {
-				decoder := classic.NewDecoder()
-				decoder.GlyphBlend = true
-				decoder.GlyphMinSize = glyphMinSize
-				img, err = decoder.Decode(data, false)
-			}
-		case "babe-dither2":
-			var data []byte
-			data, err = io.ReadAll(f)
-			if err == nil {
-				decoder := classic.NewDecoder()
-				decoder.Dither2 = true
-				img, err = decoder.Decode(data, false)
-			}
-		case "babe-dither3":
-			var data []byte
-			data, err = io.ReadAll(f)
-			if err == nil {
-				decoder := classic.NewDecoder()
-				decoder.Dither3 = true
-				img, err = decoder.Decode(data, false)
+				img, err = babe.NewDecoder().Decode(data, false)
 			}
 		case "qoi":
 			img, err = qoi.Decode(f)
@@ -130,16 +93,10 @@ func run(op, codec, input, output string) error {
 	} else {
 		switch codec {
 		case "babe":
-			err = classic.NewEncoder().EncodeTo(out, img, quality, false)
-		case "babe-cornerdata":
-			encoder := classic.NewEncoder()
-			encoder.CornerData = true
-			err = encoder.EncodeTo(out, img, quality, false)
-		case "babe-sparse", "babe-dither", "babe-pattern2", "babe-combined":
-			encoder := classic.NewEncoder()
-			encoder.SparseCorners = true
-			encoder.DitherPatterns = codec == "babe-dither" || codec == "babe-combined"
-			encoder.SimplifyPatterns = codec == "babe-pattern2" || codec == "babe-combined"
+			err = babe.NewEncoder().EncodeTo(out, img, quality, false)
+		case "babe-split":
+			encoder := babe.NewEncoder()
+			encoder.Mode = babe.ModeSplit
 			err = encoder.EncodeTo(out, img, quality, false)
 		case "jpeg":
 			err = jpeg.Encode(out, img, &jpeg.Options{Quality: quality})

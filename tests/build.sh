@@ -4,7 +4,8 @@
 #   tests/bin/new  - from the working tree, with what is not committed;
 #   tests/bin/head - from REF (default HEAD) in the worktree tests/.wt.
 # Both sides get the working tree's tests/, so the tools are the same and
-# only the codec differs.
+# only the codec differs; OWN=1 builds REF with its own tests/ (when the
+# working tree's no longer build against REF's codec, as after a rename).
 set -e
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -17,7 +18,9 @@ if [ ! -d "$wt" ]; then
 fi
 git -C "$wt" checkout -q -f --detach "$ref"
 git -C "$wt" clean -qfd -- tests
-rsync -a --delete --exclude /bin --exclude /.wt "$root/tests/" "$wt/tests/"
+if [ "$OWN" != 1 ]; then
+	rsync -a --delete --exclude /bin --exclude /.wt "$root/tests/" "$wt/tests/"
+fi
 
 build() { # build SRC OUT
 	mkdir -p "$2"

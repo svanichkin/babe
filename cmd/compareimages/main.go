@@ -14,7 +14,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 func main() {
@@ -62,11 +62,11 @@ func run(input, output string, jpegQuality, babeQuality int) error {
 	if err != nil {
 		return err
 	}
-	encoded, err := classic.NewEncoder().Encode(img, babeQuality, false)
+	encoded, err := babe.NewEncoder().Encode(img, babeQuality, false)
 	if err != nil {
 		return err
 	}
-	decoded, err := classic.NewDecoder().Decode(encoded, false)
+	decoded, err := babe.NewDecoder().Decode(encoded, false)
 	if err != nil {
 		return err
 	}

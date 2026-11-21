@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-// Command codecbench compares warmed BABE -smooth and Go JPEG cycles at nearby
+// Command codecbench compares warmed BABE split and Go JPEG cycles at nearby
 // file sizes. Source loading, quality matching and metrics are not timed.
 package main
 
@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 type measurement struct {
@@ -66,9 +66,9 @@ func jpegEncode(img image.Image, q int) ([]byte, error) {
 func newCase(img *image.RGBA, codec string, q, target int) (*codecCase, error) {
 	c := &codecCase{codec: codec, q: q, target: target}
 	if codec == "babe" {
-		e, d := classic.NewEncoder(), classic.NewDecoder()
-		e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
-		d.Smooth = true
+		e, d := babe.NewEncoder(), babe.NewDecoder()
+		e.Mode = babe.ModeSplit
+		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		c.encode = func() ([]byte, error) { return e.Encode(img, q, false) }
 		c.decode = func(b []byte) (*image.RGBA, error) { return d.Decode(b, false) }
 	} else {

@@ -1,5 +1,5 @@
-// Command laddercurves measures the classic mode on its ladder (Babe
-// classic + Say), the smooth mode and Go's JPEG at every quality q0-q100 on
+// Command laddercurves measures the block mode on its ladder (Babe
+// block + Say), the split mode and Go's JPEG at every quality q0-q100 on
 // camera-like frames: bytes, luma PSNR and SSIM against the frame in RGB,
 // encode and decode times. It prints CSV for scripts/ladder-charts.py.
 //
@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 type codec struct {
@@ -34,7 +34,7 @@ type codec struct {
 
 func main() {
 	runs := flag.Int("runs", 5, "timing rounds per frame and quality (the best is kept)")
-	cblur := flag.Int("cblur", 0, "classic: Decoder.ClassicChromaBlur (0 its default, -1 none)")
+	cblur := flag.Int("cblur", 0, "block: Decoder.BlockChromaBlur (0 its default, -1 none)")
 	only := flag.String("codecs", "", "only the codecs whose names start with one of these (comma-separated)")
 	flag.Parse()
 	if flag.NArg() == 0 {
@@ -57,23 +57,21 @@ func main() {
 		srcs = append(srcs, toRGBA(f))
 	}
 
-	lad, ladD := classic.NewEncoder(), classic.NewDecoder()
-	lad.ClassicLadder = true
-	ladD.ClassicChromaBlur = *cblur
-	sm, smD := classic.NewEncoder(), classic.NewDecoder()
-	sm.SparseCorners, sm.LargeGradients, sm.LumaSplit, sm.ChromaSplit, sm.JointSplit = true, true, true, true, true
-	sm.CornerMinSize = 5
-	sm.GlyphDownscaleAuto, sm.PatternLines = true, true
+	lad, ladD := babe.NewEncoder(), babe.NewDecoder()
+	lad.BlockLadder = true
+	ladD.BlockChromaBlur = *cblur
+	sm, smD := babe.NewEncoder(), babe.NewDecoder()
+	sm.Mode = babe.ModeSplit
+	sm.LumaSplit, sm.ChromaSplit, sm.JointSplit = true, true, true
 	sm.BTCLeaves, sm.BTCFine, sm.Fast, sm.Blend = true, true, true, true
 	sm.TextNN = true
-	smD.Smooth = true
 	codecs := []codec{
-		{"Babe classic + Say", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+		{"Babe block + text", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
 			b, err := lad.Encode(f, q, false)
 			check(err)
 			return b, func() *image.RGBA { im, err := ladD.Decode(b, false); check(err); return im }
 		}},
-		{"Babe smooth", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+		{"Babe split", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
 			b, err := sm.Encode(f, q, false)
 			check(err)
 			return b, func() *image.RGBA { im, err := smD.Decode(b, false); check(err); return toRGBA(im) }

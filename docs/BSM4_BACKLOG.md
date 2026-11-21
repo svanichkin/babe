@@ -7,11 +7,13 @@ numbers) and taken off this list.
 ## Speed
 
 1. **The decoder's many small blocks at high qualities** (drawing them is
-   most of decoding there).
+   most of decoding there). Block from q85 (macroblocks of 2) decodes by
+   the 2x2 quad path, not the planes: camera 0.35 -> 0.80 ms from q80 to
+   q85, Kodak q90 4.67 ms against JPEG's 4.21 (docs/charts).
 2. **YCbCr shown without RGB**: Decoder.DecodeNative hands over planes
-   (classic, Say, BSM4 without exact cell colours); still to do: BabeCam
+   (block, text, split without exact cell colours); still to do: BabeCam
    (and Say) showing them through Core Video / Metal, the GPU converting as
-   it draws, and BSM4's exact cells (most -smooth frames hand over RGBA for
+   it draws, and split's exact cells (most split frames hand over RGBA for
    them).
 ## Networks
 
@@ -46,15 +48,15 @@ data collection are heavy: asked for before they run.
     CPU), and their integer inference must agree bit for bit across
     platforms. First an offline estimate on recorded calls: how much a
     keypoint-warped prediction saves against our copies.
-5. **The classic mode's blocking taken out by a small network** (the
-    user's idea). The classic mode's flat and two-tone blocks show their
+5. **The block mode's blocking taken out by a small network** (the
+    user's idea). The block mode's flat and two-tone blocks show their
     edges at low and middle qualities; a post-filter network in the
     decoder (the text network's int8 shape, NEON/SSE2) over each block
     and its neighbours, out of the reference loop, trained on (decoded,
     source) pairs from ~/Downloads, Screenshots and the calls at the
-    classic ladder's qualities. Judged by eye on crops first (a
-    least-squares fit flattened -smooth's leaves into squares, see the
-    bump's correction), then its cost: the classic mode decodes at about
+    block ladder's qualities. Judged by eye on crops first (a
+    least-squares fit flattened split's leaves into squares, see the
+    bump's correction), then its cost: the block mode decodes at about
     5 ms a megapixel, so the filter must stay cheap (only along block
     edges).
 
@@ -62,15 +64,15 @@ data collection are heavy: asked for before they run.
 
 6. Drop experimental keys and switches no longer needed (the curves'
    -curvemin, -curvecalm, -curvebudget: the blend sets them by quality; -hybhf,
-   -nohcchroma, the classic video's ClassicVideoCopies, Dict, Sub,
+   -nohcchroma, the block video's BlockVideoCopies, Dict, Sub,
    AtlasDrop, FastSearch; temporary helpers).
 7. A time chart for GB82-SC.
 
 ## Last
 
-8. **Babe smooth's speed (video and the photos' top).** x264 codes the call's frames in 0.4-0.8
-   ms, Babe smooth in 4.7-17 ms (decoding 0.13-0.27 against 0.8-2.6 ms):
+8. **Babe split's speed (video and the photos' top).** x264 codes the call's frames in 0.4-0.8
+   ms, Babe split in 4.7-17 ms (decoding 0.13-0.27 against 0.8-2.6 ms):
    profile the encoder and the decoder in one thread, then SIMD kernels,
    row-wise paths and less searching where it changes nothing, as the
-   classic video's (3.1 -> 0.67 ms). The photos' top (q92-95) is slow for
+   block video's (3.1 -> 0.67 ms). The photos' top (q92-95) is slow for
    the same reason: the tree's planning 43-51% of coding there.

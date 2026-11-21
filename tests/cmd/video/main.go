@@ -1,4 +1,4 @@
-// video: Babe smooth video over recorded frames (the file given: frames of
+// video: Babe split video over recorded frames (the file given: frames of
 // uint16 w, h little endian, then w·h YCbCr 4:4:4 triples), up to 300, at
 // the qualities QS (default "20 30 40"): bytes a frame, the luma's PSNR and
 // the SHA-256 of all packets and reconstructed planes, to compare builds.
@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/svanichkin/Babe/classic"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 func main() {
@@ -39,14 +39,12 @@ func main() {
 	}
 	for _, s := range strings.Fields(qs) {
 		q, _ := strconv.Atoi(s)
-		e := classic.NewEncoder()
-		d := classic.NewDecoder()
-		e.SparseCorners, e.LargeGradients, e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true, true, true
-		e.CornerMinSize = 5
-		e.GlyphDownscaleAuto, e.PatternLines = true, true
+		e := babe.NewEncoder()
+		d := babe.NewDecoder()
+		e.Mode = babe.ModeSplit
+		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
-		d.Smooth = true
-		ve := classic.NewVideoEncoder(e, d)
+		ve := babe.NewSplitVideoEncoder(e, d)
 		hs := sha256.New()
 		b, ps := 0, 0.0
 		for _, f := range frames {
