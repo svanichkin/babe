@@ -3,8 +3,10 @@ package babe
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"runtime"
 	"slices"
+	"sync"
 )
 
 // Error-split luma (BSM4 flag bit 3, experimental). Each 64x64 tile is a
@@ -978,10 +980,11 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool, s int) {
 	draw := func(strength float64) {
 		const batch = 64
 		runParallel((len(ch.blocks)+batch-1)/batch, d.Parallel && len(ch.blocks) > 1024, func(job int) {
-			sc := new(drawScratch)
+			sc := drawScratchPool.Get().(*drawScratch)
 			for k := job * batch; k < min(len(ch.blocks), (job+1)*batch); k++ {
 				d.drawSplitBlock(ch, k, vertex, flat, strength, bumpArea, sc)
 			}
+			drawScratchPool.Put(sc)
 		})
 	}
 	draw(strength)
@@ -1265,6 +1268,13 @@ func splitSide(vertex []int32, flat []byte, w, h, own, sx, sy, dx, dy, n int, e 
 						e[j] = int(m + (float64(e[last])-m)*f0 + (float64(e[k])-m)*f1 + 0.5)
 					}
 				}
+			} else if n := k - last; n&(n-1) == 0 {
+				// The values are not negative: a shift is the division.
+				sh := uint(bits.TrailingZeros(uint(n)))
+				base, d := e[last]*n, e[k]-e[last]
+				for j := last + 1; j < k; j++ {
+					e[j] = (base + d*(j-last)) >> sh
+				}
 			} else {
 				for j := last + 1; j < k; j++ {
 					e[j] = (e[last]*(k-j) + e[k]*(j-last)) / (k - last)
@@ -1283,6 +1293,9 @@ type drawScratch struct {
 	top, bottom, left, right [65]int
 	kvpu, m                  [64]float64
 }
+
+// drawScratchPool keeps the scratch of the drawing's batches.
+var drawScratchPool = sync.Pool{New: func() any { return new(drawScratch) }}
 
 // drawSplitBlock draws block k of ch through the vertex map.
 func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []uint8, strength float64, bumpArea int, sc *drawScratch) {
@@ -1435,6 +1448,16 @@ func (d *Decoder) drawSplitBlock(ch *bsm3Channel, k int, vertex []int32, flat []
 					num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
 					f := float64(num)/float64(den) + kvpu[px]
 					row[px] = byte(max(0, min(255, int(f+0.5))))
+				}
+				continue
+			}
+			if invDen != 0 {
+				// den a power of two and num not negative: a shift.
+				sh := uint(bits.TrailingZeros64(uint64(den)))
+				for px := range row {
+					U := int64(2*px + 1)
+					num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
+					row[px] = byte(min(255, (num+den/2)>>sh))
 				}
 				continue
 			}

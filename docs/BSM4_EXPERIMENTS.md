@@ -3692,3 +3692,26 @@ rarely set). Time (ABAB BABA AABB BBAA, load 4.3-4.6): camera coding -4 to
 +3.2% (median). Kept (the user's call). Say's protocol would need a new
 version for it (Say left aside for now).
 
+### Split decoding: what JPEG and block taught, tried on split (2026-11-21)
+
+Profiles (tests/cmd/prof, the decoder's Parallel off; GB82 q20/60/90 and
+the camera frames q20/60): waking OS threads for goroutines (newproc ->
+wakep -> pthread_cond_signal) 43-55% of the camera frames' CPU samples,
+25-30% of coding; drawing the leaves (drawSplitBlock, splitSide, fillLeaf)
+20-35% on GB82; the range decoder 10-15% at q90; madvise and clearing
+5-19% (the tool makes a decoder a picture: a reused one keeps its
+channels and leaf lists). Threads tried (the same build, all cores against
+GOMAXPROCS=1, ABAB BABA AABB BBAA, load 4.3-5.0): one core decodes camera
+frames +31 to +57% slower, codes them +109 to +143%, GB82 decoding +85 to
++215%: the threads cost CPU but win time, so they stay (fewer parallel
+waves a frame would save CPU, not time).
+
+Kept: the leaves' sides interpolated by a shift where the stretch between
+junctions is a power of two (splitSide divided at every point), the
+unbumped leaves' pixels likewise (den a power of two), the drawing's
+scratch from a pool (one allocated every 64 leaves). Files and pixels the
+same (tests/same.sh split q0-100, amd64, the call's video). Decoding
+against HEAD (best of 15 / 3, load 3.0-5.2), median: camera q20 -0.1%,
+q60 -0.4%, q90 -0.4%; GB82 q20 -1.3%, q60 -5.9%, q90 -13.3% (best -0.9,
+-5.8, -15.0). Kept (the user's call).
+
