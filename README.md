@@ -183,11 +183,15 @@ channel into a plane of its own (masks four pixels a word by a table), blurs
 the chroma by a 5×5 box at macroblocks of 8 and 4 (`Decoder.BlockChromaBlur`;
 the solid chroma blocks' coloured patches go: chroma PSNR +2.0–2.6 dB on
 camera frames at 3–9.5 KB, +0.9–1.5 dB on Kodak, the luma untouched), and
-converts to RGBA in one pass. A 352×288 camera frame decodes in about
-0.18–0.35 ms and codes in 0.21–0.43 ms at q0–q70 (0.9–9.9 KB), against
-0.57–0.65 and 0.70–0.77 ms for Go's JPEG; from q80 (macroblocks of 2)
-decoding takes the 2×2 path, 0.83–0.86 ms. From 4 to 12 KB JPEG keeps
-1.6–4 dB more luma PSNR. Text goes below block's q0: 0.23–1.7 KB on the
+converts to RGBA in one pass. Where four blocks meet, the luma is drawn
+toward their mean in a rhombus fading out (radius 3 among 8×8 blocks, 1
+beside 4×4; an edge left; drawn as the luma is decoded): the staircase of
+flat blocks rounds off, +0.56 dB luma at q0 on camera frames, +0.2–0.5 dB
+at q5–q30, Kodak +0.45 at q0, the files the same. A 352×288 camera frame
+decodes in about 0.19–0.36 ms and codes in 0.21–0.43 ms at q0–q70
+(0.9–9.9 KB), against 0.57–0.65 and 0.70–0.77 ms for Go's JPEG; from q80
+(macroblocks of 2) 0.6–0.66 ms. At 3.2 KB block is level with JPEG; from 4
+to 12 KB JPEG keeps 1.6–4 dB more luma PSNR. Text goes below block's q0: 0.23–1.7 KB on the
 same frames (26.9–33.7 dB), coded in 0.10–0.36 ms and decoded in
 0.04–0.18 ms.
 Below, block, text, split and JPEG each on its own scale on four camera
@@ -281,8 +285,8 @@ The same curves as the camera frames' above on the 24 Kodak photos
 best of 5 runs, the codecs' own threads). Split keeps 2.5–4.2 dB more luma
 PSNR than block from 0.25 to 3 bits a pixel, and 0.5–2.2 dB more than Go's
 JPEG up to 1.5 bits a pixel (some 75 KB; even at 2, JPEG ahead at 3);
-block is 0.7–5 dB under JPEG but codes its 8.5–139 KB (q0–q70) in
-0.9–2.6 ms and decodes them in 0.6–2.5 ms, against JPEG's 4.1–6.4 and
+block is 0.5–5 dB under JPEG but codes its 8.5–139 KB (q0–q70) in
+0.9–2.6 ms and decodes them in 0.7–2.6 ms, against JPEG's 4.1–6.4 and
 2.3–4.2 ms for 8.5–115 KB. Text spans 0.6–17 KB (20.4–25.1 dB) in 0.2–1 ms
 to code and 0.1–0.5 ms to decode.
 
