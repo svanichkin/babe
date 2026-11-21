@@ -3791,7 +3791,8 @@ flat squares. Decoding against HEAD (ABAB BABA AABB BBAA, load 3.2-6.4):
 camera q20 +19%, q50 +10%, q80 +4%; Kodak q20 +13%, q50 +8%, q80 +12% (the
 filter about 9% of a profile: needs NEON/SSE2 to be free). Block, text and
 video the same. In its own branch: the user's eye and call (quality against
-speed).
+speed). Seen in BabeCam by the user: looks bad; not taken (the
+branch kept as a record).
 
 ### Experimental keys removed (2026-11-21, backlog 6)
 
