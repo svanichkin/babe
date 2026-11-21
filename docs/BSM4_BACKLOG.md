@@ -60,6 +60,19 @@ data collection are heavy: asked for before they run.
     5 ms a megapixel, so the filter must stay cheap (only along block
     edges).
 
+## Quality
+
+10. **Block's colours at the low qualities (the user's eye: "as if 16
+    colours", while text's palette builds well).** Block's levels are
+    even steps over 0-255: at q0 the luma and the chroma steps are 32 (8
+    levels a channel), at q1-q3 the chroma's 16; flat and two-tone blocks
+    then posterise. Text builds a palette from the picture (up to 256
+    colours, Y 6 bits, Cb and Cr 5). To try: the levels placed by the
+    picture's values (a level table a channel sent, Lloyd-Max over the
+    blocks' values, or a joint YCbCr palette as text's), the blocks coding
+    indices as now, the same bits; judged by eye on crops at q0-q10
+    against text and the block mode as it is.
+
 ## Video
 
 9. **A dictionary of blocks learnt from the stream (the user's idea).**
