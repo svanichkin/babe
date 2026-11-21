@@ -3903,3 +3903,23 @@ B at 30.53/31.95/32.62/32.95; Kodak 8528/8933/8982/11804 B at
 (at the same size about +2 dB on camera frames, +0.9 on Kodak). Seen in
 BabeCam: "the crutches work badly"; rolled back (the branch kept). Next:
 16x16 tiles in the format itself.
+
+### Block's lowest qualities by 16x16 tiles (2026-11-21, rejected by eye)
+
+The user's idea taken literally (branch block16): at q0-q3 macroblocks of
+16 with blocks of 8 (16x16 tiles whole, two-tone, an ordinary mask; split
+into four 8x8 where they spread), the luma's step 8 instead of 32/16, the
+spread setting the ladder. The 16x16 mask is written by its 8x8 quarters;
+written row by row the 8x8 masks packed twice as badly (Kodak's at q0:
+13.7 KB against 7.1 by 4x4 quarters, a byte two rows of four), so every
+8x8 mask went by 4x4 quarters. Total size and luma PSNR (Kodak; camera):
+old q0 8532 B 24.26 dB, 895 B 29.82; q3 11801 B 25.22, 1173 B 30.35; q4
+14599 B 25.49, 1418 B 33.06. 16x16 with step 8, all whole: 10967 B 24.49,
+1102 B 31.03; spread 32768: 11818 B 25.01, 1216 B 32.00; 16384: 13155 B
+25.36, 1369 B 32.94; with step 16 all whole 9405 B 24.27, 989 B 29.14. At
+the same size camera frames about +1 dB, Kodak -0.2 to -0.4; the smallest
+camera frame 1.1 KB instead of 0.9. The colour in 16x16 too was coarser;
+kept to 8x8 blocks: +6% (kodim23 q0 10.1 -> 10.7 KB). Seen in BabeCam:
+"the colour is bad and the files are larger" (the colour's step 32
+unchanged: skin between two Cr levels, patches of pink and orange).
+Rolled back, the branch kept.
