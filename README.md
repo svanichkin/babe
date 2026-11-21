@@ -171,11 +171,8 @@ the BRC2 container ([layout](docs/BLOCK_FORMAT.md)). At q100 the channels are `G
 The scale (q0–q99) is fitted on camera frames and photos: every parameter
 only finer as q grows (block size and split threshold, luma and chroma steps
 of powers of two, low-quality luma smoothing, chroma solid threshold), q0–q99
-evenly by size. With `Encoder.BlockLadder` (BabeCam's and the charts' block)
-q0–q42 are text cells, from about 200 cells at q0 to one cell per 4×8 pixels
-at q42, and q43–q99 the block scale's q15–q99: on camera frames from 240 bytes
-to lossless; below about 2 KB block's blocks blotch the colour and the text
-cells look better.
+evenly by size. Below about 2 KB block's blocks blotch the colour and the
+text cells (`-t`, a codec of their own) look better.
 
 Aligned groups of 2×2, 4×4 or 8×8 flat macroblocks of one value (walls,
 the sky, a call's background) are coded once, with the same pixels: camera
@@ -187,11 +184,15 @@ the chroma by a 5×5 box at macroblocks of 8 and 4 (`Decoder.BlockChromaBlur`;
 the solid chroma blocks' coloured patches go: chroma PSNR +2.0–2.6 dB on
 camera frames at 3–9.5 KB, +0.9–1.5 dB on Kodak, the luma untouched), and
 converts to RGBA in one pass. A 352×288 camera frame decodes in about
-0.19–0.35 ms and codes in 0.24–0.43 ms at q43–q80, against 0.61–0.65 and
-0.74–0.77 ms for Go's JPEG; from q85 (macroblocks of 2) decoding takes the
-2×2 path, 0.8–0.87 ms. From 4 to 12 KB JPEG keeps 1.6–4 dB more luma PSNR.
-Below, the ladder on four camera frames (`tests/ladder.sh`; Kodak and video
-under [Benchmark comparison](#benchmark-comparison)).
+0.18–0.35 ms and codes in 0.21–0.43 ms at q0–q70 (0.9–9.9 KB), against
+0.57–0.65 and 0.70–0.77 ms for Go's JPEG; from q80 (macroblocks of 2)
+decoding takes the 2×2 path, 0.83–0.86 ms. From 4 to 12 KB JPEG keeps
+1.6–4 dB more luma PSNR. Text goes below block's q0: 0.23–1.7 KB on the
+same frames (26.9–33.7 dB), coded in 0.10–0.36 ms and decoded in
+0.04–0.18 ms.
+Below, block, text, split and JPEG each on its own scale on four camera
+frames (`tests/ladder.sh`; Kodak and video under
+[Benchmark comparison](#benchmark-comparison)).
 
 <img src="docs/charts/encode-q.svg" alt="Encoding time by quality" width="49%"> <img src="docs/charts/decode-q.svg" alt="Decoding time by quality" width="49%">
 <img src="docs/charts/rd-psnr.svg" alt="Quality by size: PSNR" width="49%"> <img src="docs/charts/rd-ssim.svg" alt="Quality by size: SSIM" width="49%">
@@ -275,13 +276,15 @@ The experiments and their numbers are in
 
 ### Curves: photos and a call
 
-The same ladder as the camera frames' above on the 24 Kodak photos
+The same curves as the camera frames' above on the 24 Kodak photos
 (768×512, each as a 4:2:0 frame; `tests/ladder.sh`, `cmd/laddercurves`,
-best of 5 runs, the codecs' own threads). Split keeps 2.5–4.5 dB more luma
+best of 5 runs, the codecs' own threads). Split keeps 2.5–4.2 dB more luma
 PSNR than block from 0.25 to 3 bits a pixel, and 0.5–2.2 dB more than Go's
 JPEG up to 1.5 bits a pixel (some 75 KB; even at 2, JPEG ahead at 3);
-block is 1.4–5 dB under JPEG but at the same q codes and decodes 2–20 times
-faster than it up to q70 (q80: 2.1 times to code, 1.3 to decode).
+block is 0.7–5 dB under JPEG but codes its 8.5–139 KB (q0–q70) in
+0.9–2.6 ms and decodes them in 0.6–2.5 ms, against JPEG's 4.1–6.4 and
+2.3–4.2 ms for 8.5–115 KB. Text spans 0.6–17 KB (20.4–25.1 dB) in 0.2–1 ms
+to code and 0.1–0.5 ms to decode.
 
 <img src="docs/charts/kodak/rd-psnr.svg" alt="Kodak: quality by size, PSNR" width="49%"> <img src="docs/charts/kodak/rd-ssim.svg" alt="Kodak: quality by size, SSIM" width="49%">
 <img src="docs/charts/kodak/encode-q.svg" alt="Kodak: encoding time by quality" width="49%"> <img src="docs/charts/kodak/decode-q.svg" alt="Kodak: decoding time by quality" width="49%">

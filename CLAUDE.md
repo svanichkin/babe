@@ -31,7 +31,7 @@
 - Заголовок BSM4 не трогать.
 - Новые поля `bsm3Models` — только в конец: обученные стартовые модели индексируют их по месту.
 - Изменение формата видео Say — новая версия протокола Say (`network/tcp/hello.go`, README).
-- После изменений в кодеке (`pkg/babe`) сравнить файлы с HEAD: `tests/build.sh`, `tests/same.sh` (split; `CODEC=block` — block и text), для amd64 `AMD64=1 tests/same.sh` (Rosetta).
+- После изменений в кодеке (`pkg/babe`) сравнить файлы с HEAD: `tests/build.sh`, `tests/same.sh` (split; `CODEC=block` — block, `CODEC=text` — text), для amd64 `AMD64=1 tests/same.sh` (Rosetta).
 
 ## Личные данные
 

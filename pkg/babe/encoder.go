@@ -141,10 +141,6 @@ type Encoder struct {
 	// the block q15 to q21 the bytes go to the chroma alone while the
 	// luma stays at the 4x4 blocks' (docs/BSM4_EXPERIMENTS.md).
 	BlockChromaQ int
-	// BlockLadder: the block mode's quality as the ladder (Ladder):
-	// text cells at q0-q42, the block mode's q15-q99 above, steps about
-	// even in size.
-	BlockLadder bool
 	// BlockKnobs (measurements, cmd/blockscale): the block mode's
 	// parameters by hand instead of its scale's at the quality.
 	BlockKnobs *BlockKnobs
@@ -698,12 +694,6 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	case e.Mode == ModeText:
 		// text cells, the quality over their scales (TextScale).
 		return e.say.encode(img, TextScale(quality, b.Dx(), b.Dy()), e.TextDirect)
-	case e.Mode == ModeBlock && e.BlockLadder && !e.Hybrid && e.TextCellScale == 0 && quality >= 0 && quality < 100:
-		s, inner := Ladder(quality, b.Dx(), b.Dy())
-		if s > 0 {
-			return e.say.encode(img, s, e.TextDirect)
-		}
-		quality = inner
 	}
 	return e.encode(img, quality, bwmode, e.BlockChromaQ)
 }

@@ -3653,3 +3653,42 @@ video 27.4 dB at 12 kbit/s against x264's 26.2, even near 28 kbit/s, x264
 (x264 0.2-1.2), decodes 0.8-5.6 (x264 0.02-0.9); block video 0.04-5.8 and
 0.01-1.0. README: the Block numbers, a new "Curves: photos and a call".
 
+### Merging flat units in split and text: an estimate (2026-11-21)
+
+The block mode's merged flat macroblocks (planned first) tried on paper for
+the others (tests/tmp/merge: bits as coded, sequential; camera frames,
+Kodak, GB82, GB82-SC). Split already plans first and its tree merges a
+flat area within a tile into one leaf (up to 64x64); what is left, aligned
+2x2 groups of one-leaf tiles as one leaf: at most 2.1% at camera q0 (3.3 of
+155 B), 0.9% at q10-20, under 0.5% above, photos and screens under 0.25%:
+not worth a format change. Text (Say's cells: each field first "as the
+left", "as the above"): cells repeating a neighbour in every field 75-79%
+on camera frames, 42-78% on screens, 4-11% on photos; aligned 2x2 groups
+of them as one flag at most 1-2.8% (camera), 2-3.8% (screens), 0 (photos).
+Instead (the user's choice): one flag a cell, below.
+
+### Block and text apart; text's own scale; text's "cell as the left" flag (2026-11-21)
+
+The user's call: block and text are two codecs, joined on the charts and
+in Encoder.BlockLadder (text cells at q0-q42, block's q15-q99 above) they
+were wrong. Removed: BlockLadder, Ladder, -cplain (the CLI's -b and
+BabeCam already coded plain block); laddercurves draws Babe block and
+Babe text each on its own scale (block from 0.9 KB on camera frames, 8.5
+KB on Kodak; text 0.23-1.7 and 0.6-17 KB); tests/cmd/hash and speed take
+CODEC=block|text (bt.Coders). Text's scale had 43 steps stretched over
+q0-q100 (the ladder's): now q0-q100 each its own grid (about 3% more cells
+a step, ladder.go -> text_scale.go; at 352x288 the last 13 reach the 4x8
+cells' grid). Block and split files and pixels as HEAD (tests/same.sh:
+split 354, block q0-100 423, amd64 the same).
+
+Text's cells (third_party/saycodec frames.go, key and full frames): one
+bit a cell (with a left one) "as the cell to the left" in every field,
+before the fields; context: the cell above as its left one, the cell above
+as the left one, the cell before so coded (8 models). Pixels the same
+(hash, all four sets q0-100). Size: camera frames -1.1 to -1.9%, screens
+-0.9 to -4.1% (-3 to -4% from q40), Kodak and GB82 +0.2 to +0.4% (the bit
+rarely set). Time (ABAB BABA AABB BBAA, load 4.3-4.6): camera coding -4 to
++2%, decoding +2 to -6%; GB82 coding -0.1 to +3.1%, decoding -2.6 to
++3.2% (median). Kept (the user's call). Say's protocol would need a new
+version for it (Say left aside for now).
+

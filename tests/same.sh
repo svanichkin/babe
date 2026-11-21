@@ -3,8 +3,8 @@
 # for bit (tests/bin, built by build.sh). Default: every PNG of
 # dataset/kodak, dataset/gb82, dataset/gb82-sc at QS (default
 # "10 30 50 70 90 95"). AMD64=1 runs the amd64 builds (Rosetta);
-# CODEC=block compares the block mode (its ladder, with text cells below)
-# instead of split.
+# CODEC=block compares the block mode, CODEC=text the text cells, instead
+# of split.
 cd "$(dirname "$0")/.."
 bin=tests/bin
 export QS="${QS:-10 30 50 70 90 95}"

@@ -50,13 +50,8 @@ func main() {
 	var psnr, ss float64
 	for run := 0; run < runs; run++ {
 		e := babe.NewEncoder()
-		// As the command line: the block mode's quality through its
-		// ladder (without it q99's file came out at q95).
-		e.BlockLadder = mode == "block" || mode == "smooth"
 		if mode == "say" {
-			// text cells at the ladder's scale for q (its 43 steps over 0-100).
-			s, _ := babe.Ladder(q*42/100, w, h)
-			e.TextCellScale = s
+			e.Mode = babe.ModeText // as the command line's -t
 		}
 		if smooth {
 			// As the command line's split.
@@ -69,11 +64,7 @@ func main() {
 			e.TextNN, e.Blend = true, true
 		}
 		t0 := time.Now()
-		eq := q
-		if mode == "say" {
-			eq = min(q, 99) // q100 is the block mode's lossless
-		}
-		data, err = e.Encode(src, eq, false)
+		data, err = e.Encode(src, q, false)
 		bestE = min(bestE, time.Since(t0))
 		if err != nil {
 			panic(err)

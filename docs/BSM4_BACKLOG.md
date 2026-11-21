@@ -54,11 +54,27 @@ data collection are heavy: asked for before they run.
     decoder (the text network's int8 shape, NEON/SSE2) over each block
     and its neighbours, out of the reference loop, trained on (decoded,
     source) pairs from ~/Downloads, Screenshots and the calls at the
-    block ladder's qualities. Judged by eye on crops first (a
+    block mode's qualities. Judged by eye on crops first (a
     least-squares fit flattened split's leaves into squares, see the
     bump's correction), then its cost: the block mode decodes at about
     5 ms a megapixel, so the filter must stay cheap (only along block
     edges).
+
+## Video
+
+9. **A dictionary of blocks learnt from the stream (the user's idea).**
+   The first frames go as pixels; both sides count which pixels come
+   joined in which order and build the same pyramid of joins from what
+   was sent (a 2D LZ78/LZW, the shapes growing), so no dictionary is
+   sent, only indices; after each change of the statistics the palette of
+   the most used blocks is refined and its blocks grown in shape and
+   size; the decoder draws the frame from them. Strong on screens, UI,
+   text, pixel art (repeated patterns, hard edges). To solve: a camera's
+   noise (no two blocks the same: match within a threshold, or code the
+   difference from the neighbours or the frame before); tiling (shapes
+   that leave holes: grow only by joining neighbours across or down, or
+   by a quadtree); search (the largest block that fits: a trie or a hash,
+   the dictionary bounded, the least used evicted).
 
 ## Tidying
 
