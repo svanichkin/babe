@@ -14,12 +14,27 @@ import (
 // Enc returns an encoder set as split.
 func Enc() *babe.Encoder {
 	e := babe.NewEncoder()
-	e.BlockLadder = true
 	e.Mode = babe.ModeSplit
 	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
 	e.TextNN, e.Blend = true, true
 	return e
+}
+
+// Coders are the encoder and decoder of the codec named by CODEC: split
+// (default), block or text.
+func Coders() (func() *babe.Encoder, func() *babe.Decoder) {
+	switch os.Getenv("CODEC") {
+	case "block":
+		return babe.NewEncoder, babe.NewDecoder
+	case "text":
+		return func() *babe.Encoder {
+			e := babe.NewEncoder()
+			e.Mode = babe.ModeText
+			return e
+		}, babe.NewDecoder
+	}
+	return Enc, Dec
 }
 
 // Dec returns a decoder set as split.

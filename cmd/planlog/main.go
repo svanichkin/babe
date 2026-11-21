@@ -131,7 +131,6 @@ func main() {
 // splitEncoder is the command line's split, serial.
 func splitEncoder() *babe.Encoder {
 	e := babe.NewEncoder()
-	e.BlockLadder = true
 	e.Mode = babe.ModeSplit
 	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.Fast, e.BTCLeaves, e.BTCFine = true, true, true

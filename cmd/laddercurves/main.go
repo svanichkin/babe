@@ -1,6 +1,6 @@
-// Command laddercurves measures the block mode on its ladder (Babe
-// block + Say), the split mode and Go's JPEG at every quality q0-q100 on
-// camera-like frames: bytes, luma PSNR and SSIM against the frame in RGB,
+// Command laddercurves measures Babe's block, text and split modes, each on
+// its own scale, and Go's JPEG at every quality q0-q100 on camera-like
+// frames: bytes, luma PSNR and SSIM against the frame in RGB,
 // encode and decode times. It prints CSV for scripts/ladder-charts.py.
 //
 // Each PNG is taken as a camera's frame (4:2:0 YCbCr). The times are the
@@ -57,19 +57,25 @@ func main() {
 		srcs = append(srcs, toRGBA(f))
 	}
 
-	lad, ladD := babe.NewEncoder(), babe.NewDecoder()
-	lad.BlockLadder = true
-	ladD.BlockChromaBlur = *cblur
+	blk, blkD := babe.NewEncoder(), babe.NewDecoder()
+	blkD.BlockChromaBlur = *cblur
+	txt, txtD := babe.NewEncoder(), babe.NewDecoder()
+	txt.Mode = babe.ModeText
 	sm, smD := babe.NewEncoder(), babe.NewDecoder()
 	sm.Mode = babe.ModeSplit
 	sm.LumaSplit, sm.ChromaSplit, sm.JointSplit = true, true, true
 	sm.BTCLeaves, sm.BTCFine, sm.Fast, sm.Blend = true, true, true, true
 	sm.TextNN = true
 	codecs := []codec{
-		{"Babe block + text", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
-			b, err := lad.Encode(f, q, false)
+		{"Babe block", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+			b, err := blk.Encode(f, q, false)
 			check(err)
-			return b, func() *image.RGBA { im, err := ladD.Decode(b, false); check(err); return im }
+			return b, func() *image.RGBA { im, err := blkD.Decode(b, false); check(err); return im }
+		}},
+		{"Babe text", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+			b, err := txt.Encode(f, q, false)
+			check(err)
+			return b, func() *image.RGBA { im, err := txtD.Decode(b, false); check(err); return im }
 		}},
 		{"Babe split", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
 			b, err := sm.Encode(f, q, false)

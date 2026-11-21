@@ -38,7 +38,7 @@
    переименования).
 2. **Сверка файлов** (после любой правки в `pkg/babe`):
    - `bash tests/same.sh` — split, все PNG из `dataset/kodak`, `dataset/gb82`,
-     `dataset/gb82-sc` при q10–95; `CODEC=block` — block (со ступенями text);
+     `dataset/gb82-sc` при q10–95; `CODEC=block` — block, `CODEC=text` — text;
    - `AMD64=1 bash tests/same.sh` — то же для amd64 под Rosetta;
    - `bash tests/video.sh <кадры>` — видео.
 

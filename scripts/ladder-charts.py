@@ -29,7 +29,7 @@ WHAT = opt("-what", "a recorded call, 300 frames" if VIDEO else "camera frames")
 rows = list(csv.DictReader(open(SRC)))
 ORDER = list(dict.fromkeys(r["codec"] for r in rows))
 # Fixed hues by codec (the reference palette's slots), the rest in slot order.
-FIXED = {"Babe block + text": "#2a78d6", "Babe block video": "#2a78d6", "Babe split": "#1baf7a",
+FIXED = {"Babe block": "#2a78d6", "Babe text": "#6250d6", "Babe block video": "#2a78d6", "Babe split": "#1baf7a",
          "Babe split video": "#1baf7a", "JPEG": "#eda100", "x264": "#eda100", "x265": "#eb6834",
          "VP9": "#6250d6", "AV1": "#e34948"}
 SPARE = ["#e87ba4", "#008300", "#52514e"]

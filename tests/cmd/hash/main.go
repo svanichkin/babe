@@ -1,7 +1,7 @@
 // hash: for each PNG and quality (QS, "10 30" ...) the split file's size,
 // its SHA-256 and that of its decoded pixels, to compare two builds.
-// CODEC=block: the block ladder (text cells, the block mode's blocks,
-// lossless) with the default decoder instead.
+// CODEC=block: the block mode; CODEC=text: the text cells (both with the
+// default decoder).
 package main
 
 import (
@@ -12,20 +12,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/svanichkin/Babe/pkg/babe"
 	"github.com/svanichkin/Babe/tests/internal/bt"
 )
 
 func main() {
-	enc, dec := bt.Enc, bt.Dec
-	if os.Getenv("CODEC") == "block" {
-		enc = func() *babe.Encoder {
-			e := babe.NewEncoder()
-			e.BlockLadder = true
-			return e
-		}
-		dec = babe.NewDecoder
-	}
+	enc, dec := bt.Coders()
 	for _, p := range os.Args[1:] {
 		im := bt.Load(p)
 		for _, s := range strings.Fields(os.Getenv("QS")) {
