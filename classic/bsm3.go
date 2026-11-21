@@ -1541,6 +1541,15 @@ func (d *Decoder) bsm4RGB(data []byte, w, h int, color bool, crvRef *crvPlanes) 
 		if split {
 			d.addFilmGrainPlanes(d.bsm3[0], d.bsm3[1], d.bsm3[2], &d.bsm3[0].fg, color)
 		}
+		if d.yccWanted && !d.bsm4Overlays() {
+			// DecodeNative: the planes as they are.
+			cb, cr := d.greyChroma(w*h), d.greyChroma(w*h)
+			if color {
+				cb, cr = d.bsm3[1].rec[:w*h], d.bsm3[2].rec[:w*h]
+			}
+			d.setYCC(d.bsm3[0].rec[:w*h], cb, cr, w, w, w, h)
+			return d.dst, nil
+		}
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 			for y := y0; y < y1; y++ {
 				row := pix[y*stride : y*stride+w*4]
@@ -1591,6 +1600,12 @@ func (d *Decoder) bsm4RGB(data []byte, w, h int, color bool, crvRef *crvPlanes) 
 				return d.bsm3[0].rec[y*w : (y+1)*w], out[2*y*w : 2*y*w+w], out[2*y*w+w : 2*y*w+2*w]
 			})
 		}
+		if d.yccWanted && !d.bsm4Overlays() {
+			// DecodeNative: the luma plane and the filtered chroma (its rows
+			// Cb then Cr, 2w a row).
+			d.setYCC(d.bsm3[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], w, 2*w, w, h)
+			return d.dst, nil
+		}
 		// RGB straight from the luma plane and the filtered chroma.
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 			for y := y0; y < y1; y++ {
@@ -1639,6 +1654,15 @@ func (d *Decoder) curvePathsFor() *[][][2]float64 {
 }
 
 // pasteCCRGB writes our cell colour coder's exact RGB cells over the image.
+// bsm4Overlays reports whether a drawn BSM4 picture gets more drawn over
+// its RGB (curves, the cells' exact colours, -vertices, -blockmap): then
+// DecodeNative hands over the RGBA.
+func (d *Decoder) bsm4Overlays() bool {
+	l := d.bsm3[0]
+	return l.curves != nil && !d.GlyphsOnly || d.ShowVertices || d.BlockMap ||
+		l.ccRGB[0] != nil && l.cells != nil && !d.GlyphsOnly
+}
+
 func (d *Decoder) pasteCCRGB(pix []byte, stride, w, h int) {
 	l := d.bsm3[0]
 	if l == nil || l.ccRGB[0] == nil || l.cells == nil || d.GlyphsOnly {

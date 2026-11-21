@@ -238,6 +238,10 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, pix []byte, str
 			return err
 		}
 	}
+	if d.yccWanted {
+		d.setYCC(y, cb, cr, w, w, w, h) // DecodeNative: no conversion
+		return nil
+	}
 	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 		for row := y0; row < y1; row++ {
 			ycc2rgba(y[row*w:(row+1)*w], cb[row*w:(row+1)*w], cr[row*w:(row+1)*w], pix[row*stride:row*stride+4*w])

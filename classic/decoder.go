@@ -71,6 +71,13 @@ type Decoder struct {
 	cblurPlanes       [2][]byte
 	planes            [3][]byte // a plain classic picture's Y, Cb, Cr (decode_planes.go)
 
+	// DecodeNative's (decode_native.go): asked for, handed over by a
+	// decoder, the picture, Say's planes, a grey chroma.
+	yccWanted, yccReady bool
+	ycc                 image.YCbCr
+	yccBuf              [3][]byte
+	yccGrey             []byte
+
 	// ChromaBlur sets the radius of the box blurring the decoded chroma of
 	// error-split (BSM4) images, whose coarse levels leave coloured
 	// rectangles: 0 by the chroma level step (three quarters of it, up to
@@ -892,7 +899,7 @@ func (d *Decoder) decodeChannelInto(data []byte, imgW, imgH int, scratch *decode
 
 func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) {
 	if len(compData) >= 4 && string(compData[:4]) == classicSayMagic {
-		return d.say.decode(compData, d.SayNearest)
+		return d.say.decode(compData, d.SayNearest, d)
 	}
 	if len(compData) >= 4 && string(compData[:4]) == classicDownMagic {
 		return d.decodeDown(compData, postfilter)

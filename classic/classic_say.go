@@ -69,6 +69,7 @@ type sayScratch struct {
 	vrows                     [sayBands][][]byte    // a band's source rows of one target row
 	vwts                      [sayBands][]uint16    // and their weights
 	rgb                       [][2]uint32           // a cell's background and foreground, RGBA
+	ycw                       [][2]uint32           // the same as Y | Cb<<8 | Cr<<16 (DecodeNative)
 	tx, ty                    areaTaps
 	encs                      [4]*say.Encoder // per stripe, restarted for each picture
 }
@@ -302,7 +303,9 @@ var sayPatterns = func() (p [256]uint32) {
 //
 // nearest (Decoder.SayNearest, -saynearest, experimental): the cell pixel
 // under each pixel's centre.
-func (z *sayScratch) decode(data []byte, nearest bool) (*image.RGBA, error) {
+// decode draws Say's cells of data into RGBA, or into d's planes when d
+// asks for them (DecodeNative; the RGBA returned then is empty).
+func (z *sayScratch) decode(data []byte, nearest bool, d *Decoder) (*image.RGBA, error) {
 	if len(data) < 13 {
 		return nil, fmt.Errorf("classic: truncated %s", classicSayMagic)
 	}
@@ -351,13 +354,26 @@ func (z *sayScratch) decode(data []byte, nearest bool) (*image.RGBA, error) {
 		r, g, b := color.YCbCrToRGB(c[0], c[1], c[2])
 		return uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 255<<24
 	}
+	ycc := d != nil && d.yccWanted
+	if ycc {
+		z.ycw = grow(z.ycw, cols*rows)
+	}
 	runParallel(n, true, func(k int) {
 		tf := frames[k]
 		copy(z.glyphs[at[k]:], tf.Glyphs[:tf.Cols*tf.Rows])
 		for i := range tf.Cols * tf.Rows {
-			z.rgb[at[k]+i] = [2]uint32{rgba(tf.BgYCbCr[3*i : 3*i+3]), rgba(tf.FgYCbCr[3*i : 3*i+3])}
+			bg, fg := tf.BgYCbCr[3*i:3*i+3], tf.FgYCbCr[3*i:3*i+3]
+			if ycc {
+				z.ycw[at[k]+i] = [2]uint32{uint32(bg[0]) | uint32(bg[1])<<8 | uint32(bg[2])<<16, uint32(fg[0]) | uint32(fg[1])<<8 | uint32(fg[2])<<16}
+				continue
+			}
+			z.rgb[at[k]+i] = [2]uint32{rgba(bg), rgba(fg)}
 		}
 	})
+	if ycc {
+		z.sayYCC(d, cols, rows, w, h, nearest)
+		return &image.RGBA{Rect: image.Rect(0, 0, w, h)}, nil
+	}
 	cw, ch := cols*4, rows*8
 	// cellRow draws row y of the cells' pixels into buf.
 	cellRow := func(y int, buf []uint32) {
