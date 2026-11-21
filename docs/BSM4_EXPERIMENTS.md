@@ -3862,3 +3862,28 @@ not done. Every version checked bit for bit against the one seen (Kodak,
 GB82, GB82-SC, amd64, the camera frames). tests: speed's REUSE=1. Kept
 (the user's call), merged.
 
+### Block's colour at the low qualities (2026-11-21, rejected by eye)
+
+Backlog 10 (block "as if 16 colours"; text's colours look right). An
+estimate (tests/tmp/bpal: the 8x8 means' chroma, even steps against a
+palette of (Cb, Cr) pairs fitted by k-means, at the same bits): chroma
++3.7 to +10.4 dB at q0, +2.1 to +7.1 at q5-q10, +2.0 to +3.8 at q20. Tried
+in the encoder (the stream holds values, so no change of format): the
+chroma's levels fitted to the picture (Lloyd over the macroblocks' means,
+as many as the even step uses; branch block-levels): at the same size
+chroma +2.4 to +4.9 dB at q0-q14, luma -0.06 to -0.3 (fewer levels: less
+chroma, no luma back). Text's colours are not fitted but fine (Y 6 bits,
+Cb and Cr 5: the palette lists the colours present): the chroma's step
+capped at 8 as text's (q0-q13's 16 and 32) did better at the same size,
+chroma +2.7 to +3.4 dB, luma -0.2 to -0.6; files +5 to +14% at the same q.
+The user's screenshot showed the bands were the luma: q0-q2's step 32
+(eight levels), q3's 16; a step of 8 at q0 is q4's file exactly (camera
+1.0 -> 1.5 KB): the scale's bottom is bought by those bands. A band
+smoother in the decoder (branch block-deband: where the luma's step,
+found from the values, is 16 or more, flat 8x8 cells ramp bilinearly
+toward neighbours within one step; PSNR +0.01 to +0.02, files the same),
+with the chroma's step at 8, seen in BabeCam: "as bad"; rolled back (both
+branches kept as records). Below some 1.5 KB a camera frame is text's
+range. An idea for later (the user's): a palette stored as a curve (its
+sorted levels a monotone curve of a few points), if values go as indices.
+

@@ -49,18 +49,11 @@ data collection are heavy: asked for before they run.
 
 ## Quality
 
-10. **Block's colour coding, with what text does well (the user's eye:
-    block "as if 16 colours", text's palette builds well; at every
-    quality, not only the low ones).** Block codes each channel's levels
-    as even steps over 0-255 (powers of two, 8 levels a channel at q0) and
-    each block's values apart; text builds a palette from the picture (up
-    to 256 colours, Y 6 bits, Cb and Cr 5, ordered and delta coded), each
-    cell's two colours indices into it, a field "as the left" or "as the
-    above" first. To look at: which of these carry over (levels or a
-    joint YCbCr palette from the picture's values, colours as indices
-    predicted from the neighbours, the two-tone blocks' pair as one
-    palette entry pair), judged by eye on crops and by size at the same
-    quality against block as it is.
+10. **Block's colour at the low qualities** (tried 2026-11-21: fitted
+    chroma levels, the chroma's step at 8 as text's, a band smoother:
+    rejected by eye; the bands are q0-q3's luma steps, the scale's bottom).
+    Left: a palette as a curve (sorted levels, a few points) if values go
+    as indices; below ~1.5 KB a camera frame is text's.
 
 ## Video
 
