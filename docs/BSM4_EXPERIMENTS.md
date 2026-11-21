@@ -3745,3 +3745,16 @@ median: camera q70 +0.4% (unchanged path), q80 -24.0%, q90 -20.4%, q99
 -16.8%; Kodak q70 -0.5%, q80 -12.2%, q90 -7.0%, q99 -2.7%. Kept (no
 regression: the user's standing rule while away).
 
+### BabeCam: Babe's planes shown by the GPU (2026-11-21, branch babecam-ycc)
+
+BabeCam's Split and Block photos decoded by DecodeNative; planes go into a
+CVPixelBuffer of 444f (4:4:4 full range, Y then Cb and Cr interleaved,
+BT.601 matrix attached, a pool), drawn by Core Image through NSCIImageRep:
+the GPU converts as it draws, the decoder skips ycc2rgba and BabeCam the
+RGBA copy; SSIM and PSNR measured on the Y plane (RGBA's luma before: the
+numbers shift a little). Glyphs, filters, simulated paths and the other
+codecs keep RGBA. Core Image on 444f (tests/tmp/cv444: random planes and a
+grey ramp) against ycbcrPixel: at most 1 level, mean 0.15 (rounding). Not
+timed (needs the user's camera) and not looked at: in its own branch for
+the user's eye.
+
