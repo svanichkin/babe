@@ -201,8 +201,10 @@ func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
 
 // decodeChannelToPlane decodes the classic channel segment data of a w x h
 // picture into plane (w a row), as decodeChannelToPix does into RGBA (not
-// the 2x2 macroblocks of 1x1 blocks: decodeQuadImage's).
-func decodeChannelToPlane(data []byte, w, h int, plane []byte) error {
+// the 2x2 macroblocks of 1x1 blocks: decodeQuadImage's); merged: the
+// payload's flat macroblocks merged (classic_merge.go), each merged group
+// filled at once.
+func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool) error {
 	cs, err := parseChannel(data)
 	if err != nil {
 		return err
@@ -210,9 +212,25 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte) error {
 	w4, h4 := (w/smallBlock)*smallBlock, (h/smallBlock)*smallBlock
 	fullW, fullH := (w4/macroBlock)*macroBlock, (h4/macroBlock)*macroBlock
 	useMacro := macroBlock > smallBlock
+	gw := fullW / macroBlock
+	var lead []int8
+	sizeBits := gw * (fullH / macroBlock)
+	if merged {
+		if lead, err = mergeLayout(&cs.size, gw, fullH/macroBlock, nil); err != nil {
+			return err
+		}
+		if lead != nil {
+			sizeBits = 0
+			for _, l := range lead {
+				if l == 0 {
+					sizeBits++
+				}
+			}
+		}
+	}
 	// A size bit a macroblock, a type bit a block: checked once, then read
 	// without checks.
-	if cs.size.left() < (fullW/macroBlock)*(fullH/macroBlock) {
+	if cs.size.left() < sizeBits {
 		return fmt.Errorf("decodeChannel: size stream too short")
 	}
 	if cs.typ.left() < cs.blockCount {
@@ -221,8 +239,31 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte) error {
 	blocks := 0
 	for my := 0; my < fullH; my += macroBlock {
 		for mx := 0; mx < fullW; mx += macroBlock {
+			l := 0
+			if lead != nil {
+				l = int(lead[(my/macroBlock)*gw+mx/macroBlock])
+				if l < 0 {
+					continue // covered by its group's leader
+				}
+			}
 			if blocks >= cs.blockCount {
 				return fmt.Errorf("unexpected end of blocks in main area")
+			}
+			if l > 0 {
+				{
+					// A merged group: its type bit (solid) and one value.
+					cs.typ.readBitFast()
+					v := cs.fg.nextFast()
+					s := l * macroBlock
+					for r := my; r < my+s; r++ {
+						row := plane[r*w+mx : r*w+mx+s]
+						for i := range row {
+							row[i] = v
+						}
+					}
+					blocks++
+					continue
+				}
 			}
 			big := cs.size.readBitFast()
 			if useMacro && big {
@@ -282,7 +323,7 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte) error {
 // decodePlainPlanes decodes a plain classic picture's channel segments
 // (cb, cr nil when absent) into d's planes, blurs the chroma (r > 0) and
 // converts them into pix (RGBA, stride a row).
-func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, pix []byte, stride int) error {
+func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged bool, pix []byte, stride int) error {
 	for c := range 3 {
 		d.planes[c] = grow(d.planes[c], w*h)
 	}
@@ -301,7 +342,7 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, pix []byte, str
 		if segs[c] == nil {
 			return
 		}
-		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c]); errs[c] != nil {
+		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged); errs[c] != nil {
 			return
 		}
 		if c > 0 && r > 0 {

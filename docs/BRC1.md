@@ -29,8 +29,9 @@ are MSB-first. Method 16 uses unsigned varints and a bitmap as specified below.
 
 Channel mask bits 0, 1, 2 indicate the three color streams respectively. The
 first is required. Bit 3 indicates the reversible lossless RGB transform below;
-without it the streams use the original Y/Cb/Cr interpretation. Other bits are
-invalid. Lossless mode requires small blocks of 1, macroblocks of 2, and either
+without it the streams use the original Y/Cb/Cr interpretation. Bit 4 marks
+predicted values (`-cpred`), bit 5 glyph tiles (`-cglyph`), bit 6 merged flat
+macroblocks (below). Bit 7 is invalid. Lossless mode requires small blocks of 1, macroblocks of 2, and either
 all three channels or the first channel alone (for an already grayscale input).
 Each channel record begins with a 4-byte block count, followed by five streams:
 
@@ -39,6 +40,18 @@ Each channel record begins with a 4-byte block count, followed by five streams:
 3. Pattern bits (only for pattern blocks).
 4. Delta-coded foreground levels (one byte per block).
 5. Delta-coded background levels (one byte per pattern block).
+
+With bit 6 (merged flat macroblocks, lossy only, macroblocks larger than
+small blocks) each channel's size flags start with one bit: 0, the size flags
+follow as above; 1, a quadtree of merge flags over the grid of macroblocks
+follows, then the size flags of the macroblocks not merged. The quadtree
+covers the grid in groups of 8×8 macroblocks, row by row; a group lying
+wholly within the grid has a flag (1: merged), and a group not merged, or
+not wholly within the grid, has its four quarters in turn (top left, top
+right, bottom left, bottom right), down to groups of 2×2. A merged group is
+one solid block of one value: it has no size flags, one type flag (0) and
+one foreground level, at the place of its top-left macroblock in the
+stream's order; its other macroblocks have nothing.
 
 Each stream contains a 4-byte raw length, a 4-byte stored length, a one-byte
 method, and `stored length` bytes. Methods:

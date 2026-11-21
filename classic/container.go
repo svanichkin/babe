@@ -26,6 +26,7 @@ const (
 type payloadHeader struct {
 	small, macro, w, h, channels            int
 	w4, h4, fullW, fullH, groups, maxBlocks int
+	merged                                  bool // channelFlagMerge: the size stream holds the merge quadtree too
 }
 
 func checkImageSize(w, h int) error {
@@ -45,9 +46,10 @@ func parsePayloadHeader(data []byte) (payloadHeader, error) {
 		return h, fmt.Errorf("invalid block sizes %d/%d", h.small, h.macro)
 	}
 	mask := data[9]
-	if mask&channelFlagY == 0 || mask & ^byte(channelFlagY|channelFlagCb|channelFlagCr|channelFlagLossless|channelFlagPredict|channelFlagGlyph) != 0 {
+	if mask&channelFlagY == 0 || mask & ^byte(channelFlagY|channelFlagCb|channelFlagCr|channelFlagLossless|channelFlagPredict|channelFlagGlyph|channelFlagMerge) != 0 {
 		return h, fmt.Errorf("invalid channel mask %d", mask)
 	}
+	h.merged = mask&channelFlagMerge != 0
 	if mask&channelFlagLossless != 0 {
 		color := mask & (channelFlagCb | channelFlagCr)
 		if h.small != 1 || h.macro != 2 || (color != 0 && color != channelFlagCb|channelFlagCr) {
@@ -103,6 +105,11 @@ func (h payloadHeader) checkLength(stream, n, blocks int) error {
 	switch stream {
 	case 0:
 		valid = n == (h.groups+7)/8
+		if h.merged {
+			// The merged bit, the merge quadtree's flags (fewer than a third
+			// a macroblock) and the bits of the macroblocks not merged.
+			valid = n <= (2*h.groups+8)/8
+		}
 	case 1:
 		valid = n == (blocks+7)/8
 	case 2:
@@ -508,6 +515,17 @@ func validatePayload(data []byte) error {
 		}
 		bit := func(s, i int) bool { return streams[s][i/8]&(1<<(7-i%8)) != 0 }
 		count, patterns, patternBits := 0, 0, 0
+		var lead []int8
+		sizeAt := 0 // the next size bit
+		if h.merged {
+			sizeR := newBitReader(streams[0])
+			gw := h.fullW / h.macro
+			var err error
+			if lead, err = mergeLayout(&sizeR, gw, h.groups/max(1, gw), nil); err != nil {
+				return err
+			}
+			sizeAt = sizeR.idx*8 + int(sizeR.bit)
+		}
 		visit := func(area int) error {
 			if count >= blocks {
 				return fmt.Errorf("too few block values")
@@ -523,7 +541,20 @@ func validatePayload(data []byte) error {
 			return nil
 		}
 		for g := 0; g < h.groups; g++ {
-			if bit(0, g) {
+			if lead != nil && lead[g] != 0 {
+				if lead[g] > 0 { // a merged group: one solid value
+					if err := visit(h.macro * h.macro); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if sizeAt >= 8*len(streams[0]) {
+				return fmt.Errorf("size stream too short")
+			}
+			big := bit(0, sizeAt)
+			sizeAt++
+			if big {
 				if err := visit(h.macro * h.macro); err != nil {
 					return err
 				}

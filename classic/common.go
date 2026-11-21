@@ -1205,14 +1205,14 @@ func (s *encoderChannelScratch) quad(plane []uint8, stride, x0, y0 int, pw *bitW
 // square is block for an n x n block (4 or 8) without dithering, simplified
 // patterns, glyph tiles or a lambda: the same values and bits in one pass
 // over the pixels and one more, the classification without a branch.
-func (s *encoderChannelScratch) square(plane []uint8, stride, x0, y0, n int, pw *bitWriter) (uint8, uint8, bool) {
+func (s *encoderChannelScratch) squareCore(plane []uint8, stride, x0, y0, n int) (uint8, uint8, bool, uint64) {
 	total := uint32(n * n)
 	sum, lo, hi := s.pyr[n/4].at(x0, y0, n) // the sum, least and greatest value from the pyramid
 	mean := uint8(sum / total)
 	step := s.quantStep
 	if t := s.solidThreshold; t > 0 && (t >= 256 || int(hi)-int(lo) < t) {
 		v := quantizeLevel(mean, step)
-		return v, v, false
+		return v, v, false, 0
 	}
 	// v >= mean set; when that leaves one side empty and the block spans 8
 	// levels or more, v > mean (encodeBlockBits' retry).
@@ -1248,19 +1248,32 @@ func (s *encoderChannelScratch) square(plane []uint8, stride, x0, y0, n int, pw 
 	}
 	if fgCnt == 0 || fgCnt == total {
 		v := quantizeLevel(mean, step)
-		return v, v, false
+		return v, v, false, 0
 	}
 	fg := quantizeLevel(uint8(fgSum/fgCnt), step)
 	bg := quantizeLevel(uint8((sum-fgSum)/(total-fgCnt)), step)
 	if fg == bg {
-		return fg, bg, false
+		return fg, bg, false, 0
 	}
-	if quarters {
+	return fg, bg, true, bits
+}
+
+// square is squareCore with the mask written to pw.
+func (s *encoderChannelScratch) square(plane []uint8, stride, x0, y0, n int, pw *bitWriter) (uint8, uint8, bool) {
+	fg, bg, pat, bits := s.squareCore(plane, stride, x0, y0, n)
+	if pat {
+		writeSquareMask(pw, bits, n)
+	}
+	return fg, bg, pat
+}
+
+// writeSquareMask writes squareCore's mask bits of an n x n block.
+func writeSquareMask(pw *bitWriter, bits uint64, n int) {
+	if n == 8 && smallBlock == 4 && macroBlock == 8 {
 		pw.writeBits(bits, 64)
 	} else {
 		writePatternComposite(pw, bits, n, n)
 	}
-	return fg, bg, true
 }
 
 // pyr2Go fills the 2x2 blocks of rows r0 and r1 from block from: their
@@ -1349,6 +1362,15 @@ type encoderChannelScratch struct {
 	fgVals         []uint8
 	bgVals         []uint8
 	pyr            [3]blockStats // the plane's 2x2, 4x4 and 8x8 blocks (pyramid)
+
+	// Merging (classic_merge.go): on, and the share a channel's merge
+	// must take away; each macroblock's planned coding and merge state.
+	merge    bool
+	mergeMin float64
+	mRes     []macroPlan
+	mState   []int8
+	mMap     bitAppender
+	mLevel   [3][]int16 // groups of 2x2, 4x4, 8x8 macroblocks: one solid value, or -1
 }
 
 // blockStats are the sum, least and greatest value of each n x n block of

@@ -897,6 +897,14 @@ func (d *Decoder) decodeChannelInto(data []byte, imgW, imgH int, scratch *decode
 	return plane, nil
 }
 
+// plainPath reports whether a classic picture is decoded through planes
+// (decode_planes.go): lossy, no -smooth, corners, gradients or dithering
+// (the 2x2 quad blocks aside, which have a path of their own).
+func (d *Decoder) plainPath(postfilter, lossless bool, corners *cornerGrid, gradients []largeGradient) bool {
+	return !lossless && !postfilter && !d.Smooth && !d.Dither2 && !d.Dither3 && !d.GlyphsOnly && !d.CornerGradient && !d.GlyphBlend &&
+		corners == nil && len(gradients) == 0 && !d.sharedGradient
+}
+
 func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) {
 	if len(compData) >= 4 && string(compData[:4]) == classicSayMagic {
 		return d.say.decode(compData, d.SayNearest, d)
@@ -973,6 +981,22 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 			return nil, fmt.Errorf("decode payload: %w", err)
 		}
 		d.payload = payload
+	}
+	mergedPlanar := false
+	if smoothPlanes == nil && len(payload) >= payloadHeaderSize && string(payload[:len(codec)]) == codec && payload[9]&channelFlagMerge != 0 {
+		// Merged flat macroblocks (classic_merge.go): the planar path
+		// reads them as they are, the others have them expanded back.
+		h, err := parsePayloadHeader(payload)
+		if err != nil {
+			return nil, fmt.Errorf("decode payload: %w", err)
+		}
+		if h.small == 1 && h.macro == 2 || !d.plainPath(postfilter, payload[9]&channelFlagLossless != 0, storedCorners, gradients) {
+			if payload, err = mergePayload(payload, false); err != nil {
+				return nil, fmt.Errorf("decode payload: %w", err)
+			}
+		} else {
+			mergedPlanar = true
+		}
 	}
 	if smoothPlanes == nil && len(payload) >= payloadHeaderSize && string(payload[:len(codec)]) == codec && payload[9]&channelFlagGlyph != 0 {
 		// Glyph tiles (Encoder.ClassicGlyphs): back to the masks.
@@ -1132,14 +1156,13 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	}
 
 	lossless := channelsMask&channelFlagLossless != 0
-	if smoothPlanes == nil && !lossless && !postfilter && !d.Smooth && !d.Dither2 && !d.Dither3 && !d.GlyphsOnly && !d.CornerGradient && !d.GlyphBlend &&
-		storedCorners == nil && len(gradients) == 0 && !d.sharedGradient {
+	if smoothPlanes == nil && d.plainPath(postfilter, lossless, storedCorners, gradients) {
 		// A plain classic picture: through planes (decode_planes.go).
 		r := 0
 		if macroBlock == 4 || macroBlock == 8 {
 			r = cmp.Or(d.ClassicChromaBlur, classicChromaBlurDefault)
 		}
-		if err := d.decodePlainPlanes([3][]byte{ySeg, cbSeg, crSeg}, imgW, imgH, r, pix, stride); err != nil {
+		if err := d.decodePlainPlanes([3][]byte{ySeg, cbSeg, crSeg}, imgW, imgH, r, mergedPlanar, pix, stride); err != nil {
 			return nil, err
 		}
 		return dst, nil

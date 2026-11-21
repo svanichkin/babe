@@ -144,6 +144,7 @@ type Encoder struct {
 	// two-tone 8x8 blocks with two tiles of Say's glyphs, the file holding
 	// only their numbers (classic_glyphs.go).
 	ClassicGlyphs bool
+
 	// ClassicDown (-cdown=f, experimental, 2 or more): the classic mode
 	// codes the picture at 1/f of its size, the decoder enlarging it back:
 	// cells f times larger, as Say's below its finest (classic_down.go).
@@ -407,6 +408,9 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 	spread := channelMacroSpread(stride, height)
 
 	if useMacro && smallBlock == 1 && macroBlock == 2 {
+		if scratch.merge {
+			sizeW.writeBit(false) // never merged at 2x2 macroblocks
+		}
 		// Specialized hot path for the most common setting (quality >= 80):
 		// - macro blocks are 2x2
 		// - small blocks are 1x1 (always solid, no pattern bits)
@@ -518,11 +522,47 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 	if pyr {
 		scratch.pyramid(plane, stride, w4, h4, macroBlock)
 	}
+	// Merging (classic_merge.go): the macroblocks planned first, then coded
+	// from the plan, the merged ones skipped.
+	planned := scratch.merge && pyr && squares && useMacro
+	if scratch.merge && !planned {
+		sizeW.writeBit(false)
+	}
+	if planned {
+		scratch.planMerge(plane, stride, fullW, fullH, macroBlock, spread, &sizeW)
+	}
+	gw := fullW / max(1, macroBlock)
 	// main macroBlock x macroBlock area
 	for my := 0; my < fullH; my += macroBlock {
 		for mx := 0; mx < fullW; mx += macroBlock {
+			if planned {
+				i := (my/macroBlock)*gw + mx/macroBlock
+				r := &scratch.mRes[i]
+				switch scratch.mState[i] {
+				case 2:
+					continue // covered by its group's leader
+				case 1:
+					typeW.writeBit(false) // a merged group: one solid value
+					scratch.fgVals = append(scratch.fgVals, r.fg)
+					blockCount++
+					continue
+				}
+				sizeW.writeBit(r.big)
+				if r.big {
+					scratch.fgVals = append(scratch.fgVals, r.fg)
+					if r.pat {
+						writeSquareMask(&patternW, r.bits, macroBlock)
+						scratch.bgVals = append(scratch.bgVals, r.bg)
+					}
+					typeW.writeBit(r.pat)
+					blockCount++
+					continue
+				}
+				// Split: as below.
+			}
 			var useBig bool
 			switch {
+			case planned:
 			case !useMacro:
 			case scratch.wholeMacro:
 				useBig = true
@@ -534,7 +574,9 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 			default:
 				useBig = canUseBigBlockChannel(plane, stride, height, mx, my, blockSpread(spread, mx, my))
 			}
-			sizeW.writeBit(useBig)
+			if !planned {
+				sizeW.writeBit(useBig)
+			}
 			if useBig {
 				var fg, bg uint8
 				var isPattern bool
@@ -866,6 +908,16 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	channelsMask := byte(channelFlagY)
 	if encQuality == 100 {
 		channelsMask |= channelFlagLossless
+	}
+	// Flat macroblocks merged (classic_merge.go): the plain classic mode's.
+	merge := encQuality != 100 && !e.ClassicPredict && !e.ClassicGlyphs && macroBlock > smallBlock &&
+		!e.SparseCorners && !e.LargeGradients && !e.Hybrid && !e.CornerData
+	if merge {
+		channelsMask |= channelFlagMerge
+	}
+	for c := range e.ch {
+		e.ch[c].merge = merge
+		e.ch[c].mergeMin = classicMergeMin
 	}
 	if !encodeBW {
 		channelsMask |= channelFlagCb | channelFlagCr

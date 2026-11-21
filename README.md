@@ -184,6 +184,12 @@ powers of two, smoothing, chroma solid threshold), q0–q99 evenly by size,
 so size and quality grow together on any picture. On camera frames the
 ladder spans 240 bytes to lossless; below about 2 KB the classic blocks
 blotch the colour, and Say's cells look better there.
+Aligned groups of 2×2, 4×4 or 8×8 flat macroblocks of one value (walls,
+the sky, a call's background) are coded once (the same pixels): camera
+frames 4.4–11.8% smaller at the same quality, screens 1.7–5.3%, photos
+about the same, and both coding and decoding faster. The encoder plans the
+macroblocks first and does not code the merged ones; older decoders do not
+read such files.
 The decoder blurs the classic blocks' chroma by a 5×5 box at macroblocks
 of 8 and 4 (`Decoder.ClassicChromaBlur`; classic video keeps it as decoded):
 the solid chroma blocks' coloured patches go, the chroma's PSNR +2.0–2.6 dB
