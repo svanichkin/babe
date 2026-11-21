@@ -9,10 +9,11 @@ numbers) and taken off this list.
 1. **Split's many small leaves at high qualities** (drawing them and
    their sides is most of decoding there: GB82 q90).
 2. **YCbCr shown without RGB**: Decoder.DecodeNative hands over planes
-   (block, text, split without exact cell colours); still to do: BabeCam
-   (and Say) showing them through Core Video / Metal, the GPU converting as
-   it draws, and split's exact cells (most split frames hand over RGBA for
-   them).
+   (block, text, split without exact cell colours). BabeCam showing Babe's
+   pictures through Core Video and Core Image: done in branch babecam-ycc
+   (3d8e583), waiting for the user's eye (the GPU's conversion ±1 level).
+   Still to do: the videos (Picture is RGBA), Say's cells, split's exact
+   cells (most split frames hand over RGBA for them).
 ## Networks
 
 All on the text network's base (internal/textmap): a quantized
