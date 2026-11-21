@@ -8,7 +8,8 @@
 set -e
 cd "$(dirname "$0")/.."
 root=$PWD
-ref=${1:-HEAD}
+# REF is resolved here: in the worktree HEAD would be its own.
+ref=$(git rev-parse --verify "${1:-HEAD}^{commit}")
 export PATH=/opt/homebrew/bin:$PATH
 wt=$root/tests/.wt
 if [ ! -d "$wt" ]; then
