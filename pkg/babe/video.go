@@ -44,6 +44,7 @@ type videoFrame struct {
 	id     uint16
 	w, h   int
 	planes [3][]byte
+	source [3][]byte       // encoder: camera frame corresponding to this reference
 	head   [videoHead]byte // its image's header but the checksum
 }
 
@@ -108,6 +109,17 @@ func (r *videoRing) get(id uint16, w, h int) ([3][]byte, bool) {
 	return [3][]byte{}, false
 }
 
+func (r *videoRing) source(id uint16, w, h int) [3][]byte {
+	for _, fs := range [][]videoFrame{r.f, r.marks} {
+		for i := len(fs) - 1; i >= 0; i-- {
+			if f := &fs[i]; f.id == id && f.w == w && f.h == h {
+				return f.source
+			}
+		}
+	}
+	return [3][]byte{}
+}
+
 func newest(fs []videoFrame) (uint16, bool) {
 	if len(fs) == 0 {
 		return 0, false
@@ -123,15 +135,19 @@ type SplitVideoEncoder struct {
 	Dec *Decoder
 	// KeyEvery is the frames between keyframes (0: the first only).
 	KeyEvery int
-	ring     videoRing
-	w, h     int
-	n        int
-	id       uint16   // the next frame's number
-	prev     uint16   // the frame before's
-	against  []uint16 // the next frame's reference when told: the first kept
-	mustAg   bool     // one of against or a keyframe (a recovery), else against or the frame before
-	forceKey bool
-	lastKey  bool
+	// SkipUnchanged returns an empty payload for camera changes below the
+	// local noise threshold relative to the current source reference.
+	SkipUnchanged bool
+	ring          videoRing
+	w, h          int
+	n             int
+	id            uint16   // the next frame's number
+	prev          uint16   // the frame before's
+	against       []uint16 // the next frame's reference when told: the first kept
+	mustAg        bool     // one of against or a keyframe (a recovery), else against or the frame before
+	forceKey      bool
+	lastKey       bool
+	lastQ         int
 }
 
 // NewSplitVideoEncoder codes with enc, the reference drawn by dec.
@@ -163,7 +179,8 @@ func (v *SplitVideoEncoder) LastID() uint16 { return v.id - 1 }
 func (v *SplitVideoEncoder) LastKey() bool { return v.lastKey }
 
 // Encode codes a frame at quality q (0-99) and returns it with the planes
-// the decoder will show.
+// the decoder will show. With SkipUnchanged, nil data means the previous
+// picture stays; no new video reference is created.
 func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, cb, cr []byte, err error) {
 	q = min(99, max(0, q))
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
@@ -181,16 +198,23 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 			ok = false
 		}
 	}
+	recovering := v.mustAg && len(v.against) > 0
 	v.against = v.against[:0]
 	key := !ok || v.forceKey || v.KeyEvery > 0 && v.n%v.KeyEvery == 0
 	v.forceKey = false
+	if v.SkipUnchanged && !key && !recovering && refID == v.prev && q == v.lastQ && cameraFrameStill(frame, v.ring.source(refID, w, h)) {
+		return nil, ref[0], ref[1], ref[2], nil
+	}
 	if key {
 		v.Enc.Ref, v.Dec.Ref = [3][]byte{}, [3][]byte{}
+		v.Enc.sourceRef = [3][]byte{}
 	} else {
 		v.Enc.Ref, v.Dec.Ref = ref, ref
+		v.Enc.sourceRef = v.ring.source(refID, w, h)
 	}
 	b, err := v.Enc.Encode(frame, q, false)
 	v.Enc.Ref = [3][]byte{}
+	v.Enc.sourceRef = [3][]byte{}
 	if err != nil {
 		v.Dec.Ref = [3][]byte{}
 		return nil, nil, nil, nil, err
@@ -208,8 +232,42 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		return nil, nil, nil, nil, fmt.Errorf("video: a short image")
 	}
 	refHead, _ := v.ring.head(refID)
+	var source [3][]byte
+	for c := range source {
+		source[c] = make([]byte, w*h)
+	}
+	for py := 0; py < h; py++ {
+		for px := 0; px < w; px++ {
+			i, ci := py*w+px, frame.COffset(px, py)
+			source[0][i], source[1][i], source[2][i] = frame.Y[frame.YOffset(px, py)], frame.Cb[ci], frame.Cr[ci]
+		}
+	}
+	if !key {
+		previous := v.ring.source(refID, w, h)
+		for c := range source {
+			ch := v.Dec.bsm3[c]
+			if ch == nil || len(previous[c]) != w*h || len(ch.copied) < w*h || len(ch.copyID) < w*h {
+				continue
+			}
+			for i, copied := range ch.copied[:w*h] {
+				if copied == 0 || ch.copyID[i] == 0 {
+					continue
+				}
+				mv := ch.sourceMV[ch.copyID[i]-1]
+				x, y := i%w, i/w
+				sx, sy := max(0, min(w-1, x+int(mv[0]))), max(0, min(h-1, y+int(mv[1])))
+				source[c][i] = byte(max(0, min(255, int(previous[c][sy*w+sx])+int(mv[2]))))
+			}
+		}
+	}
 	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, b[:videoHead])
+	// The ring and its periodic marks share the same immutable source planes.
+	v.ring.f[len(v.ring.f)-1].source = source
+	if id%videoMarkEvery == 0 {
+		v.ring.marks[len(v.ring.marks)-1].source = source
+	}
 	v.w, v.h, v.prev, v.lastKey = w, h, id, key
+	v.lastQ = q
 	v.id++
 	v.n++
 	head := []byte{videoKey, 0, 0}
@@ -223,6 +281,37 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		head = append(head, 1)
 	}
 	return append(head, b...), y, cb, cr, nil
+}
+
+// cameraFrameStill ignores small sensor noise, but checks each 8x8 region
+// independently so that a local change cannot disappear in a frame average.
+func cameraFrameStill(frame *image.YCbCr, source [3][]byte) bool {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	if len(source[0]) != w*h || len(source[1]) != w*h || len(source[2]) != w*h {
+		return false
+	}
+	const meanLimit, pixelLimit = 3, 24
+	for by := 0; by < h; by += 8 {
+		for bx := 0; bx < w; bx += 8 {
+			x1, y1 := min(w, bx+8), min(h, by+8)
+			sum := 0
+			for y := by; y < y1; y++ {
+				for x := bx; x < x1; x++ {
+					i, ci := y*w+x, frame.COffset(x, y)
+					d := absInt(int(frame.Y[frame.YOffset(x, y)])-int(source[0][i])) +
+						absInt(int(frame.Cb[ci])-int(source[1][i])) + absInt(int(frame.Cr[ci])-int(source[2][i]))
+					if d > pixelLimit {
+						return false
+					}
+					sum += d
+				}
+			}
+			if sum > meanLimit*(x1-bx)*(y1-by) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // SplitVideoDecoder decodes frames of video (SplitVideoEncoder's).

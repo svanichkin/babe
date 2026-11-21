@@ -79,6 +79,8 @@ func newBabe(label string, smooth, textNN bool) *babeCodec {
 		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
 		e.TextNN = textNN
+	} else {
+		countCells(e) // the block mode's cells (cells.go)
 	}
 	return &babeCodec{label: label, smooth: smooth, enc: e, dec: d}
 }
@@ -125,7 +127,8 @@ type splitVideo struct {
 	dec   *babe.SplitVideoDecoder
 	net   *splitNet
 	netSc int
-	src   []byte // the luma of the camera frame shown
+	src   []byte      // the luma of the camera frame shown
+	shown *image.RGBA // last picture, reused when no frame is sent
 }
 
 func (c *splitVideo) name() string {
@@ -136,7 +139,7 @@ func (c *splitVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 	if c.opts != splitSwitches {
 		// Afresh, from a keyframe: frames on the way were coded the other
 		// way.
-		c.opts, c.enc, c.dec, c.net = splitSwitches, nil, nil, nil
+		c.opts, c.enc, c.dec, c.net, c.shown = splitSwitches, nil, nil, nil, nil
 	}
 	if netChoice > 0 {
 		if c.net == nil || c.netSc != netChoice {
@@ -156,16 +159,20 @@ func (c *splitVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		_, d := newSplitCoders()
 		_, d2 := newSplitCoders()
 		c.enc, c.dec = babe.NewSplitVideoEncoder(e, d), babe.NewSplitVideoDecoder(d2)
+		c.enc.SkipUnchanged = true
 	}
 	b, _, _, _, err := c.enc.Encode(frame, q)
 	if err != nil {
 		return nil, 0, err
 	}
+	if len(b) == 0 {
+		return c.shown, 0, nil
+	}
 	if _, _, _, _, _, err := c.dec.Decode(b); err != nil {
 		return nil, 0, err
 	}
-	out, err := c.dec.Picture() // a new image: the window may still show the one before
-	return out, len(b), err
+	c.shown, err = c.dec.Picture() // a new image: the window may still show the one before
+	return c.shown, len(b), err
 }
 
 // source is the luma of the camera frame the picture shown was made of.
@@ -225,8 +232,8 @@ func (c *blockVideo) name() string {
 	if c.enc == nil {
 		return "Block (видео)"
 	}
-	cq, hold, drop := babe.BlockVideoLadder(c.q)
-	return fmt.Sprintf("Block (видео, q%d: block q%d, порог %.1f, −%d)", c.q, cq, float64(hold)/10, drop)
+	cq, _, drop := babe.BlockVideoLadder(c.q)
+	return fmt.Sprintf("Block (видео, q%d: block q%d, порог %.1f, −%d)", c.q, cq, babe.BlockVideoChangeThreshold(c.q), drop)
 }
 
 // source is the luma of the camera frame the picture shown was made of.
@@ -242,8 +249,11 @@ func (c *blockVideo) netStatus() string {
 
 func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
 	if c.enc == nil {
-		c.enc = babe.NewBlockVideoEncoder(babe.NewEncoder())
+		c.enc = babe.NewBlockVideoEncoder(countCells(babe.NewEncoder()))
 		c.dec = babe.NewBlockVideoDecoder(babe.NewDecoder())
+		// The receiver learns the same palette from decoded frames.
+		c.enc.UseAdaptivePalette()
+		c.dec.UseAdaptivePalette()
 	}
 	c.q, c.src = q, frame.Y
 	if netChoice > 0 {

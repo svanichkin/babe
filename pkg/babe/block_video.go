@@ -22,9 +22,11 @@ import (
 // mode (an atlas as wide as the frame, its spare slots flat grey); the
 // other tiles stay as they were. A frame with no changed tile is not sent.
 //
-// A tile changes when the mean colour difference from the frame shown
+// A tile changes when the mean colour difference from the camera pixels
+// saved at its last update
 // (|dY| + |dCb| + |dCr| a pixel) of one of its 4x4 squares passes the hold (Encoder: the block
-// quality's luma step times BlockVideoHold, in tenths), or half of it
+// quality's luma step times BlockVideoHold, in tenths; EncodeLadder uses
+// BlockVideoChangeThreshold instead), or half of it
 // once the tile has stood blockVideoAge frames (a slow change is sent in
 // the end).
 //
@@ -178,23 +180,38 @@ type BlockVideoEncoder struct {
 	// Hold, when set, stands for BlockVideoHold; Drop codes the change
 	// frames' tiles that many block qualities below the keyframe's (motion
 	// hides the detail; a tile standing is sent again in the end by its
-	// age). EncodeLadder sets both.
-	Hold, Drop int
-	Enc        *Encoder
-	dec        BlockVideoDecoder // what the receiver shows
-	forceKey   bool
-	age        []uint16 // frames each tile has stood
-	tiles      tileMap
-	moved      []bool // this frame's tiles that changed
-	near       []bool
-	atlas      *image.YCbCr
-	flate      videoFlate
+	// age). EncodeLadder sets both, but uses its own change threshold.
+	Hold, Drop  int
+	Enc         *Encoder
+	dec         BlockVideoDecoder // what the receiver shows
+	source      videoPlanes       // camera pixels at each tile's last update
+	forceKey    bool
+	ladderLimit int      // per-tile difference limit, set during EncodeLadder
+	age         []uint16 // frames each tile has stood
+	tiles       tileMap
+	moved       []bool // this frame's tiles that changed
+	near        []bool
+	atlas       *image.YCbCr
+	flate       videoFlate
 }
 
 // NewBlockVideoEncoder codes with enc (the block mode: its ladder off).
 func NewBlockVideoEncoder(enc *Encoder) *BlockVideoEncoder {
 	return &BlockVideoEncoder{Enc: enc, dec: BlockVideoDecoder{Dec: NewDecoder()}}
 }
+
+// UseAdaptivePalette codes the masks by a palette learnt from the stream
+// (block_palette.go): the decoder of what is sent learns it, the coder
+// takes it; the receiver's decoder (BlockVideoDecoder.UseAdaptivePalette)
+// learns the same.
+func (v *BlockVideoEncoder) UseAdaptivePalette() {
+	p := NewAdaptivePalette()
+	v.dec.Dec.Palette, v.Enc.Palette = p, p
+}
+
+// UseAdaptivePalette learns the palette the coder codes with
+// (BlockVideoEncoder.UseAdaptivePalette).
+func (d *BlockVideoDecoder) UseAdaptivePalette() { d.Dec.Palette = NewAdaptivePalette() }
 
 // ForceKeyframe makes the next frame a keyframe.
 func (v *BlockVideoEncoder) ForceKeyframe() { v.forceKey = true }
@@ -209,6 +226,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	d := &v.dec
 	if v.forceKey || d.shown == nil || d.w != w || d.h != h {
 		v.forceKey = false
+		if v.Enc.Palette != nil {
+			v.Enc.Palette.Reset()
+		}
 		b, err := v.Enc.encode(frame, q, false, v.Enc.BlockChromaQ)
 		if err != nil {
 			return nil, err
@@ -218,6 +238,10 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			return nil, err
 		}
 		v.age = make([]uint16, d.tilesW*d.tilesH)
+		v.source.y = grow(v.source.y, w*h)
+		v.source.cb = grow(v.source.cb, w*h)
+		v.source.cr = grow(v.source.cr, w*h)
+		v.saveSource(frame, 0, 0, w, h)
 		return out, nil
 	}
 	tw, th := d.tilesW, d.tilesH
@@ -226,8 +250,16 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	if v.Hold > 0 {
 		hold = v.Hold
 	}
-	limit := blockScale(q).YStep * hold * 16 / 10 * (blockTile * blockTile / 16)
-	// Which tiles changed: by their mean; and beside a tile that changed (a
+	// A very coarse quantizer must not make motion detection equally coarse:
+	// otherwise q0 tolerates a 160-level combined colour error per pixel.
+	// Keep the coding quality intact and cap only the comparison threshold.
+	comparisonStep := min(blockScale(q).YStep, 4)
+	limit := comparisonStep * hold * 16 / 10 * (blockTile * blockTile / 16)
+	if v.ladderLimit > 0 {
+		limit = v.ladderLimit
+	}
+	// Which tiles changed against the camera pixels at their last update:
+	// by their mean; and beside a tile that changed (a
 	// moving head's edge), also by their worst 4x4 square (an edge that
 	// moved a pixel or two, which the mean hides: tails of held tiles).
 	if len(v.moved) != tw*th {
@@ -238,10 +270,10 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if v.age[i] >= blockVideoAge {
 			l /= 2
 		}
-		v.moved[i] = d.tileMean(frame, i%tw, i/tw, 0, 0) > l
+		v.moved[i] = d.tileMeanOff(&v.source, frame, i%tw, i/tw, 0, 0, 0) > l
 	}
 	if BlockVideoEdges > 0 {
-		sq := blockScale(q).YStep * hold * 16 / 10 * BlockVideoEdges / 10 // a 4x4 square's
+		sq := limit * 16 / (blockTile * blockTile) * BlockVideoEdges / 10 // a 4x4 square's
 		near := append(v.near[:0], v.moved...)
 		v.near = near
 		for i, m := range near {
@@ -250,7 +282,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			}
 			x, y := i%tw, i/tw
 			if (x > 0 && near[i-1]) || (x+1 < tw && near[i+1]) || (y > 0 && near[i-tw]) || (y+1 < th && near[i+tw]) {
-				v.moved[i] = d.worstSquare(frame, x, y) > sq
+				v.moved[i] = d.worstSquare(frame, &v.source, x, y) > sq
 			}
 		}
 	}
@@ -332,7 +364,24 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	if err := d.Decode(out); err != nil {
 		return nil, err
 	}
+	for i, mode := range v.tiles.mode {
+		if mode != tileKeep {
+			x, y := (i%tw)*blockTile, (i/tw)*blockTile
+			v.saveSource(frame, x, y, min(w, x+blockTile), min(h, y+blockTile))
+		}
+	}
 	return out, nil
+}
+
+// saveSource remembers the camera pixels corresponding to updated tiles.
+func (v *BlockVideoEncoder) saveSource(frame *image.YCbCr, x0, y0, x1, y1 int) {
+	w := frame.Rect.Dx()
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i, ci := y*w+x, frame.COffset(x, y)
+			v.source.y[i], v.source.cb[i], v.source.cr[i] = frame.Y[frame.YOffset(x, y)], frame.Cb[ci], frame.Cr[ci]
+		}
+	}
 }
 
 // videoPlanes is a frame shown in Y Cb Cr.
@@ -361,16 +410,26 @@ func BlockVideoLadder(q int) (blockQ, hold, drop int) {
 	return l[0], l[1], l[2]
 }
 
-// EncodeLadder is Encode at the video's quality q (BlockVideoLadder).
+// BlockVideoChangeThreshold is the mean combined Y, Cb and Cr difference
+// per pixel at which a tile is updated. It decreases steadily with video q.
+func BlockVideoChangeThreshold(q int) float64 {
+	return float64(200-180*max(0, min(100, q))/100) / 10
+}
+
+// EncodeLadder is Encode at the video's quality q (BlockVideoLadder), with
+// a change threshold that decreases smoothly with the video quality.
 func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, error) {
 	cq, hold, drop := BlockVideoLadder(q)
 	v.Hold, v.Drop = hold, drop
+	v.ladderLimit = (200 - 180*max(0, min(100, q))/100) * blockTile * blockTile / 10
+	defer func() { v.ladderLimit = 0 }()
 	return v.Encode(frame, cq)
 }
 
 // BlockVideoDecoder decodes the block mode's video.
 type BlockVideoDecoder struct {
 	Dec            *Decoder
+	LastBlock      []byte // the block picture the last Decode decoded (nil: none, all copies or kept); for tests
 	shown          *image.RGBA
 	y, cb, cr      []byte // the frame shown in Y Cb Cr (the encoder's: what changed)
 	w, h           int
@@ -399,11 +458,15 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	}
 	// The frames are references and the atlases unrelated tiles side by
 	// side: the chroma as decoded (block_chroma_blur.go).
+	d.LastBlock = nil
 	keep := d.Dec.BlockChromaBlur
 	d.Dec.BlockChromaBlur, d.Dec.blockVideo = -1, true
 	defer func() { d.Dec.BlockChromaBlur, d.Dec.blockVideo = keep, false }()
 	switch data[0] {
 	case blockVideoKey:
+		if d.Dec.Palette != nil {
+			d.Dec.Palette.Reset()
+		}
 		im, err := d.Dec.Decode(data[1:], false)
 		if err != nil {
 			return err
@@ -415,6 +478,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.y, d.cb, d.cr = make([]byte, d.w*d.h), make([]byte, d.w*d.h), make([]byte, d.w*d.h)
 		d.toYCbCr(0, 0, d.w, d.h)
 		d.lastAtlas = append(d.lastAtlas[:0], data[1:]...)
+		d.LastBlock = d.lastAtlas
 		d.refs = d.refs[:0]
 		d.pushRef()
 		return nil
@@ -450,6 +514,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 				return err
 			}
 			d.lastAtlas = append(d.lastAtlas[:0], pic...)
+			d.LastBlock = d.lastAtlas
 		}
 		// Copies take the frames as they were before this one's tiles.
 		slot := 0
@@ -598,8 +663,8 @@ func (f *videoFlate) inflateDict(z, dict []byte) ([]byte, error) {
 // it (no faster, 0.15-0.35 dB worse).
 
 // worstSquare is the largest summed |dY| + |dCb| + |dCr| of a whole 4x4
-// square of a tile of frame against the frame shown.
-func (d *BlockVideoDecoder) worstSquare(frame *image.YCbCr, tx, ty int) int {
+// square of a tile of frame against the camera pixels at its last update.
+func (d *BlockVideoDecoder) worstSquare(frame *image.YCbCr, ref *videoPlanes, tx, ty int) int {
 	x0, y0 := tx*blockTile, ty*blockTile
 	x1, y1 := min(d.w, x0+blockTile), min(d.h, y0+blockTile)
 	worst := 0
@@ -609,8 +674,8 @@ func (d *BlockVideoDecoder) worstSquare(frame *image.YCbCr, tx, ty int) int {
 			for y := sy; y < sy+4; y++ {
 				for x := sx; x < sx+4; x++ {
 					i, ci := y*d.w+x, frame.COffset(x, y)
-					s += absInt(int(frame.Y[frame.YOffset(x, y)])-int(d.y[i])) + absInt(int(frame.Cb[ci])-int(d.cb[i])) +
-						absInt(int(frame.Cr[ci])-int(d.cr[i]))
+					s += absInt(int(frame.Y[frame.YOffset(x, y)])-int(ref.y[i])) + absInt(int(frame.Cb[ci])-int(ref.cb[i])) +
+						absInt(int(frame.Cr[ci])-int(ref.cr[i]))
 				}
 			}
 			worst = max(worst, s)

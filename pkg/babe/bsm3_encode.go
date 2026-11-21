@@ -1036,6 +1036,10 @@ func (e *Encoder) setRef(ch *bsm3Channel, c, w, h int) {
 		ref = e.Ref[c]
 	}
 	ch.startFrame(ref, w*h)
+	ch.sourceRef = nil
+	if ref != nil && c < 3 && len(e.sourceRef[c]) >= w*h {
+		ch.sourceRef = e.sourceRef[c][:w*h]
+	}
 }
 
 // bsm3MeshVertex is the value of the lattice point (vx, vy): the rounded mean

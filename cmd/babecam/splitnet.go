@@ -92,7 +92,9 @@ const (
 func newSplitNet(sc *netScenario) *splitNet {
 	e, d := newSplitCoders()
 	_, d2 := newSplitCoders()
-	return &splitNet{path: newNetPath(sc), enc: babe.NewSplitVideoEncoder(e, d),
+	enc := babe.NewSplitVideoEncoder(e, d)
+	enc.SkipUnchanged = true
+	return &splitNet{path: newNetPath(sc), enc: enc,
 		dec: babe.NewSplitVideoDecoder(d2), rc: newRateCtl(), q: -1, rr: newRateRx(),
 		lastRequest: -time.Hour, lastLoss: -time.Hour, lastForcedKey: -time.Hour, silentAt: -time.Hour}
 }
@@ -157,7 +159,9 @@ func (n *splitNet) send(now time.Duration, frame *image.YCbCr, qmax int) error {
 	if err != nil {
 		return err
 	}
-	if n.enc.LastKey() {
+	if len(b) == 0 {
+		// An empty datagram keeps packet-loss detection alive.
+	} else if n.enc.LastKey() {
 		n.keys++
 	} else {
 		n.steer(len(b), qmax)
@@ -319,16 +323,25 @@ func (n *splitNet) drain(now time.Duration) {
 
 // take decodes a frame, as Say's receiver.
 func (n *splitNet) take(d splitDgram, now time.Duration) {
+	gap := false
 	if n.haveSeq {
 		switch {
 		case d.g <= n.lastSeq:
 			return // older than the last: its turn has passed
 		case d.g != n.lastSeq+1:
 			n.lastLoss = now
+			gap = true
 		}
 	}
 	n.haveSeq, n.lastSeq = true, d.g
-	_, _, _, _, _, err := n.dec.Decode(d.data)
+	var err error
+	if len(d.data) == 0 {
+		if gap || n.broken || n.img == nil {
+			err = babe.ErrVideoNoRef
+		}
+	} else {
+		_, _, _, _, _, err = n.dec.Decode(d.data)
+	}
 	if err != nil { // its reference lost (babe.ErrVideoNoRef), or broken
 		n.broken = true
 		n.brokenFrames++
@@ -342,6 +355,9 @@ func (n *splitNet) take(d splitDgram, now time.Duration) {
 				n.tell(now, netMsg{kind: msgKeyframe})
 			}
 		}
+		return
+	}
+	if len(d.data) == 0 {
 		return
 	}
 	n.broken = false

@@ -54,8 +54,11 @@ type blockDgram struct {
 const blockNetAsk = 300 * time.Millisecond
 
 func newBlockNet(sc *netScenario) *blockNet {
-	return &blockNet{path: newNetPath(sc), enc: babe.NewBlockVideoEncoder(babe.NewEncoder()),
+	n := &blockNet{path: newNetPath(sc), enc: babe.NewBlockVideoEncoder(countCells(babe.NewEncoder())),
 		dec: babe.NewBlockVideoDecoder(babe.NewDecoder()), lastKey: -time.Hour, askedAt: -time.Hour}
+	n.enc.UseAdaptivePalette()
+	n.dec.UseAdaptivePalette()
+	return n
 }
 
 // frame sends a camera frame at the video's quality q and returns what the
@@ -102,6 +105,9 @@ func (n *blockNet) receive(now time.Duration) {
 		d := n.pkts[0]
 		n.pkts = n.pkts[1:]
 		n.delivered++
+		if d.seq < n.next {
+			continue
+		}
 		key := len(d.data) > 0 && d.data[0] == 'k'
 		if d.seq != n.next && !key {
 			n.broken = true

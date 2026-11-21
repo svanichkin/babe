@@ -22,6 +22,11 @@ type decoderChannelScratch struct {
 type Decoder struct {
 	say textScratch // Say's buffers (-ctext)
 
+	// Palette, when set, is the cells' palette learnt from the stream
+	// (block_palette.go): used by the payloads coded with one, learning
+	// from each.
+	Palette *AdaptivePalette
+
 	// TextNearest (-textnearest, experimental): a picture of text cells
 	// (-ctext) drawn with each pixel the cell pixel under its centre.
 	TextNearest bool
@@ -938,8 +943,15 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	if macroBlock == 4 || macroBlock == 8 {
 		r = cmp.Or(d.BlockChromaBlur, blockChromaBlurDefault)
 	}
-	if err := d.decodePlainPlanes(segs, imgW, imgH, r, merged, dst.Pix, dst.Stride); err != nil {
+	palette := mask&channelFlagPalette != 0
+	if palette && d.Palette != nil {
+		d.Palette.forget()
+	}
+	if err := d.decodePlainPlanes(segs, imgW, imgH, r, merged, palette, dst.Pix, dst.Stride); err != nil {
 		return nil, err
+	}
+	if palette && d.Palette != nil {
+		d.Palette.commit() // learnt from this payload (block_palette.go)
 	}
 	return dst, nil
 }

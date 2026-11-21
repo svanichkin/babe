@@ -352,6 +352,7 @@ func (c *bsm3Coder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 	}
 	copyIn := func(ch *bsm3Channel, off int) {
 		id := uint32(1 + y*ch.w + x)
+		ch.sourceMV[id-1] = [3]int16{int16(mv[0]), int16(mv[1]), int16(off)}
 		for i := range tw {
 			ids[i] = id
 		}
