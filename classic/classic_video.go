@@ -402,6 +402,11 @@ func (d *ClassicVideoDecoder) Decode(data []byte) error {
 	if len(data) < 1 {
 		return io.ErrUnexpectedEOF
 	}
+	// The frames are references and the atlases unrelated tiles side by
+	// side: the chroma as decoded (classic_chroma_blur.go).
+	keep := d.Dec.ClassicChromaBlur
+	d.Dec.ClassicChromaBlur = -1
+	defer func() { d.Dec.ClassicChromaBlur = keep }()
 	switch data[0] {
 	case classicVideoKey:
 		im, err := d.Dec.Decode(data[1:], false)

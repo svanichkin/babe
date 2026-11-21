@@ -20,6 +20,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/svanichkin/Babe/classic"
@@ -33,6 +34,8 @@ type codec struct {
 
 func main() {
 	runs := flag.Int("runs", 5, "timing rounds per frame and quality (the best is kept)")
+	cblur := flag.Int("cblur", 0, "classic: Decoder.ClassicChromaBlur (0 its default, -1 none)")
+	only := flag.String("codecs", "", "only the codecs whose names start with one of these (comma-separated)")
 	flag.Parse()
 	if flag.NArg() == 0 {
 		fmt.Fprintln(os.Stderr, "usage: laddercurves [-runs N] frame.png ...")
@@ -40,6 +43,7 @@ func main() {
 	}
 	var frames []*image.YCbCr
 	var refs [][]byte
+	var srcs []*image.RGBA // the frames in RGB, for the chroma's PSNR
 	for _, p := range flag.Args() {
 		f, err := load(p)
 		if err != nil {
@@ -50,10 +54,12 @@ func main() {
 		// The reference: the frame in RGB as Go draws it (what a lossless
 		// decode gives back), its luma by the same formula as the decoded's.
 		refs = append(refs, luma(toRGBA(f)))
+		srcs = append(srcs, toRGBA(f))
 	}
 
 	lad, ladD := classic.NewEncoder(), classic.NewDecoder()
 	lad.ClassicLadder = true
+	ladD.ClassicChromaBlur = *cblur
 	sm, smD := classic.NewEncoder(), classic.NewDecoder()
 	sm.SparseCorners, sm.LargeGradients, sm.LumaSplit, sm.ChromaSplit, sm.JointSplit = true, true, true, true, true
 	sm.CornerMinSize = 5
@@ -80,8 +86,17 @@ func main() {
 		}},
 	}
 
-	fmt.Println("codec,q,bytes,psnr,ssim,enc_ms,dec_ms")
+	fmt.Println("codec,q,bytes,psnr,ssim,enc_ms,dec_ms,cb_psnr,cr_psnr")
 	for _, c := range codecs {
+		if *only != "" {
+			keep := false
+			for _, p := range strings.Split(*only, ",") {
+				keep = keep || strings.HasPrefix(c.name, p)
+			}
+			if !keep {
+				continue
+			}
+		}
 		for q := 0; q <= 100; q++ {
 			be := make([]time.Duration, len(frames))
 			bd := make([]time.Duration, len(frames))
@@ -98,18 +113,22 @@ func main() {
 					bd[i] = min(bd[i], time.Since(t))
 				}
 			}
-			var by, ps, ss, et, dt float64
+			var by, ps, ss, et, dt, pcb, pcr float64
 			for i, f := range frames {
 				b, dec := c.run(f, q)
-				s, mse := ssimMSE(refs[i], luma(dec()), f.Rect.Dx(), f.Rect.Dy())
+				im := dec()
+				s, mse := ssimMSE(refs[i], luma(im), f.Rect.Dx(), f.Rect.Dy())
+				cb, cr := chromaMSE(srcs[i], im)
 				by += float64(len(b))
 				ps += psnr(mse)
+				pcb += psnr(cb)
+				pcr += psnr(cr)
 				ss += s
 				et += be[i].Seconds() * 1000
 				dt += bd[i].Seconds() * 1000
 			}
 			n := float64(len(frames))
-			fmt.Printf("%s,%d,%.0f,%.3f,%.4f,%.3f,%.3f\n", c.name, q, by/n, ps/n, ss/n, et/n, dt/n)
+			fmt.Printf("%s,%d,%.0f,%.3f,%.4f,%.3f,%.3f,%.3f,%.3f\n", c.name, q, by/n, ps/n, ss/n, et/n, dt/n, pcb/n, pcr/n)
 		}
 	}
 }
@@ -231,4 +250,24 @@ func psnr(mse float64) float64 {
 		return 99
 	}
 	return 10 * math.Log10(255*255/mse)
+}
+
+// chromaMSE is the mean squared error of Cb and Cr of b against a (JFIF's
+// matrix, rounded as Go's).
+func chromaMSE(a, b *image.RGBA) (cb, cr float64) {
+	w, h := a.Rect.Dx(), a.Rect.Dy()
+	var sb, sr int64
+	for y := range h {
+		p, q := a.Pix[y*a.Stride:], b.Pix[y*b.Stride:]
+		for x := range w {
+			r0, g0, b0 := int32(p[4*x]), int32(p[4*x+1]), int32(p[4*x+2])
+			r1, g1, b1 := int32(q[4*x]), int32(q[4*x+1]), int32(q[4*x+2])
+			d := int64((-11056*r0-21712*g0+32768*b0)>>16) - int64((-11056*r1-21712*g1+32768*b1)>>16)
+			sb += d * d
+			d = int64((32768*r0-27440*g0-5328*b0)>>16) - int64((32768*r1-27440*g1-5328*b1)>>16)
+			sr += d * d
+		}
+	}
+	n := float64(w * h)
+	return float64(sb) / n, float64(sr) / n
 }

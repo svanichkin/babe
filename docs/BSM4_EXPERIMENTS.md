@@ -3377,3 +3377,51 @@ rising to 8.3: GB82 median q20 −1.5%, q60 +0.5%, q90 +0.1%, q95 0.0%;
 Kodak q20 −4.5%, q60 +0.1%, q90 +0.6%, q95 +1.1%: within noise. Kept (the
 user's call: the integers are better).
 
+### The classic mode's quality: its chroma blurred (2026-11-21)
+
+Where the classic mode stands (tests/ladder.sh, cmd/laddercurves: 4 camera
+frames 352x288 as 4:2:0, 24 Kodak pictures; luma PSNR at the same bits a
+pixel, JPEG from Go against the classic ladder): camera frames JPEG +1.86
+dB at 4.1 KB, +2.25 at 6.3, +3.31 at 9.5, +3.95 at 12 KB (the ladder ahead
+from 15.8 KB, near lossless); Kodak JPEG +1.4 to +5.1 dB at 0.25-3 bpp. By
+eye (crops at the same size): steps of 4-8 pixel blocks across smooth
+areas (kodim23's background), coloured patches on skin (kodim15), stepped
+edges. The classic decoder had no post-filter at all (deblock4 and the
+guided chroma ran only with -smooth). At the 4-12 KB of camera frames the
+luma is mostly two-tone blocks (kodim23 at 24.5 KB: 3724 two-tone 8x8 and
+4767 4x4 against 1149 and 317 solid), the chroma all solid.
+
+Tried in the decoder (crops: Kodak 05, 15, 23 at 24.5 and 49 KB; then the
+whole ladder):
+- deblock4 at macroblocks of 4 and 8: luma ±0.04 dB, the 8x8 steps stay.
+- The guided chroma (He, Sun and Tang) at 8: chroma PSNR as good or worse.
+- The solid blocks drawn as Coons patches between junctions (as -smooth's
+  leaves; sides held within 16 levels of the block): chroma +2.3-2.65 dB
+  on camera frames at 3-6 KB, +1.0 at 9.5, Kodak +0.9-1.3; the luma's
+  solid blocks so lost 0.02-0.31 dB. Low-contrast two-tone luma blocks
+  drawn so too (contrast 8-48): luma -0.3 to -3 dB (the mask carries the
+  gradient's direction); blurred instead (box r1-r2, contrast 8-32, at 8
+  only): camera ±0, Kodak -0.07 to -0.25 dB, SSIM to -0.012, smoother by
+  eye. The chroma patches cost 0.25-0.54 ms a camera frame (0.45-1 ms
+  before: a division a pixel, now a shift; near-flat blocks skipped; Cb
+  and Cr in parallel; splitSide's floats, above): too dear.
+- The chroma blurred by a box (boxBlurPlane): r1 -0.5 to -1 dB below the
+  patches, r3 and r4 below r2, r2 about as the patches (Kodak 49 KB kodim15
+  Cb/Cr 41.44/39.24 against 41.28/39.07; 24.5 KB 39.50/36.87 against
+  39.80/36.90) and the same by eye. Whole ladder, chroma PSNR (the mean of
+  Cb and Cr) against the classic as it was: camera frames +2.06 dB at 3.2
+  KB, +2.50 at 4.1, +2.62 at 6.3, +2.03 at 9.5 (JPEG +0.54, +1.07, +4.27,
+  +4.89); Kodak +1.00 to +1.46 at 0.5-3 bpp; the luma ±0.00. Decoding a
+  camera frame (ABAB BABA AABB BBAA, the best of 25, load 2.9-3.0): q50
+  0.279 -> 0.406 ms, q60 0.368 -> 0.502, q70 0.377 -> 0.505, q80 0.429 ->
+  0.562 (JPEG 0.61-0.71). By eye on the camera (crops, BabeCam: the user):
+  much better, the chroma's ripple gone.
+
+Kept (the user's call): the classic decoder blurs its chroma by r2 at
+macroblocks of 4 and 8 (Decoder.ClassicChromaBlur: 0 the default, -1
+none); classic video decodes without it (its frames are references, its
+atlases unrelated tiles side by side). Dropped: the patches, deblock4, the
+guided chroma and the two-tone luma's patches and blur. The luma's gap to
+JPEG needs the encoder (BSM2 had downscaled masks enlarged bilinearly,
+gradients on shared vertices, stored corners).
+
