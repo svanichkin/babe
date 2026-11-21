@@ -291,14 +291,17 @@ to code and 0.1–0.5 ms to decode.
 <img src="docs/charts/kodak/size-q.svg" alt="Kodak: size by quality" width="49%">
 
 Video: 300 frames of a recorded call (352×288, 4:2:0) through Babe split
-video and Babe block video as BabeCam runs them, and x264, x265, VP9 and
+video, Babe block video and Babe text video (Say's cells sent as Say sends
+them) as BabeCam runs them, and x264, x265, VP9 and
 SVT-AV1 through ffmpeg as BabeCam runs them (no B-frames, no lookahead, a
 keyframe every 300 frames, crf from the quality), all in one thread
 (`cmd/videocurves`; ffmpeg's CPU time less that of copying the raw frames
 through it). Split video is ahead of x264 at the lowest rates (12 kbit/s:
 27.4 dB against 26.2) and even with it near 28 kbit/s; above that x264 keeps
 1–2.5 dB more, and VP9 and AV1 are ahead of all below some 100 kbit/s
-(16 kbit/s: 32.3 dB). Block video is 3–5 dB under x264. Split video codes
+(16 kbit/s: 32.3 dB). Block video is 3–5 dB under x264. Text video spans 20–121 kbit/s at
+26–28.5 dB (its cells hold through the camera's noise, unchanged frames are
+not sent), coded in 0.18–0.49 ms a frame and decoded in 0.01–0.06 ms. Split video codes
 in 4–25 ms a frame (x264 0.2–1.2, VP9 and AV1 0.4–1.2, x265 1.2–10) and
 decodes in 0.8–5.6 ms (x264 0.02–0.9); block video codes in 0.04–5.8 ms and
 decodes in 0.01–1 ms.

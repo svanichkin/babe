@@ -1,5 +1,6 @@
 // Command videocurves compares the video codecs over recorded camera frames:
-// Babe split video and Babe block video (as BabeCam runs them) against
+// Babe split video, Babe block video and Babe text video (Say's cells sent
+// as Say sends them; all three as BabeCam runs them) against
 // x264, x265, VP9 and SVT-AV1 through ffmpeg, set up as BabeCam's (no
 // B-frames, no lookahead, a keyframe every 300 frames, 4:2:0). For each
 // codec and quality it prints a CSV row: bytes a frame, the mean luma PSNR
@@ -32,6 +33,7 @@ import (
 	"time"
 
 	"github.com/svanichkin/Babe/pkg/babe"
+	say "github.com/svanichkin/Babe/third_party/saycodec"
 )
 
 const gop = 300
@@ -102,6 +104,11 @@ func main() {
 	if want("Babe block video") {
 		for _, q := range qs {
 			row("Babe block video", q, babeRun(frames, q, *runs, blockVideo))
+		}
+	}
+	if want("Babe text video") {
+		for _, q := range qs {
+			row("Babe text video", q, babeRun(frames, q, *runs, textVideo))
 		}
 	}
 	var tmp string
@@ -192,6 +199,78 @@ func (b *block) decode(pk []byte) error {
 }
 
 func (b *block) luma() []byte { return luma(b.dec.Picture()) }
+
+// text is Say's video as BabeCam's "Text (видео)" (cmd/babecam/codecs.go):
+// the grid by the quality, the cell hold at 13, a frame with no changed cell
+// not sent but one at least every 200 ms (6 frames at 30 a second).
+type text struct {
+	enc        *say.Encoder
+	dec        *say.Decoder
+	data       []byte
+	tf         *say.TextFrame
+	w, h       int
+	cols, rows int
+	unsent     int
+}
+
+func textVideo() session { return &text{} }
+
+func (t *text) encode(f *image.YCbCr, q int) ([]byte, error) {
+	w, h := f.Rect.Dx(), f.Rect.Dy()
+	if t.enc == nil {
+		kmin := max(1.0, float64(w)/(4*say.MaxFrameCols), float64(h)/(8*say.MaxFrameRows))
+		k := kmin * (1 + 2*float64(100-q)/100)
+		t.cols, t.rows = max(1, min(say.MaxFrameCols, int(float64(w)/(4*k)))), max(1, min(say.MaxFrameRows, int(float64(h)/(8*k))))
+		t.enc, t.dec, t.w, t.h = say.NewEncoder(false, 0, 0, false), say.NewDecoder(), w, h
+		t.enc.SetShapeHold(13)
+		t.data = make([]byte, 3*w*h)
+	}
+	t.enc.SetSkipEmpty(t.tf != nil && t.unsent < 5)
+	for i := 0; i < w*h; i++ {
+		t.data[3*i], t.data[3*i+1], t.data[3*i+2] = f.Y[i], f.Cb[i], f.Cr[i]
+	}
+	b, err := t.enc.Encode(say.Frame{Data: t.data, Width: w, Height: h}, t.cols, t.rows)
+	if b == nil {
+		t.unsent++
+	} else {
+		t.unsent = 0
+	}
+	return b, err
+}
+
+func (t *text) decode(pk []byte) (err error) {
+	if pk == nil {
+		return nil
+	}
+	t.tf, err = t.dec.Decode(pk)
+	return err
+}
+
+// luma is the cells' Y where Say's encoder took them from (as BabeCam
+// draws them: the frame covers the cells' shape, the rest cropped).
+func (t *text) luma() []byte {
+	tf, w, h := t.tf, t.w, t.h
+	cps := say.GlyphCodepoints()
+	out := make([]byte, w*h)
+	cw, ch := tf.Cols*4, tf.Rows*8
+	scale := max(float64(cw)/float64(w), float64(ch)/float64(h))
+	sw, sh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
+	xo, yo := max(0, (sw-cw)/2), max(0, (sh-ch)/2)
+	for y := 0; y < h; y++ {
+		sy := max(0, min(ch-1, y*sh/h-yo))
+		for x := 0; x < w; x++ {
+			sx := max(0, min(cw-1, x*sw/w-xo))
+			i := (sy/8)*tf.Cols + sx/4
+			pat, _ := say.GlyphPattern(cps[tf.Glyphs[i]])
+			v := tf.BgYCbCr[3*i]
+			if pat&(1<<(31-((sy%8)*4+sx%4))) != 0 {
+				v = tf.FgYCbCr[3*i]
+			}
+			out[y*w+x] = v
+		}
+	}
+	return out
+}
 
 func babeRun(frames []*image.YCbCr, q, runs int, mk func() session) result {
 	var r result
