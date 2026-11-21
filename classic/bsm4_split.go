@@ -999,11 +999,42 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool, s int) {
 // when it has no others.
 func setJunction(vertex []int32, flat []uint8, cells []uint64, tilesX, w, h, px, py int) {
 	i := py*(w+1) + px
-	if cells == nil && px > 0 && py > 0 && px < w && py < h {
-		// Four pixels: (sum·64+2)/4 is sum·16.
+	if px > 0 && py > 0 && px < w && py < h {
+		// Four pixels: their mean, (sum·64+2)/4, is sum·16 when all of
+		// them count, as when all are in cells or none is.
 		r := (py-1)*w + px - 1
 		q := flat[r : r+w+2]
-		vertex[i] = int32(int(q[0])+int(q[1])+int(q[w])+int(q[w+1]))*16 + 1
+		a, b, c, d := int(q[0]), int(q[1]), int(q[w]), int(q[w+1])
+		if cells == nil {
+			vertex[i] = int32(a+b+c+d)*16 + 1
+			return
+		}
+		// The four share a cell but across a cell's edge.
+		ia := inHybridCell(cells, tilesX, px-1, py-1)
+		ib := ia
+		if px%bsm4HybridSide == 0 {
+			ib = inHybridCell(cells, tilesX, px, py-1)
+		}
+		ic, id := ia, ib
+		if py%bsm4HybridSide == 0 {
+			ic = inHybridCell(cells, tilesX, px-1, py)
+			id = ic
+			if px%bsm4HybridSide == 0 {
+				id = inHybridCell(cells, tilesX, px, py)
+			}
+		}
+		if ia == ib && ia == ic && ia == id {
+			vertex[i] = int32(a+b+c+d)*16 + 1
+			return
+		}
+		// The pixels outside cells (at least one).
+		sum, n := 0, 0
+		for k, in := range [4]bool{ia, ib, ic, id} {
+			if !in {
+				sum, n = sum+[4]int{a, b, c, d}[k], n+1
+			}
+		}
+		vertex[i] = int32((sum*64+n/2)/n) + 1
 		return
 	}
 	sum, n, csum, cnt := 0, 0, 0, 0
@@ -1027,8 +1058,9 @@ func setJunction(vertex []int32, flat []uint8, cells []uint64, tilesX, w, h, px,
 // masks cells (by tile, tilesX a row).
 func inHybridCell(cells []uint64, tilesX, x, y int) bool {
 	const cn = bsm3Tile / bsm4HybridSide
-	m := cells[(y/bsm3Tile)*tilesX+x/bsm3Tile]
-	return m>>(((y%bsm3Tile)/bsm4HybridSide)*cn+(x%bsm3Tile)/bsm4HybridSide)&1 != 0
+	ux, uy := uint(x), uint(y) // not negative: shifts, not divisions
+	m := cells[int(uy/bsm3Tile)*tilesX+int(ux/bsm3Tile)]
+	return m>>(((uy%bsm3Tile)/bsm4HybridSide)*cn+(ux%bsm3Tile)/bsm4HybridSide)&1 != 0
 }
 
 // boxBlurPlane blurs the w x h plane p by a (2r+1)^2 box, edges clamped,
