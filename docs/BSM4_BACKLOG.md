@@ -24,12 +24,6 @@ user's local images, `$HOME/Downloads` (~500 pictures) and
 recorded calls; private: trained locally, never committed. Training and
 data collection are heavy: asked for before they run.
 
-3. **A post-filter as VVC's neural filters.** A linear one first (VVC's
-    ALF without signalling): branch alf-postfilter (a766a42), held-out
-    luma +0.05 to +0.42 dB at q10-70, screens to -0.14, decoding +4 to
-    +19% until NEON/SSE2; waiting for the user's eye and call. Then, if
-    worth it: its kernels, a network on the same base (classes, the
-    decoder's plane, cmd/trainalf), a map of text-like cells.
 4. **Generative prediction for video (talking heads).** Both sides
     predict the next frame from the last ones and a few transmitted
     numbers (face keypoints, as first-order motion models / NVIDIA
