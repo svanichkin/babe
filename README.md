@@ -74,19 +74,19 @@ Build and run from the repository directory:
 
 ```sh
 go build -o Babe .
-./Babe 1.jpg 10 1.png
+./Babe -s 1.jpg 10 1.png    # Babe smooth
+./Babe -t 1.jpg 10 1.png    # Say's cells
+./Babe -c 1.jpg 10 1.png    # Babe classic
+./Babe 1.babe 1.png         # decode
 ```
 
-This writes `1.babe` and immediately decodes it into `1.png`. Range coding is enabled by default; no compression flag is needed. Use `./Babe 1.jpg 10 bw 1.png` for grayscale.
+Each writes `1.babe` next to the image and, with a `.png` after it, decodes
+it there at once. Without a mode (`-s`, `-t` or `-c`) the program lists
+these. Quality is 0–100 (default 70; 100 is lossless for `-s` and `-c`).
+Decoding needs no mode: the file says what it is. Add `bw` after the quality
+for grayscale.
 
-To try experimental reconstruction of larger glyphs, use one option:
-
-```sh
-./Babe 1.jpg 10 -smooth 1.png
-./Babe 1.babe -smooth
-```
-
-Learned text/graphics routing is on by default in `-smooth` below q93
+Learned text/graphics routing is on by default in `-s` below q93
 (`-notextnn` turns it off; `-textnn=N` sets its threshold).
 It marks 8×8 cells for the cell colour coder (coded within the quality's
 tolerance, as screens are) and leaves the rest with the photo tree. Inspect the map with
@@ -329,9 +329,9 @@ are typically 2–13% smaller. Encoding takes about 8–14% longer. Choose the
 sizes by hand with `-optimize`:
 
 ```sh
-./Babe 1.jpg 10 -smooth -optimize none 1.png     # full patterns, as before
-./Babe 1.jpg 10 -smooth -optimize 8_4 1.png      # every 8x8 pattern as 4x4
-./Babe 1.jpg 10 -smooth -optimize 8_4@10 4_2@5   # only boundaries of at most 10 / 5 pixel edges
+./Babe -s 1.jpg 10 -bsm2 -optimize none 1.png     # full patterns, as before
+./Babe -s 1.jpg 10 -bsm2 -optimize 8_4 1.png      # every 8x8 pattern as 4x4
+./Babe -s 1.jpg 10 -bsm2 -optimize 8_4@10 4_2@5   # only boundaries of at most 10 / 5 pixel edges
 ```
 
 Supported pairs are `8_4`, `8_2` and `4_2` (there are no 16×16 glyphs; larger
@@ -390,7 +390,7 @@ To inspect the stored glyphs without color, render the first channel as
 grayscale:
 
 ```sh
-./Babe 1.jpg 10 -glyphs-only 1-glyphs-only.png
+./Babe -s 1.jpg 10 -bsm2 -glyphs-only 1-glyphs-only.png
 ./Babe 1.babe -glyphs-only
 ```
 
@@ -403,14 +403,10 @@ In Go use `Decoder.GlyphsOnly`.
 ### Encode an image → `.babe`
 
 ```
-./Babe input.jpg
+./Babe -s input.jpg
 ```
 
-Produces:
-
-```
-input.babe
-```
+Produces `input.babe` (`-t` for Say's cells, `-c` for the classic mode).
 
 Default quality is **70**. Lower quality prioritizes smaller files; **100**
 uses lossless mode for opaque 8-bit RGB images. The scale is calibrated for a
@@ -423,7 +419,7 @@ results than earlier versions.
 Specify a custom quality (0–100):
 
 ```
-./Babe input.jpg 5
+./Babe -s input.jpg 5
 ```
 
 ### Decode `.babe` → PNG

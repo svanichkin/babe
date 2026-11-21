@@ -35,6 +35,15 @@ func Ladder(q, w, h int) (say float64, inner int) {
 	return 0, ladderClassicFrom + int(math.Round(float64(q-n)*float64(99-ladderClassicFrom)/float64(99-n)))
 }
 
+// SayScale is the scale of Say's cells (Encoder.ClassicSay) at quality q
+// (0-100) of a w x h picture: the ladder's Say steps stretched over the
+// whole range, from about 200 cells at q0 to the picture's 4x8 blocks at
+// q100 (the command line's -t).
+func SayScale(q, w, h int) float64 {
+	q = max(0, min(100, q))
+	return ladderSay((q*(ladderSaySteps-1)+50)/100, w, h)
+}
+
 // ladderSay is Say's scale at step q: the cells growing by one ratio from
 // ladderMinCells to the picture's 4x8 blocks, each step's grid more cells
 // than the one before while the scale allows.

@@ -897,6 +897,20 @@ func (d *Decoder) decodeChannelInto(data []byte, imgW, imgH int, scratch *decode
 	return plane, nil
 }
 
+// StoredCorners reports whether a file holds the earlier -smooth's stored
+// corners (BSM2, BSM1, BGC1-3), which Decoder.Smooth draws: its decoder
+// wants Smooth set.
+func StoredCorners(data []byte) bool {
+	if len(data) < 4 {
+		return false
+	}
+	switch string(data[:4]) {
+	case smoothMagic, legacySmoothMagic, cornerMagic, sparseCornerMagic, splitCornerMagic:
+		return true
+	}
+	return false
+}
+
 // plainPath reports whether a classic picture is decoded through planes
 // (decode_planes.go): lossy, no -smooth, corners, gradients or dithering
 // (the 2x2 quad blocks aside, which have a path of their own).

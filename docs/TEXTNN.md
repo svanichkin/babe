@@ -11,7 +11,7 @@ cells. The decoder needs no neural model or new format.
 
 ```sh
 go build -o Babe .
-./Babe 4.jpg 20 -smooth -textnn 4-textnn.png
+./Babe -s 4.jpg 20 -textnn 4-textnn.png
 
 # Inspect before deciding whether to use this routing.
 go run ./cmd/textmap -input 4.jpg -out /tmp/4-textnn
