@@ -3459,3 +3459,23 @@ AABB BBAA against HEAD, load 3.8-4.1): q50 0.407 -> 0.256 ms (-37%), q60
 (-29%): faster than the classic before its chroma blur (q50 0.279), about
 half of JPEG's 0.61-0.71 ms. Kept (the user's call).
 
+### DecodeNative: the picture as the decoder holds it (2026-11-21)
+
+As JPEG decoders hand over YCbCr for the GPU to convert while it draws:
+Decoder.DecodeNative returns Y, Cb, Cr planes (4:4:4, full range) when
+converting them by the decoder's formula gives Decode's RGBA bit for bit,
+else the RGBA: planes for the classic blocks at macroblocks of 4 and 8,
+Say's cells, BSM4 without curves or exact cell colours; RGBA for lossless
+(8-bit YCbCr does not keep RGB: the round trip changed 77% of a lossless
+picture's pixels by one), the 2x2 quad blocks, BSM4 with RGB drawn over.
+Checked (tests/tmp/yccchk): classic 173 and Say 102 cases exact, 64 RGBA;
+-smooth 24 exact, 146 RGBA (nearly all for the cells' exact colours).
+Decode's pixels the same (295 -smooth, 441 classic cases); builds for
+linux and windows (amd64, arm64), 386, riscv64 and purego. Decoding (ABAB
+BABA AABB BBAA, load 4.3 rising to 8.7): Decode against HEAD classic camera
+frames q50-80 -1.0 to -2.2% (median), -smooth GB82 q20-90 -0.1 to +1.2%
+(noise); DecodeNative against Decode, classic q50 0.255 -> 0.229 ms, q60
+0.342 -> 0.324, q70 0.344 -> 0.327, q80 0.403 -> 0.381 (-5 to -10%);
+-smooth -0.3 to +0.2% (it hands over RGBA). Kept (the user's call); the
+display in BabeCam through Core Video is still to do.
+

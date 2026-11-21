@@ -8,9 +8,11 @@ numbers) and taken off this list.
 
 1. **The decoder's many small blocks at high qualities** (drawing them is
    most of decoding there).
-2. **YCbCr out, no RGB conversion** for say, smooth and classic: the
-   decoders hand their planes over, and BabeCam (and Say) show them through
-   Core Video / Metal, the GPU converting as it draws.
+2. **YCbCr shown without RGB**: Decoder.DecodeNative hands over planes
+   (classic, Say, BSM4 without exact cell colours); still to do: BabeCam
+   (and Say) showing them through Core Video / Metal, the GPU converting as
+   it draws, and BSM4's exact cells (most -smooth frames hand over RGBA for
+   them).
 3. **Entropy decoding by tables** (as JPEG's Huffman: several bits a look
    up, the bits refilled 64 at a time) where the classic mode and its
    container still read a bit a call.
