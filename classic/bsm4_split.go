@@ -932,34 +932,21 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool, s int) {
 		cells = nil
 	}
 	tilesX := (w + bsm3Tile - 1) / bsm3Tile
-	const cn = bsm3Tile / bsm4HybridSide
-	inCell := func(x, y int) bool {
-		m := cells[(y/bsm3Tile)*tilesX+x/bsm3Tile]
-		return m>>(((y%bsm3Tile)/bsm4HybridSide)*cn+(x%bsm3Tile)/bsm4HybridSide)&1 != 0
-	}
 	junctions := func(blocks []bsm4Block) {
 		for _, b := range blocks {
 			x, y, bw, bh := int(b.x), int(b.y), int(b.w), int(b.h)
-			for _, p := range [4][2]int{{x, y}, {x + bw, y}, {x, y + bh}, {x + bw, y + bh}} {
-				i := p[1]*(w+1) + p[0]
-				if vertex[i] != 0 {
-					continue
-				}
-				sum, n, csum, cnt := 0, 0, 0, 0
-				for _, q := range [4][2]int{{p[0] - 1, p[1] - 1}, {p[0], p[1] - 1}, {p[0] - 1, p[1]}, {p[0], p[1]}} {
-					if q[0] < 0 || q[1] < 0 || q[0] >= w || q[1] >= h {
-						continue
-					}
-					if cells != nil && inCell(q[0], q[1]) {
-						csum, cnt = csum+int(flat[q[1]*w+q[0]]), cnt+1
-						continue
-					}
-					sum, n = sum+int(flat[q[1]*w+q[0]]), n+1
-				}
-				if n == 0 {
-					sum, n = csum, cnt
-				}
-				vertex[i] = int32((sum*64+n/2)/n) + 1
+			t, u := y*(w+1)+x, (y+bh)*(w+1)+x
+			if vertex[t] == 0 {
+				setJunction(vertex, flat, cells, tilesX, w, h, x, y)
+			}
+			if vertex[t+bw] == 0 {
+				setJunction(vertex, flat, cells, tilesX, w, h, x+bw, y)
+			}
+			if vertex[u] == 0 {
+				setJunction(vertex, flat, cells, tilesX, w, h, x, y+bh)
+			}
+			if vertex[u+bw] == 0 {
+				setJunction(vertex, flat, cells, tilesX, w, h, x+bw, y+bh)
 			}
 		}
 	}
@@ -1004,6 +991,44 @@ func (d *Decoder) renderSplitCorners(ch *bsm3Channel, enhanced bool, s int) {
 		}
 		smoothSeams(ch, t)
 	}
+}
+
+// setJunction gives the lattice point (px, py) of the w x h plane its
+// value: the mean of the filled values of the up to four
+// pixels around it, in 1/64 units plus one, the classic cells' pixels only
+// when it has no others.
+func setJunction(vertex []int32, flat []uint8, cells []uint64, tilesX, w, h, px, py int) {
+	i := py*(w+1) + px
+	if cells == nil && px > 0 && py > 0 && px < w && py < h {
+		// Four pixels: (sum·64+2)/4 is sum·16.
+		r := (py-1)*w + px - 1
+		q := flat[r : r+w+2]
+		vertex[i] = int32(int(q[0])+int(q[1])+int(q[w])+int(q[w+1]))*16 + 1
+		return
+	}
+	sum, n, csum, cnt := 0, 0, 0, 0
+	for qy := max(py-1, 0); qy <= min(py, h-1); qy++ {
+		for qx := max(px-1, 0); qx <= min(px, w-1); qx++ {
+			v := int(flat[qy*w+qx])
+			if cells != nil && inHybridCell(cells, tilesX, qx, qy) {
+				csum, cnt = csum+v, cnt+1
+				continue
+			}
+			sum, n = sum+v, n+1
+		}
+	}
+	if n == 0 {
+		sum, n = csum, cnt
+	}
+	vertex[i] = int32((sum*64+n/2)/n) + 1
+}
+
+// inHybridCell reports whether pixel (x, y) lies in a classic cell of the
+// masks cells (by tile, tilesX a row).
+func inHybridCell(cells []uint64, tilesX, x, y int) bool {
+	const cn = bsm3Tile / bsm4HybridSide
+	m := cells[(y/bsm3Tile)*tilesX+x/bsm3Tile]
+	return m>>(((y%bsm3Tile)/bsm4HybridSide)*cn+(x%bsm3Tile)/bsm4HybridSide)&1 != 0
 }
 
 // boxBlurPlane blurs the w x h plane p by a (2r+1)^2 box, edges clamped,
