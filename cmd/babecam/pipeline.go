@@ -65,6 +65,51 @@ func (p *processor) glyphs(im *image.RGBA, q int) (*image.RGBA, error) {
 // measure compares the codec's picture im with its source: the frame just
 // given, or for a video codec (its frames come out a few later) the one it
 // says.
+// nativeCodec codes a frame and hands the picture over as its decoder holds
+// it (planes or RGBA).
+type nativeCodec interface {
+	runNative(frame *image.YCbCr, quality int) (image.Image, int, error)
+}
+
+// processNative is process for a codec that hands over planes, when no
+// path is simulated: the planes (shown by the GPU) or the RGBA.
+func (p *processor) processNative(src []byte, w, h, quality int) (im image.Image, n int, ok bool, err error) {
+	c, isNative := p.codecs[p.cur].(nativeCodec)
+	if !isNative || netChoice != 0 {
+		return nil, 0, false, nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			im, n, err = nil, 0, fmt.Errorf("panic: %v", r)
+		}
+	}()
+	if p.frame, err = cameraImage(src, w, h, p.frame); err != nil {
+		return nil, 0, true, err
+	}
+	p.pics = nil
+	im, n, err = c.runNative(p.frame, quality)
+	return im, n, true, err
+}
+
+// measureY is measure for a picture's luma plane (stride a row).
+func (p *processor) measureY(y []byte, stride, w, h int) (ssim, mse float64, ok bool) {
+	if len(p.frame.Y) < w*h || p.frame.Rect.Dx() != w || p.frame.Rect.Dy() != h {
+		return 0, 0, false
+	}
+	if stride != w {
+		if cap(p.luma) < w*h {
+			p.luma = make([]byte, w*h)
+		}
+		p.luma = p.luma[:w*h]
+		for r := range h {
+			copy(p.luma[r*w:(r+1)*w], y[r*stride:])
+		}
+		y = p.luma
+	}
+	ssim, mse = ssimMSE(p.frame.Y, y, w, h)
+	return ssim, mse, true
+}
+
 func (p *processor) measure(im *image.RGBA) (ssim, mse float64, ok bool) {
 	w, h := im.Rect.Dx(), im.Rect.Dy()
 	src := p.frame.Y
