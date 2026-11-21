@@ -3805,3 +3805,26 @@ gone already). Files and pixels the same (tests/same.sh split, block,
 amd64; both videos; split with -curves through the CLI, Kodak 05 and 23 at
 q5-30).
 
+### Block's luma post-filter (2026-11-21, branch block-alf, rejected by eye)
+
+The ALF of split's branch on the block mode (decodePlainPlanes, luma only:
+the chroma has its blur; not in block video): the ceiling first
+(tests/tmp/alf, per quality): camera +1.05 to +1.44 dB at q0-10, +0.7 at
+q20-30, Kodak +0.58 to +0.93 at q0-70. In the decoder, bands by the luma's
+mean block area; trained by cmd/trainalf -codec block on Kodak, GB82,
+GB82-SC (every other picture) and local pictures. First version (25
+classes): held-out Kodak +0.45 to +0.58 dB at q0-60, GB82 +0.44 to +0.87,
+screens -1.1 dB until they were trained on too (then +0.24 to +1.26).
+Second (f1e8f55): classes by the block's kind (8, 4, smaller; solid or
+two-tone, kept by the planar decoder by 4x4 cell) and the pixel's place
+(on the block's border or inside), each neighbour's difference clipped by
+band (0, 16 or 32, the best on the training pictures), the top band off:
+Kodak +0.59 to +0.69 at q0-60, +0.27 to +0.38 at q70-80, GB82 +0.66 to
++1.02, screens +0.95 to +1.38 at q0-70, -0.56 to -0.59 at q80-90. Against
+JPEG on Kodak the gap at 0.25-1.5 bpp narrowed by 0.55-0.66 dB, not
+closed. Decoding +60 to +95% (scalar Go; a camera frame 0.31-0.43 ms,
+JPEG 0.57-0.65). Kodak crops (q0-40): the steps along edges softer, the
+posterised colour of q0 untouched. Seen in BabeCam by the user: not liked;
+not taken. The drawing of the corners as in split was tried before (the
+classic mode's quality, above): the luma lost by it.
+

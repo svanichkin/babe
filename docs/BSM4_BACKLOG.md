@@ -39,7 +39,8 @@ data collection are heavy: asked for before they run.
     CPU), and their integer inference must agree bit for bit across
     platforms. First an offline estimate on recorded calls: how much a
     keypoint-warped prediction saves against our copies.
-5. **The block mode's blocking taken out by a small network** (the
+5. **The block mode's blocking taken out by a small network** (a linear
+   ALF, 2026-11-21, branch block-alf: +0.6 to +1 dB, rejected by eye) (the
     user's idea). The block mode's flat and two-tone blocks show their
     edges at low and middle qualities; a post-filter network in the
     decoder (the text network's int8 shape, NEON/SSE2) over each block
