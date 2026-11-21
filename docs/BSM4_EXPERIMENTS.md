@@ -3756,7 +3756,8 @@ numbers shift a little). Glyphs, filters, simulated paths and the other
 codecs keep RGBA. Core Image on 444f (tests/tmp/cv444: random planes and a
 grey ramp) against ycbcrPixel: at most 1 level, mean 0.15 (rounding). Not
 timed (needs the user's camera) and not looked at: in its own branch for
-the user's eye.
+the user's eye. Kept (the user's call, by eye in BabeCam: "all fine"),
+merged.
 
 ### Split's luma post-filter as VVC's ALF (2026-11-21, branch alf-postfilter)
 
