@@ -2,7 +2,8 @@
 # same.sh [PNG...]: files and decoded pixels of head and new compared bit
 # for bit (tests/bin, built by build.sh). Default: every PNG of
 # dataset/kodak, dataset/gb82, dataset/gb82-sc at QS (default
-# "10 30 50 70 90 95"). AMD64=1 runs the amd64 builds (Rosetta).
+# "10 30 50 70 90 95"). AMD64=1 runs the amd64 builds (Rosetta);
+# CODEC=classic compares the classic ladder instead of -smooth.
 cd "$(dirname "$0")/.."
 bin=tests/bin
 export QS="${QS:-10 30 50 70 90 95}"
@@ -14,7 +15,7 @@ fi
 tmp=$(mktemp -d)
 "$bin/head/hash$suf" "$@" > "$tmp/head"
 "$bin/new/hash$suf" "$@" > "$tmp/new"
-echo "$(wc -l < "$tmp/new" | tr -d ' ') files, $arch, QS $QS"
+echo "$(wc -l < "$tmp/new" | tr -d ' ') files, ${CODEC:-smooth}, $arch, QS $QS"
 if diff "$tmp/head" "$tmp/new"; then
 	echo IDENTICAL
 else
