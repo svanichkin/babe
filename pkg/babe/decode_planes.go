@@ -470,6 +470,11 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged bool, pi
 		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged, kinds); errs[c] != nil {
 			return
 		}
+		if kinds != nil {
+			// The corners' rhombi on the luma, as it is decoded
+			// (block_rhomb.go), while the chroma is decoded and blurred.
+			d.blockRhombi(d.planes[0], kinds, w, h)
+		}
 		if c > 0 && r > 0 {
 			boxBlurPlane(d.planes[c], w, h, r, false)
 		}
@@ -478,14 +483,6 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged bool, pi
 		if err != nil {
 			return err
 		}
-	}
-	if !d.blockVideo && macroBlock >= 4 {
-		// The corners' rhombi (block_rhomb.go).
-		var pcb, pcr []byte
-		if segs[1] != nil && segs[2] != nil {
-			pcb, pcr = cb, cr
-		}
-		d.blockRhombi(y, pcb, pcr, d.blockKinds, w, h)
 	}
 	if d.yccWanted {
 		d.setYCC(y, cb, cr, w, w, w, h) // DecodeNative: no conversion
