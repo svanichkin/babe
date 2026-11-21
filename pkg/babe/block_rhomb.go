@@ -124,7 +124,48 @@ func (d *Decoder) blockRhombi(y, kinds []byte, w, h int) {
 					continue // an edge, or one value
 				}
 				m4 := int(q0) + int(q1) + int(q2) + int(q3)
+				if x0 >= r && x0+r <= w && y0+r <= h && !below && !first {
+					// Within the chunk: straight into the plane.
+					o := y0*w + x0
+					if r == 1 {
+						a := m4 + 4
+						for _, dy := range [2]int{-1, 0} {
+							src := s[so+dy*w-1 : so+dy*w+1 : so+dy*w+1]
+							out := y[o+dy*w-1 : o+dy*w+1 : o+dy*w+1]
+							out[0] = byte((a + 4*int(src[0])) >> 3)
+							out[1] = byte((a + 4*int(src[1])) >> 3)
+						}
+						continue
+					}
+					a1, a2, a3 := m4+8, 2*m4+8, 3*m4+8
+					for _, dy := range [2]int{-3, 2} {
+						src := s[so+dy*w-1 : so+dy*w+1 : so+dy*w+1]
+						out := y[o+dy*w-1 : o+dy*w+1 : o+dy*w+1]
+						out[0] = byte((a1 + 12*int(src[0])) >> 4)
+						out[1] = byte((a1 + 12*int(src[1])) >> 4)
+					}
+					for _, dy := range [2]int{-2, 1} {
+						src := s[so+dy*w-2 : so+dy*w+2 : so+dy*w+2]
+						out := y[o+dy*w-2 : o+dy*w+2 : o+dy*w+2]
+						out[0] = byte((a1 + 12*int(src[0])) >> 4)
+						out[1] = byte((a2 + 8*int(src[1])) >> 4)
+						out[2] = byte((a2 + 8*int(src[2])) >> 4)
+						out[3] = byte((a1 + 12*int(src[3])) >> 4)
+					}
+					for _, dy := range [2]int{-1, 0} {
+						src := s[so+dy*w-3 : so+dy*w+3 : so+dy*w+3]
+						out := y[o+dy*w-3 : o+dy*w+3 : o+dy*w+3]
+						out[0] = byte((a1 + 12*int(src[0])) >> 4)
+						out[1] = byte((a2 + 8*int(src[1])) >> 4)
+						out[2] = byte((a3 + 4*int(src[2])) >> 4)
+						out[3] = byte((a3 + 4*int(src[3])) >> 4)
+						out[4] = byte((a2 + 8*int(src[4])) >> 4)
+						out[5] = byte((a1 + 12*int(src[5])) >> 4)
+					}
+					continue
+				}
 				if x0 >= r && x0+r <= w && y0+r <= h {
+					// A seam's row: through dst.
 					// v + (r+1-d)/(r+1)·(m4/4 - v), rounded: the numerator
 					// a·m4 + (4(r+1)-4a)·v + 2(r+1) is not negative and
 					// 4(r+1) is 8 or 16, a shift.
