@@ -4233,3 +4233,23 @@ second's bytes by part, the frame's points and 8 x 8s) in a panel left of
 the picture; the outline marks the 8 x 8s from palettes (green) and new
 (magenta) and each point's centre. The 8 x 8s alone (without one coder
 a pixel) were call1 q0 1483 B 28.3 dB, q20 3333 B 35.9, q50 4049 B 38.3.
+
+### Babe pts: the 8 x 8s rolled back, parts split off as points, q0 coarse (2026-11-22)
+
+The live camera's log (BabeCam, q0, 1500 frames) under the 8 x 8s'
+content (aba89db): 1618 B a frame (~48 KB/s), 83% new 8 x 8s (147 a
+frame), 138 8 x 8s carved from joined points a frame (each left bare, a
+point born there, its 8 x 8 new), 26 from the palette, no empty frame.
+A palette's 8 x 8 matches only at its grid place: moved 2-3 px, the same
+picture is new. The user: the 8 x 8s broke the idea (content moving with
+its point). Rolled back to 69e0426 (points joined, whole-point content).
+A joined point's part no longer moving with it now splits off as points
+of its own (an 8 x 8 each, a mask where the area had less), carrying
+their pixels, their shift sent (from the point's); first as one point
+in its parent's whole box: its views a JPEG of nearly the frame (~20 KB
+each, 370 KiB/s live): fixed the same hour. Then live at q0 781 B a
+frame: new views 90%, about one a part split off (~32 B each), the face
+at 37.6 dB SSIM 97.7% (q0 keeping too much). The tolerances (kept as
+moved, a part staying, a palette's view) now pts' own and steep at low q:
+ptsSame 40 at q0 (was 13), 26 at q20, 10 at q50, 1 at q100; ptsNear 1.5
+times. Not measured on the calls (not run); to judge in BabeCam.
