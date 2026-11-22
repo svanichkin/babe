@@ -6,6 +6,7 @@
 #import <string.h>
 
 static NSImageView *view;
+static int zoom = 2; // a frame's pixel this many screen pixels (at most: smaller with the window)
 static NSString *pendingError;
 static NSTextField *metrics, *qualityLabel, *glyphLabel;
 static NSSlider *qualitySlider, *glyphSlider;
@@ -74,7 +75,7 @@ static void showQuality(int q) {
     root.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
     view = [[NSImageView alloc] initWithFrame:NSMakeRect(16,204,768,440)];
     view.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
-    view.imageScaling = NSImageScaleProportionallyUpOrDown;
+    view.imageScaling = NSImageScaleProportionallyDown; // 1:1 at most, smaller with the window
     view.wantsLayer = YES;
     view.layer.backgroundColor = NSColor.blackColor.CGColor;
     [root addSubview:view];
@@ -90,6 +91,13 @@ static void showQuality(int q) {
     codecMenu.action = @selector(codecChanged:);
     codecMenu.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:codecMenu];
+    // The codec chosen last.
+    NSString *lastCodec = [[NSUserDefaults standardUserDefaults] stringForKey:@"codecName"];
+    NSInteger ci = lastCodec ? [codecMenu indexOfItemWithTitle:lastCodec] : -1;
+    if (ci >= 0) {
+        [codecMenu selectItemAtIndex:ci];
+        atomic_store(&codec,(int)ci);
+    }
     // Say's video through a simulated path.
     netMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(16,78,380,28) pullsDown:NO];
     for (NSString *n in netNames) [netMenu addItemWithTitle:n];
@@ -97,6 +105,16 @@ static void showQuality(int q) {
     netMenu.action = @selector(networkChanged:);
     netMenu.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:netMenu];
+    // The picture's size: a frame's pixel 1, 2 or 3 screen pixels.
+    NSInteger zs = [[NSUserDefaults standardUserDefaults] integerForKey:@"zoom"];
+    if (zs >= 1 && zs <= 3) zoom = (int)zs;
+    NSSegmentedControl *zoomBox = [NSSegmentedControl segmentedControlWithLabels:@[@"×1",@"×2",@"×3"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(zoomChanged:)];
+    // On the picture, its top right corner.
+    zoomBox.frame = NSMakeRect(view.frame.size.width-158,view.frame.size.height-32,150,24);
+    zoomBox.selectedSegment = zoom-1;
+    zoomBox.autoresizingMask = NSViewMinXMargin|NSViewMinYMargin;
+    [view addSubview:zoomBox];
     // Post filters over the picture shown (display only).
     filterMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(16,108,380,28) pullsDown:NO];
     for (NSString *n in filterNames) [filterMenu addItemWithTitle:n];
@@ -153,7 +171,9 @@ static void showQuality(int q) {
     glyphSlider.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
     [root addSubview:glyphSlider];
     showGlyphs(atomic_load(&codec));
-    [self.window center];
+    // The window where and as large as it was last.
+    if (![[NSUserDefaults standardUserDefaults] objectForKey:@"NSWindow Frame BabeCamMain"]) [self.window center];
+    [self.window setFrameAutosaveName:@"BabeCamMain"];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
@@ -180,6 +200,11 @@ static void showQuality(int q) {
     showQuality(savedQuality(i)); // each codec its own quality
     showGlyphs(i);                // and its own glyphs
     atomic_store(&codec,i);
+    [[NSUserDefaults standardUserDefaults] setObject:sender.titleOfSelectedItem forKey:@"codecName"];
+}
+- (void)zoomChanged:(NSSegmentedControl *)sender {
+    zoom = (int)sender.selectedSegment+1;
+    [[NSUserDefaults standardUserDefaults] setInteger:zoom forKey:@"zoom"];
 }
 - (void)networkChanged:(NSPopUpButton *)sender {
     atomic_store(&network,(int)sender.indexOfSelectedItem);
@@ -253,7 +278,8 @@ void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frame
     if (net[0]) text = [text stringByAppendingFormat:@"\n%@",[NSString stringWithUTF8String:net]];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (view) {
-            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];
+            CGFloat sf = view.window.backingScaleFactor > 0 ? view.window.backingScaleFactor : 1;
+            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w*zoom/sf,h*zoom/sf)]; // a pixel zoom screen pixels
             [image addRepresentation:bitmap];
             view.image = image;
             metrics.stringValue = text;
@@ -306,7 +332,8 @@ void uiPublishYCC(const uint8_t *py,const uint8_t *pcb,const uint8_t *pcr,int w,
     NSString *text = metricsText(fps,frameB,rateB,ssim,psnr,cpu,q,w,h,name,net);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (view) {
-            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w,h)];
+            CGFloat sf = view.window.backingScaleFactor > 0 ? view.window.backingScaleFactor : 1;
+            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w*zoom/sf,h*zoom/sf)]; // a pixel zoom screen pixels
             [image addRepresentation:rep];
             view.image = image;
             metrics.stringValue = text;

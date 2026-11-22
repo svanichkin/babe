@@ -38,13 +38,22 @@ func expCodec(codec, q int) int {
 
 // expCoders are a side's coders for the shapes' pixels.
 type expCoders struct {
-	enc  *Encoder // Babe split's
-	dec  *Decoder
-	head map[[3]int][]byte // the JPEG's header by width, height, quality
+	jpegQ int      // JPEG's quality, when set (else expJPEGQuality(q))
+	enc   *Encoder // Babe split's
+	dec   *Decoder
+	head  map[[3]int][]byte // the JPEG's header by width, height, quality
 }
 
 // expJPEGQuality is JPEG's quality of a new shape at q (10 to 95).
 func expJPEGQuality(q int) int { return 10 + max(0, min(100, q))*85/100 }
+
+// jpegQuality is the JPEG quality c codes at, at q.
+func (c *expCoders) jpegQuality(q int) int {
+	if c.jpegQ > 0 {
+		return c.jpegQ
+	}
+	return expJPEGQuality(q)
+}
 
 // expShape codes (e) or decodes (d) a new shape's pixels by codec; what
 // both sides keep (the codec's decoding) replaces pix.
@@ -174,7 +183,7 @@ func (c *expCoders) pack(sw, sh int, mask []uint64, pix *[3][]byte, q, codec int
 		return append([]byte{}, b[12:]...), nil
 	}
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: expJPEGQuality(q)}); err != nil {
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: c.jpegQuality(q)}); err != nil {
 		return nil, err
 	}
 	b := buf.Bytes()
@@ -226,7 +235,7 @@ func (c *expCoders) unpack(body []byte, sw, sh, q, codec int) (image.Image, erro
 // quality's tables, the size, the standard Huffman tables: the same for
 // any picture of that size), through the start of scan.
 func (c *expCoders) jpegHead(sw, sh, q int) ([]byte, error) {
-	k := [3]int{sw, sh, expJPEGQuality(q)}
+	k := [3]int{sw, sh, c.jpegQuality(q)}
 	if h, ok := c.head[k]; ok {
 		return h, nil
 	}

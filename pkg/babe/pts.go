@@ -8,30 +8,40 @@ import (
 )
 
 // Babe pts (experimental; the user's idea, 2026-11-22): video as points
-// that move and carry their areas. The first frame is cut into points on
-// a grid (a step of ptsStep(q) pixels, at full size), each with the
-// square around it. Each frame every point moves (its shift sent: often
-// as the point's before it), its area carried along from the frame shown;
-// where the area changed beyond moving, the point's own palette of views
-// (a view: its area's pixels, learnt on both sides alike, nothing of it
-// sent) gives one by its index, else a new view goes (JPEG without its
-// header) and joins the palette. Points keep a cell of the grid each (its
-// centre's; the earlier keeps it, the later goes); where a cell is left
-// without one a point is born. Both sides do the same from what is sent.
+// that move and carry their areas. Points are cut on a grid (ptsStep(q)
+// pixels, at full size), each with the square around it. Each frame every point moves (its shift sent: often as the
+// point's before it), its area carried along from the frame shown; where
+// the area changed beyond moving (an 8 x 8 of it beyond the quality's
+// tolerance), the point's own palette of views (its area's pixels, learnt
+// on both sides alike, nothing of it sent) gives one by its index, else a
+// new view goes (JPEG without its header) and joins the palette. A point
+// whose area lies mostly on earlier points' goes; where the frame is left
+// uncovered points are born (a cell partly covered, in its bare quarters).
+// Both sides do the same from what is sent.
 //
-// A frame: ptsMagic, the width and height (uvarints), the quality (a
-// byte), then by adaptive binary models: every point's shift, then every
-// point's content (kept as moved, a view of its palette, a new view).
+// A frame: ptsMagic, the width and height (uvarints), the quality and
+// the new views' JPEG quality (bytes), then by adaptive binary models: every point's shift, then every
+// point's content (kept as moved, a view of
+// its palette, a new view).
 
-const ptsMagic = "BP1"
+const ptsMagic = "BP3"
+
+// ptsJPEG is the new views' JPEG quality at any q (call2, 2026-11-22:
+// by q, 10 at q0 to 86 at q90, against 30 to 90 fixed: above 50 the
+// bytes grow 1.5-1.8 times at the same PSNR, its ceiling elsewhere; 50
+// at q0 -6% at +0.3 dB and cleaner by eye, at q90 -34%, at q20 +14% at
+// +0.5 dB).
+const ptsJPEG = 50
 
 const (
 	ptsR     = 8  // a point's shift found within ptsR pixels
 	ptsViews = 16 // a point's palette of views
+	ptsMin   = 8  // the smallest area's side (the cover's cell)
 )
 
-// ptsStep is the grid's step (a point's area's side) at q: 8 at q100, 32
-// at q0 (a multiple of JPEG's 8).
+// ptsStep is the grid's step (an area's side) at q: 8 at q100, 32 at q0
+// (a multiple of JPEG's 8). Split by the picture's detail (a quarter tree
+// down to 8, tried 2026-11-22): on a call no gain.
 func ptsStep(q int) int { return 8 * (1 + (100-max(0, min(100, q)))*3/100) }
 
 // What a point's area is this frame.
@@ -42,14 +52,16 @@ const (
 )
 
 type ptsView struct {
-	pix  [3][]byte // s x s
+	pix  [3][]byte // sz x sz
 	hits uint32
 	used int
 }
 
 type ptsPoint struct {
 	x, y   int // the area's top left
+	sz     int // its side
 	ox, oy int // before this frame's move
+	mx, my int // its last shift (the encoder's guess)
 	views  []ptsView
 	mode   int
 }
@@ -85,22 +97,23 @@ func newPtsModels() *ptsModels {
 
 // ptsState is what both sides keep.
 type ptsState struct {
-	w, h, s int
-	canvas  [3][]byte // shown (Y, Cb, Cr, 4:4:4)
-	ref     [3][]byte // the frame before's, the moves' source
-	pts     []ptsPoint
-	frame   int
-	full    []uint64 // a whole s x s mask
-	coders  expCoders
-	img     *image.RGBA
-	out     *image.RGBA
+	w, h, smax int
+	canvas     [3][]byte // shown (Y, Cb, Cr, 4:4:4)
+	ref        [3][]byte // the frame before's, the moves' source
+	pts        []ptsPoint
+	frame      int
+	masks      map[int][]uint64 // a whole sz x sz mask by sz
+	claimed    []bool           // the cover's cells (ptsMin) taken
+	coders     expCoders
+	img        *image.RGBA
+	out        *image.RGBA
 }
 
-func (st *ptsState) start(w, h, s int) {
-	if st.w == w && st.h == h && st.s == s {
+func (st *ptsState) start(w, h, smax int) {
+	if st.w == w && st.h == h && st.smax == smax {
 		return
 	}
-	st.w, st.h, st.s = w, h, s
+	st.w, st.h, st.smax = w, h, smax
 	for c := range st.canvas {
 		st.canvas[c] = make([]byte, w*h)
 		for i := range st.canvas[c] {
@@ -109,38 +122,97 @@ func (st *ptsState) start(w, h, s int) {
 		st.ref[c] = make([]byte, w*h)
 	}
 	st.pts = nil
-	st.full = make([]uint64, (s*s+63)/64)
-	for i := 0; i < s*s; i++ {
-		expSet(st.full, i)
-	}
+	st.masks = map[int][]uint64{}
 	st.img = image.NewRGBA(image.Rect(0, 0, w, h))
 }
 
-// settle keeps a point a cell of the grid (its centre's: the earlier
-// keeps it, the later goes, as one off the frame) and gives each cell
-// left without one a new point.
+// mask is a whole sz x sz mask.
+func (st *ptsState) mask(sz int) []uint64 {
+	if m, ok := st.masks[sz]; ok {
+		return m
+	}
+	m := make([]uint64, (sz*sz+63)/64)
+	for i := 0; i < sz*sz; i++ {
+		expSet(m, i)
+	}
+	st.masks[sz] = m
+	return m
+}
+
+// cells calls f with each cover cell (ptsMin) of the frame whose centre
+// lies in the square at (x, y) of side sz.
+func (st *ptsState) cells(x, y, sz int, f func(k int)) {
+	gw, gh := (st.w+ptsMin-1)/ptsMin, (st.h+ptsMin-1)/ptsMin
+	for cy := max(0, y/ptsMin-1); cy <= min(gh-1, (y+sz)/ptsMin); cy++ {
+		if py := cy*ptsMin + ptsMin/2; py < y || py >= y+sz {
+			continue
+		}
+		for cx := max(0, x/ptsMin-1); cx <= min(gw-1, (x+sz)/ptsMin); cx++ {
+			if px := cx*ptsMin + ptsMin/2; px < x || px >= x+sz {
+				continue
+			}
+			f(cy*gw + cx)
+		}
+	}
+}
+
+// settle keeps the points whose areas lie mostly on cells no earlier
+// point took (the others go), then covers the cells left: each grid
+// cell bare a new point, one partly covered its bare quarters (while a
+// quarter is ptsMin or more). The same on both sides.
 func (st *ptsState) settle() {
-	s := st.s
-	gw, gh := (st.w+s-1)/s, (st.h+s-1)/s
-	owned := make([]bool, gw*gh)
+	gw, gh := (st.w+ptsMin-1)/ptsMin, (st.h+ptsMin-1)/ptsMin
+	if len(st.claimed) != gw*gh {
+		st.claimed = make([]bool, gw*gh)
+	}
+	for i := range st.claimed {
+		st.claimed[i] = false
+	}
 	live := st.pts[:0]
 	for _, p := range st.pts {
-		cx, cy := p.x+s/2, p.y+s/2
-		if cx < 0 || cy < 0 || cx >= st.w || cy >= st.h {
+		all, free := 0, 0
+		st.cells(p.x, p.y, p.sz, func(k int) {
+			all++
+			if !st.claimed[k] {
+				free++
+			}
+		})
+		if all == 0 || free*2 < all {
 			continue
 		}
-		k := (cy/s)*gw + cx/s
-		if owned[k] {
-			continue
-		}
-		owned[k] = true
+		st.cells(p.x, p.y, p.sz, func(k int) { st.claimed[k] = true })
 		live = append(live, p)
 	}
 	st.pts = live
-	for k, o := range owned {
-		if !o {
-			x, y := (k%gw)*s, (k/gw)*s
-			st.pts = append(st.pts, ptsPoint{x: x, y: y, ox: x, oy: y})
+	var cover func(x, y, sz int)
+	cover = func(x, y, sz int) {
+		if x >= st.w || y >= st.h {
+			return
+		}
+		all, free := 0, 0
+		st.cells(x, y, sz, func(k int) {
+			all++
+			if !st.claimed[k] {
+				free++
+			}
+		})
+		if free == 0 {
+			return
+		}
+		if sz/2 >= ptsMin && free < all {
+			h := sz / 2
+			cover(x, y, h)
+			cover(x+h, y, h)
+			cover(x, y+h, h)
+			cover(x+h, y+h, h)
+			return
+		}
+		st.cells(x, y, sz, func(k int) { st.claimed[k] = true })
+		st.pts = append(st.pts, ptsPoint{x: x, y: y, sz: sz, ox: x, oy: y})
+	}
+	for y := 0; y < st.h; y += st.smax {
+		for x := 0; x < st.w; x += st.smax {
+			cover(x, y, st.smax)
 		}
 	}
 }
@@ -155,7 +227,7 @@ func (st *ptsState) kept(p *ptsPoint, c, i, j int) byte {
 
 // paint draws p's area: as moved (view nil) or the view's pixels.
 func (st *ptsState) paint(p *ptsPoint, v *ptsView) {
-	s := st.s
+	s := p.sz
 	for j := 0; j < s; j++ {
 		y := p.y + j
 		if y < 0 || y >= st.h {
@@ -230,6 +302,9 @@ type PtsEncoder struct {
 	// Stats of the last frame: points, kept as moved, from their palette,
 	// new views; the views all the palettes hold.
 	Points, Kept, FromViews, New, Views int
+	// JPEGQuality codes the new views at this JPEG quality (1-100; 0:
+	// ptsJPEG).
+	JPEGQuality int
 }
 
 // PtsDecoder decodes Babe pts.
@@ -237,12 +312,67 @@ type PtsDecoder struct {
 	st ptsState
 }
 
+// shift finds p's move: the least luma difference a pixel (every other
+// pixel) between its area as shown and the frame, from the guesses (still,
+// the point before's, its own last) stepping a pixel at a time while it
+// lessens, within ptsR.
+func (v *PtsEncoder) shift(p *ptsPoint, pdx, pdy int) (int, int) {
+	st := &v.st
+	w, h, s := st.w, st.h, p.sz
+	cost := func(dx, dy int) float64 {
+		sad, n := 0, 0
+		for j := 0; j < s; j += 2 {
+			y := p.y + dy + j
+			if y < 0 || y >= h {
+				continue
+			}
+			sy := clampInt(p.y+j, 0, h-1) * w
+			for i := 0; i < s; i += 2 {
+				x := p.x + dx + i
+				if x < 0 || x >= w {
+					continue
+				}
+				sad += absInt(int(st.ref[0][sy+clampInt(p.x+i, 0, w-1)]) - int(v.full[0][y*w+x]))
+				n++
+			}
+		}
+		if n == 0 {
+			return 1e18
+		}
+		// Ties (and near: a 512th a pixel moved) to the smaller move.
+		return float64(sad) / float64(n) * (1 + float64(absInt(dx)+absInt(dy))/512)
+	}
+	bx, by := 0, 0
+	best := cost(0, 0)
+	for _, g := range [][2]int{{pdx, pdy}, {p.mx, p.my}} {
+		if g != [2]int{bx, by} {
+			if c := cost(g[0], g[1]); c < best {
+				bx, by, best = g[0], g[1], c
+			}
+		}
+	}
+	for {
+		moved := false
+		for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+			nx, ny := bx+d[0], by+d[1]
+			if absInt(nx) > ptsR || absInt(ny) > ptsR {
+				continue
+			}
+			if c := cost(nx, ny); c < best {
+				bx, by, best, moved = nx, ny, c, true
+			}
+		}
+		if !moved {
+			return bx, by
+		}
+	}
+}
+
 // Encode codes frame at quality q (0-100).
 func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	st := &v.st
 	st.start(w, h, ptsStep(q))
-	s := st.s
 	for c := range v.full {
 		if len(v.full[c]) != w*h {
 			v.full[c] = make([]byte, w*h)
@@ -256,56 +386,33 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 	}
 	st.frame++
+	st.coders.jpegQ = ptsJPEG
+	if v.JPEGQuality > 0 {
+		st.coders.jpegQ = min(100, v.JPEGQuality)
+	}
 	for c := range st.ref {
 		copy(st.ref[c], st.canvas[c])
 	}
 	e := newCtxEncoder(make([]byte, 0, 4096))
 	m := newPtsModels()
-	// The shifts: each point's area (as shown) found in the frame, the
-	// least luma difference a pixel (every other pixel) within ptsR.
+	// The shifts.
 	pdx, pdy, wasSame := 0, 0, 0
 	for k := range st.pts {
 		p := &st.pts[k]
-		bestDx, bestDy, best := 0, 0, -1.0
-		for dy := -ptsR; dy <= ptsR; dy++ {
-			for dx := -ptsR; dx <= ptsR; dx++ {
-				sad, n := 0, 0
-				for j := 0; j < s; j += 2 {
-					y := p.y + dy + j
-					if y < 0 || y >= h {
-						continue
-					}
-					sy := clampInt(p.y+j, 0, h-1) * w
-					for i := 0; i < s; i += 2 {
-						x := p.x + dx + i
-						if x < 0 || x >= w {
-							continue
-						}
-						sad += absInt(int(st.ref[0][sy+clampInt(p.x+i, 0, w-1)]) - int(v.full[0][y*w+x]))
-						n++
-					}
-				}
-				if n == 0 {
-					continue
-				}
-				// Ties (and near: a 32nd) to the smaller move.
-				f := float64(sad) / float64(n) * (1 + float64(absInt(dx)+absInt(dy))/512)
-				if best < 0 || f < best {
-					bestDx, bestDy, best = dx, dy, f
-				}
-			}
-		}
-		same := bestDx == pdx && bestDy == pdy
+		dx, dy := v.shift(p, pdx, pdy)
+		same := dx == pdx && dy == pdy
 		e.encode(&m.same[wasSame], b2u(same))
 		if !same {
-			m.dx.encode(e, bestDx)
-			m.dy.encode(e, bestDy)
+			m.dx.encode(e, dx)
+			m.dy.encode(e, dy)
 		}
 		wasSame = int(b2u(same))
-		pdx, pdy = bestDx, bestDy
+		pdx, pdy = dx, dy
+		p.mx, p.my = dx, dy
 		p.ox, p.oy = p.x, p.y
-		p.x, p.y = p.x+bestDx, p.y+bestDy
+		p.x, p.y = p.x+dx, p.y+dy
 	}
+	// The points left and the new.
 	st.settle()
 	// The contents.
 	same, near := expSame(q), expNear(q)
@@ -315,19 +422,38 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		i := clampInt(y, 0, h-1)*w + clampInt(x, 0, w-1)
 		return [3]byte{v.full[0][i], v.full[1][i], v.full[2][i]}
 	}
-	for k := range st.pts {
-		p := &st.pts[k]
-		// As moved: within same of the frame (a pixel's mean)?
-		d, n := 0, 0
-		for j := 0; j < s; j++ {
-			for i := 0; i < s; i++ {
-				if x, y := p.x+i, p.y+j; x >= 0 && y >= 0 && x < w && y < h {
-					d += colDist([3]byte{st.kept(p, 0, i, j), st.kept(p, 1, i, j), st.kept(p, 2, i, j)}, px(x, y))
-					n++
+	// within is the area's difference from the frame (got: its pixel (i,
+	// j)) and whether every 8 x 8 of it is within tol (a pixel's mean): a
+	// small change (an eye's) is not lost in a large area's mean.
+	within := func(p *ptsPoint, got func(i, j int) [3]byte, tol int) (int, bool) {
+		s := p.sz
+		total, ok := 0, true
+		for bj := 0; bj < s; bj += 8 {
+			for bi := 0; bi < s; bi += 8 {
+				d, n := 0, 0
+				for j := bj; j < min(s, bj+8); j++ {
+					for i := bi; i < min(s, bi+8); i++ {
+						if x, y := p.x+i, p.y+j; x >= 0 && y >= 0 && x < w && y < h {
+							d += colDist(got(i, j), px(x, y))
+							n++
+						}
+					}
+				}
+				total += d
+				if d > tol*n {
+					ok = false
 				}
 			}
 		}
-		keep := d <= same*n
+		return total, ok
+	}
+	for k := range st.pts {
+		p := &st.pts[k]
+		s := p.sz
+		// As moved: within same of the frame?
+		_, keep := within(p, func(i, j int) [3]byte {
+			return [3]byte{st.kept(p, 0, i, j), st.kept(p, 1, i, j), st.kept(p, 2, i, j)}
+		}, same)
 		e.encode(&m.keep[wasKeep], b2u(keep))
 		wasKeep = int(b2u(keep))
 		if keep {
@@ -340,15 +466,10 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		bv, bd := -1, 0
 		for vi := range p.views {
 			vw := &p.views[vi]
-			d := 0
-			for j := 0; j < s; j++ {
-				for i := 0; i < s; i++ {
-					if x, y := p.x+i, p.y+j; x >= 0 && y >= 0 && x < w && y < h {
-						d += colDist([3]byte{vw.pix[0][j*s+i], vw.pix[1][j*s+i], vw.pix[2][j*s+i]}, px(x, y))
-					}
-				}
-			}
-			if d <= near*n && (bv < 0 || d < bd) {
+			d, ok := within(p, func(i, j int) [3]byte {
+				return [3]byte{vw.pix[0][j*s+i], vw.pix[1][j*s+i], vw.pix[2][j*s+i]}
+			}, near)
+			if ok && (bv < 0 || d < bd) {
 				bv, bd = vi, d
 			}
 		}
@@ -376,7 +497,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				pix[0][j*s+i], pix[1][j*s+i], pix[2][j*s+i] = c[0], c[1], c[2]
 			}
 		}
-		body, err := st.coders.pack(s, s, st.full, &pix, q, ExpJPEG)
+		body, err := st.coders.pack(s, s, st.mask(s), &pix, q, ExpJPEG)
 		if err != nil {
 			return nil, err
 		}
@@ -390,7 +511,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		vi := st.addView(p, ptsView{pix: expGather(im, s, s, st.full)})
+		vi := st.addView(p, ptsView{pix: expGather(im, s, s, st.mask(s))})
 		p.mode = ptsNew
 		v.New++
 		st.paint(p, &p.views[vi])
@@ -401,7 +522,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	out := []byte(ptsMagic)
 	out = binary.AppendUvarint(out, uint64(w))
 	out = binary.AppendUvarint(out, uint64(h))
-	out = append(out, byte(q))
+	out = append(out, byte(q), byte(st.coders.jpegQ))
 	return append(out, e.finishShort()...), nil
 }
 
@@ -428,14 +549,14 @@ func (v *PtsDecoder) Decode(data []byte) (*image.RGBA, error) {
 		return nil, err
 	}
 	h, err := uv()
-	if err != nil || w == 0 || h == 0 || p >= len(data) {
+	if err != nil || w == 0 || h == 0 || p+1 >= len(data) || data[p+1] > 100 {
 		return nil, fmt.Errorf("pts: a bad header")
 	}
 	q := int(data[p])
-	p++
+	v.st.coders.jpegQ = int(data[p+1])
+	p += 2
 	st := &v.st
 	st.start(w, h, ptsStep(q))
-	s := st.s
 	st.frame++
 	for c := range st.ref {
 		copy(st.ref[c], st.canvas[c])
@@ -455,6 +576,7 @@ func (v *PtsDecoder) Decode(data []byte) (*image.RGBA, error) {
 		}
 		wasSame = int(b2u(same))
 		pdx, pdy = dx, dy
+		pt.mx, pt.my = dx, dy
 		pt.ox, pt.oy = pt.x, pt.y
 		pt.x, pt.y = pt.x+dx, pt.y+dy
 	}
@@ -462,6 +584,7 @@ func (v *PtsDecoder) Decode(data []byte) (*image.RGBA, error) {
 	wasKeep := 0
 	for k := range st.pts {
 		pt := &st.pts[k]
+		s := pt.sz
 		keep := d.decode(&m.keep[wasKeep]) == 1
 		wasKeep = int(b2u(keep))
 		if keep {
@@ -497,7 +620,7 @@ func (v *PtsDecoder) Decode(data []byte) (*image.RGBA, error) {
 		if err != nil {
 			return nil, err
 		}
-		vi := st.addView(pt, ptsView{pix: expGather(im, s, s, st.full)})
+		vi := st.addView(pt, ptsView{pix: expGather(im, s, s, st.mask(s))})
 		pt.mode = ptsNew
 		st.paint(pt, &pt.views[vi])
 	}
@@ -511,8 +634,8 @@ func (v *PtsDecoder) Decode(data []byte) (*image.RGBA, error) {
 func (v *PtsDecoder) Shown() [3][]byte { return v.st.canvas }
 
 // Outlined is the last picture k times larger with each point's area
-// outlined (its top and left edges): yellow kept as moved, green a view
-// of its palette, magenta a new view. Display only.
+// outlined (its square) and its centre marked: yellow kept as moved,
+// green a view of its palette, magenta a new view. Display only.
 func (v *PtsDecoder) Outlined(k int) *image.RGBA {
 	st := &v.st
 	if st.img == nil || k < 1 {
@@ -547,14 +670,13 @@ func (v *PtsDecoder) Outlined(k int) *image.RGBA {
 		case ptsNew:
 			c = [4]byte{255, 0, 255, 255}
 		}
-		for i := 0; i < st.s*k; i++ {
+		for i := 0; i < p.sz*k; i++ {
 			set(p.x*k+i, p.y*k, c)
 			set(p.x*k, p.y*k+i, c)
 		}
-		// The point: its area's centre.
 		for i := -1; i <= 1; i++ {
 			for j := -1; j <= 1; j++ {
-				set((p.x+st.s/2)*k+i, (p.y+st.s/2)*k+j, c)
+				set((p.x+p.sz/2)*k+i, (p.y+p.sz/2)*k+j, c)
 			}
 		}
 	}

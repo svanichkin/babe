@@ -4107,3 +4107,40 @@ moved or still, 26-27 a view of their palette, 1-3 a new view: the
 points' own palettes work. Against the block video's chat mode (q0 168 B
 at 27.0 dB, another tool) about as large, ~1 dB lower; at q20 larger and
 lower. Speed not measured (the shifts' search is exhaustive).
+
+### Babe pts: an area judged by its 8 x 8s, the shift's search, a quarter tree, the views' JPEG (2026-11-22)
+
+The user saw eyes not move at low q: an area was kept as moved when its
+whole mean was within the tolerance, a 32 x 32's eye lost in it. Now
+each 8 x 8 of it must be (keeping, and a palette's view standing). The
+shifts' search, exhaustive (17 x 17 places), now from guesses (still,
+the point before's, its own last) a pixel at a time: 3-9 ms a frame. A
+quarter tree (areas of 64 at q0 split down to 8 where the luma has
+detail, the splits sent) against the grid, each with the whole mean
+and the 8 x 8s (call2, 300 frames, bytes a frame and luma PSNR in
+thirds; the grid 64 at q0 here):
+
+    whole, grid    q0 463 / 489 / 691 B  26.3 / 27.0 / 26.6   q20 851 / 708 / 1164  30.5 / 30.9 / 30.3   q50 1396 / 1250 / 1992  32.6 / 32.6 / 31.9
+    whole, tree    q0 463 / 479 / 760    26.3 / 27.0 / 26.9   q20 925 / 702 / 1250  30.3 / 31.0 / 30.6   q50 1876 / 1403 / 2153  31.9 / 32.6 / 31.9
+    8x8s, grid     q0 1608 / 1079 / 1379 30.0 / 30.0 / 30.1   q20 1277 / 872 / 1339 33.1 / 32.7 / 31.8   q50 2837 / 1996 / 2734  34.5 / 34.4 / 32.8
+    8x8s, tree     q0 the same            q20 1315 / 851 / 1329 32.8 / 32.5 / 31.6   q50 2894 / 2029 / 2768  33.8 / 33.9 / 32.5
+
+By eye at q0 the whole mean cuts the face into shifted strips, eyes and
+mouth astray; the 8 x 8s keep them whole: kept (2-3.5 times the bytes,
++3.5 dB). The tree no gain (at q0 no split: the call's frames soft):
+rolled back, the grid 32 at q0 again (a cell left partly bare covered
+by its bare quarters, while 8 or more). Then the new views' JPEG quality
+(by q: 10 at q0 to 86 at q90) against fixed, means over the 300 frames:
+
+    q pts   by q          30            50            60            70            80            90
+    0       1048 B 28.7   918 B 28.7    982 B 29.0    1057 B 28.9   1196 B 28.9   1352 B 28.9   1754 B 29.0
+    20      1404 B 33.1   1458 B 33.3   1595 B 33.6   1687 B 33.6   1884 B 33.5   2195 B 33.8   2937 B 33.6
+    50      2309 B 33.1   2327 B 32.4   2303 B 33.1   2345 B 33.2   2507 B 33.1   2765 B 33.2   3459 B 33.2
+    70      6274 B 33.3   5547 B 32.8   5861 B 33.3   6024 B 33.1   6377 B 33.3   6838 B 33.4   8144 B 33.4
+    90      17507 B 33.7  10254 B 33.1  11582 B 33.6  12371 B 33.2  13699 B 33.7  15428 B 33.3  19522 B 33.4
+
+Above 50 the bytes grow 1.5-1.8 times at the same PSNR: its ceiling
+(~33-34 dB from q20 up) is not JPEG's. JPEG 50 kept (ptsJPEG, sent in
+the frame): by eye at q0 cleaner than 10. BabeCam: the codec and the
+window's size remembered, the picture at most 1:1 a zoom (x1 x2 x3 on
+it) and smaller with the window.
