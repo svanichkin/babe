@@ -1165,7 +1165,8 @@ const (
 // to 2 shiftReach in
 // blockShiftBits bits; first, with BlockVideoRefs above 1, the kept
 // frame it comes from in 2 bits), whether it has an offset, the offset (5
-// bits, by twos from -copyOffsetMax; a copy in place has one).
+// bits, by twos from -copyOffsetMax; a copy in place has one). The stream
+// ends short (rangeEncoder.finishShort: on the call 4.5 bytes a map fewer).
 type tileMap struct {
 	mode  []byte
 	shift [][2]int8
@@ -1312,10 +1313,7 @@ func (t *tileMap) encode(tw int) []byte {
 			}
 		}
 	}
-	for i := 0; i < 5; i++ {
-		e.shift()
-	}
-	return e.out
+	return e.finishShort()
 }
 
 // tileDecoder reads a rangeEncoder's bits.
@@ -1339,24 +1337,26 @@ func (r *tileDecoder) bit(p *uint16) uint32 {
 		*p -= *p >> 5
 	}
 	if r.span < 1<<24 {
-		if r.pos == len(r.src) {
-			r.err = io.ErrUnexpectedEOF
-			return 0
-		}
 		r.span <<= 8
-		r.code = r.code<<8 | uint32(r.src[r.pos])
-		r.pos++
+		r.code = r.code<<8 | uint32(r.next())
 	}
 	return b
 }
 
-func (t *tileMap) decode(src []byte, tw int) error {
-	if len(src) < 5 || src[0] != 0 {
-		return fmt.Errorf("block video: a bad tile map")
+// next is the next byte, 0 past the end (rangeEncoder.finishShort).
+func (r *tileDecoder) next() byte {
+	if r.pos == len(r.src) {
+		return 0
 	}
-	r := tileDecoder{span: ^uint32(0), src: src, pos: 5}
-	for _, b := range src[:5] {
-		r.code = r.code<<8 | uint32(b)
+	r.pos++
+	return r.src[r.pos-1]
+}
+
+func (t *tileMap) decode(src []byte, tw int) error {
+	// The stream's first byte (always 0) is not sent: four bytes start it.
+	r := tileDecoder{span: ^uint32(0), src: src}
+	for range 4 {
+		r.code = r.code<<8 | uint32(r.next())
 	}
 	m := newTileModels()
 	for i := range t.mode {
