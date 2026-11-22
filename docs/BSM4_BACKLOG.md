@@ -120,6 +120,14 @@ data collection are heavy: asked for before they run.
 17. **More caches** (hot and cold, by size) once the pixels are cheap and
     the indices weigh.
 
+## Babe pts
+
+18. **Points placed smartly**, not on a grid (where the picture has
+    detail, larger areas where it is flat).
+19. **Groups:** points moving alike as one, a shift and a palette shared.
+20. **q100:** lossless views (now half the points a new view a frame).
+21. **Speed:** the shifts' search is exhaustive (±8 px, every point).
+
 ## Tidying
 
 7. Screens in the charts and the README: GB82-SC's curves (size,

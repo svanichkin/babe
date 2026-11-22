@@ -4083,3 +4083,27 @@ PSNR in thirds of 100 frames; Kodak's kodim23 twice for the first):
 
 Against the block video's chat mode (q0 168 B a frame on call2) the
 shapes are still 7-11 times larger.
+
+### Babe pts: points carrying their areas, each with its palette of views (2026-11-22, kept as an experiment)
+
+The user's idea after Babe exp: points cut once (a grid of ptsStep(q) px:
+32 at q0, 8 at q100), each with the square around it; every frame each
+point moves (its shift found on the frame shown within 8 px, sent, often
+as the point's before), its area carried from the frame before; an area
+changed beyond moving takes a view of the point's own palette (16 views,
+learnt on both sides) or a new view (JPEG without its header) joins it.
+A point keeps its centre's cell of the grid (the earlier keeps it, the
+later goes); a cell left without one gets a new point. pkg/babe/pts.go,
+BabeCam's "Pts" (the areas outlined: yellow moved, green a view, magenta
+new). call2, 300 frames, bytes a frame and luma PSNR in thirds:
+
+    q0    184 / 109 / 155 B   25.8 / 26.9 / 25.6 dB  (exp 1868 / 1219 / 1565 B, 25.8 / 24.4 / 24.7)
+    q20   511 / 250 / 402 B   28.7 / 29.1 / 28.5 dB
+    q50   971 / 634 / 912 B   31.2 / 32.0 / 30.6 dB  (exp 7778 / 6294 / 7489 B, 29.4 / 29.3 / 28.4)
+    q100  ~37 KB              33.2-35.1 dB            (half the points a new view a frame: no lossless)
+
+The receiver always showed the coder's picture. At q0 of 99 points ~70
+moved or still, 26-27 a view of their palette, 1-3 a new view: the
+points' own palettes work. Against the block video's chat mode (q0 168 B
+at 27.0 dB, another tool) about as large, ~1 dB lower; at q20 larger and
+lower. Speed not measured (the shifts' search is exhaustive).

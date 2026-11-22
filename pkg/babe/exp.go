@@ -222,7 +222,7 @@ type expModels struct {
 	w, h     wideModel
 	mask     [16]bitModel
 	moved    [1]bitModel      // a palette shape moved this time
-	jlen     [4][256]bitModel // a new shape\'s length (Babe block, JPEG), by byte
+	jlen     [4][256]bitModel // a new shape's length (Babe block, JPEG), by byte
 	jbyte    [256]bitModel    // its bytes
 	pix      [3][3]wideModel  // a channel's difference by the neighbours' spread
 	lastHit  int
