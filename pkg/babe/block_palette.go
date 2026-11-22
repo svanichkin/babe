@@ -5,9 +5,9 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/bits"
 	"sort"
-	"sync"
 )
 
 // Palettes of the block mode's masks (channel mask flag 128; the user's
@@ -113,11 +113,8 @@ type pkey [9]uint64
 
 // palTab is one palette: its keys and the index of each.
 type palTab struct {
-	keys          []pkey
-	idx           map[pkey]uint16
-	owner         *AdaptivePalette
-	channel, kind int
-	present       []bool
+	keys []pkey
+	idx  map[pkey]uint16
 }
 
 // The palettes' kinds: cells 4x4, 8x8; groups of four (pkGroup + side's
@@ -395,7 +392,7 @@ func (s *encoderChannelScratch) palTransform(l palLayout, sizes, types, pat []by
 		if t == nil {
 			continue
 		}
-		i, ok := t.find(w.key(gr))
+		i, ok := t.idx[w.key(gr)]
 		gw.writeBit(ok)
 		ng++
 		if ok {
@@ -419,7 +416,7 @@ func (s *encoderChannelScratch) palTransform(l palLayout, sizes, types, pat []by
 			t = s.pal[pkCell8]
 		}
 		if t != nil {
-			idx, ok := t.find(pkey{w.masks[i]})
+			idx, ok := t.idx[pkey{w.masks[i]}]
 			cw.writeBit(ok)
 			nc++
 			if ok {
@@ -566,7 +563,7 @@ func (cs *channelStreams) usePalette(c int, l palLayout, ap *AdaptivePalette) er
 		}
 		i := int(binary.BigEndian.Uint16(gi[2*k:]))
 		k++
-		if i >= len(t.keys) || t.owner != nil && t.owner.ackMode && (i >= len(t.present) || !t.present[i]) {
+		if i >= len(t.keys) {
 			return fmt.Errorf("block: palette index out of range")
 		}
 		key := &t.keys[i]
@@ -608,7 +605,7 @@ func (cs *channelStreams) usePalette(c int, l palLayout, ap *AdaptivePalette) er
 		}
 		x := int(binary.BigEndian.Uint16(ci[2*k:]))
 		k++
-		if x >= len(t.keys) || t.owner != nil && t.owner.ackMode && (x >= len(t.present) || !t.present[x]) {
+		if x >= len(t.keys) {
 			return fmt.Errorf("block: palette index out of range")
 		}
 		cs.palPre[w.ord[i]], cs.palOK[w.ord[i]] = t.keys[x][0], true
@@ -875,21 +872,14 @@ func decodePalStream(dst, src []byte) error {
 // BlockVideoEncoder.UseAdaptivePalette). Nothing about it is sent. Block
 // video resets the palette on keyframes, allowing recovery after frame loss.
 type AdaptivePalette struct {
-	ackMode   bool
-	sender    bool
-	seeded    bool
-	seedQ     byte
-	mu        sync.Mutex
-	entries   [3][pkKinds]map[pkey]uint16
-	seen      [3][pkKinds]map[pkey]uint32
-	frameDefs []paletteDefinition
-	frameSeen map[paletteID]bool
-	tab       [3][pkKinds]palTab
-	cap       [3][pkKinds]int
-	counts    [3][pkKinds]map[pkey]uint32
-	used      [3][pkKinds][]int
-	learn     [3][pkKinds][]pkey // noted of the payload being decoded
-	frame     int
+	tab    [3][pkKinds]palTab
+	cap    [3][pkKinds]int
+	counts [3][pkKinds]map[pkey]uint32
+	used   [3][pkKinds][]int
+	hits   [3][pkKinds]uint32 // recent hits (halved with the counts)
+	learn  [3][pkKinds][]pkey // noted of the payload being decoded
+	frame  int
+	sync   palSync // over a lossy path (block_palette_ack.go)
 }
 
 const (
@@ -915,6 +905,7 @@ func (p *AdaptivePalette) Reset() {
 			p.cap[c][k] = adaptSlots
 			p.counts[c][k] = map[pkey]uint32{}
 			p.used[c][k] = p.used[c][k][:0]
+			p.hits[c][k] = 0
 			p.learn[c][k] = p.learn[c][k][:0]
 		}
 	}
@@ -939,12 +930,34 @@ func keyLess(a, b pkey) bool {
 	return false
 }
 
-// commit learns from what was noted of the payload decoded.
+// commit learns from what was noted of the payload decoded; over a lossy
+// path it keeps it until the frame is taken (block_palette_ack.go).
 func (p *AdaptivePalette) commit() {
-	if p.ackMode {
-		p.forget()
+	if p.sync.on {
+		p.stash()
 		return
 	}
+	p.learnCommit()
+}
+
+// palRawBits is about what a key of kind k costs as masks (packed, about a
+// half of their bits), for the palette's growth.
+func palRawBits(k int) float64 {
+	switch k {
+	case pkCell4:
+		return 8
+	case pkCell8:
+		return 32
+	}
+	n, s := 4, [3]int{2, 4, 8}[(k-pkGroup)%3]
+	if k >= pkGroup+3 {
+		n = 9
+	}
+	return float64(n*s*s) / 2
+}
+
+// learnCommit learns from what was noted (p.learn).
+func (p *AdaptivePalette) learnCommit() {
 	p.frame++
 	halve := p.frame%adaptHalve == 0
 	for c := range p.tab {
@@ -958,10 +971,12 @@ func (p *AdaptivePalette) commit() {
 						cnt[m] = n
 					}
 				}
+				p.hits[c][k] >>= 1
 			}
 			for _, m := range p.learn[c][k] {
 				if i, ok := t.idx[m]; ok {
 					p.used[c][k][i] = p.frame
+					p.hits[c][k]++
 					continue
 				}
 				cnt[m]++
@@ -982,16 +997,16 @@ func (p *AdaptivePalette) commit() {
 				}
 				return keyLess(cand[a], cand[b])
 			})
-			// Full, every slot alive, more waiting: grow.
-			if len(t.keys) >= p.cap[c][k] && p.cap[c][k] < 65536 {
-				alive := true
-				for _, u := range p.used[c][k] {
-					if p.frame-u > adaptHalve {
-						alive = false
-						break
-					}
+			// Full: grow by adaptGrow slots when the masks waiting beyond it
+			// would save more than the longer index costs every hit.
+			if free := p.cap[c][k] - len(t.keys); free < len(cand) && p.cap[c][k] < 65536 {
+				waiting := 0.0
+				for _, m := range cand[max(0, free):min(len(cand), max(0, free)+adaptGrow)] {
+					waiting += float64(cnt[m])
 				}
-				if alive {
+				capF := float64(p.cap[c][k])
+				longer := math.Log2((capF+adaptGrow)/capF) * float64(p.hits[c][k])
+				if waiting*(palRawBits(k)-math.Log2(capF+adaptGrow)) > longer {
 					p.cap[c][k] = min(65536, p.cap[c][k]+adaptGrow)
 				}
 			}

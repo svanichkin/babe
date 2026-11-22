@@ -57,6 +57,21 @@ data collection are heavy: asked for before they run.
 
 ## Video
 
+12. **Block video's low end: what it sends** (2026-11-22). By eye the
+    block video at q80 is about as good as split's at q40 for some 15
+    times the bytes; at q0 the background behind a moving head is left
+    a mottled halo and the colour is off (a beige shirt green, the face
+    pink: the chroma's step 32). Next: break its packets down (tile map,
+    subtiles, copies, the atlas's values, masks, chroma) to see what the
+    bytes go to; flat background tiles solid; the ladder's bottom (q0 now
+    177 B a frame at 26.7 dB where it was 16 B at 19 dB).
+13. **The adaptive palette's overhead** (block_palette_ack.go): a frame's
+    header (about 5-6 bytes: the number, the epoch, the last taken, the
+    frames passed over) and each channel's palette fields (about 7 bytes)
+    even when the palette gives nothing: the low qualities +3-5%. The
+    epoch only when it changes, the palette's flag only on channels it
+    helps.
+
 9. **A dictionary of blocks learnt from the stream (the user's idea).**
    The first frames go as pixels; both sides count which pixels come
    joined in which order and build the same pyramid of joins from what
@@ -69,7 +84,9 @@ data collection are heavy: asked for before they run.
    difference from the neighbours or the frame before); tiling (shapes
    that leave holes: grow only by joining neighbours across or down, or
    by a quadtree); search (the largest block that fits: a trie or a hash,
-   the dictionary bounded, the least used evicted).
+   the dictionary bounded, the least used evicted). A first step done
+   (2026-11-22): the adaptive palette of cells and groups
+   (block_palette.go, block_palette_ack.go).
 
 ## Say
 

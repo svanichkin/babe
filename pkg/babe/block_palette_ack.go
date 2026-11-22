@@ -2,280 +2,272 @@ package babe
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 )
 
-// paletteID identifies an immutable entry in one channel and palette kind.
-type paletteID struct {
-	c, k  byte
-	index uint16
-}
-type paletteDefinition struct {
-	id  paletteID
-	key pkey
+// The adaptive palette over a path that loses frames (block video; the
+// user's scheme, 2026-11-22). Nothing of the palette is sent: both sides
+// learn it from the frames, but only from frames the receiver is known to
+// have. Each frame is numbered; the receiver's decoder notes the cells and
+// groups of each frame it decodes, and the receiver acknowledges the
+// frame's number. The coder takes frames in order: one acknowledged is
+// learnt from, one not acknowledged within palSyncWait later frames is
+// passed over. Each frame tells which frames before it were taken: the
+// last taken (resolved) and those passed over among the palSyncWindow
+// before it, so the receiver takes the same frames in the same order,
+// before decoding the frame, and both palettes stay the same. A frame lost
+// or an acknowledgement lost costs nothing but that frame's learning.
+// Keyframes keep the palette. Only when the receiver cannot tell what was
+// taken (a gap longer than palSyncWindow) the two start again: the
+// receiver reports ErrPaletteSync, the coder's ResetPalette starts a new
+// epoch, and every frame carries the epoch.
+//
+// A frame: 'P', the frame's number, the epoch, the frame's number less the
+// last taken, the count of frames passed over and each as the last taken
+// less it (uvarints), then the frame (blockVideoKey, Change or Subtiles).
+
+const (
+	palSyncTag    = 'P'
+	palSyncWait   = 16 // frames after which one not acknowledged is passed over
+	palSyncWindow = 64 // frames passed over that a frame lists
+)
+
+// ErrPaletteSync: the receiver cannot follow the coder's palette (a gap of
+// frames longer than palSyncWindow): the coder must ResetPalette.
+var ErrPaletteSync = errors.New("block video: palette out of step, reset needed")
+
+// palSync is an adaptive palette's state for a lossy path.
+type palSync struct {
+	on       bool
+	notes    map[uint32]*[3][pkKinds][]pkey // the cells and groups of each frame decoded, not yet taken
+	resolved uint32                         // the frames up to this one are taken or passed over
+	cur      uint32                         // the frame being decoded
+	epoch    uint32
+	// The coder's.
+	next    uint32          // the next frame's number (from 1)
+	acked   map[uint32]bool // frames acknowledged, not yet taken
+	skipped []uint32        // frames passed over, the newest last
 }
 
-const maxPaletteDefinitions = 3 * pkKinds * 4096
-
-func newAcknowledgedPalette(sender bool) *AdaptivePalette {
+func newSyncedPalette() *AdaptivePalette {
 	p := NewAdaptivePalette()
-	p.ackMode = true
-	p.sender = sender
-	for c := range p.tab {
-		for k := range p.tab[c] {
-			p.tab[c][k].owner = p
-			p.tab[c][k].channel = c
-			p.tab[c][k].kind = k
-			p.entries[c][k] = make(map[pkey]uint16)
-			p.seen[c][k] = make(map[pkey]uint32)
-		}
-	}
+	p.sync = palSync{on: true, notes: map[uint32]*[3][pkKinds][]pkey{}, acked: map[uint32]bool{}, next: 1}
 	return p
 }
 
-// seed copies the pre-trained entries into this stream's own mutable table.
-func (p *AdaptivePalette) seed(q byte) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if q > 99 {
-		return fmt.Errorf("block video: invalid initial palette quality")
-	}
-	if p.seeded {
-		if p.seedQ != q {
-			return fmt.Errorf("block video: initial palette mismatch")
+// stash keeps what was noted of the frame decoded for when it is taken.
+func (p *AdaptivePalette) stash() {
+	n := new([3][pkKinds][]pkey)
+	for c := range p.learn {
+		for k := range p.learn[c] {
+			n[c][k] = append([]pkey(nil), p.learn[c][k]...)
+			p.learn[c][k] = p.learn[c][k][:0]
 		}
+	}
+	if p.sync.cur > p.sync.resolved {
+		p.sync.notes[p.sync.cur] = n
+	}
+}
+
+// take learns from frame f's notes (none: nothing).
+func (p *AdaptivePalette) take(f uint32) {
+	n := p.sync.notes[f]
+	delete(p.sync.notes, f)
+	if n == nil {
+		return
+	}
+	for c := range p.learn {
+		for k := range p.learn[c] {
+			p.learn[c][k] = append(p.learn[c][k][:0], n[c][k]...)
+		}
+	}
+	p.learnCommit()
+}
+
+// resolveTo takes the frames after the last taken up to r but those in
+// skip, in order. The receiver cannot tell for a frame it has notes of
+// more than palSyncWindow before r whether it was passed over: out of step.
+func (p *AdaptivePalette) resolveTo(r uint32, skip map[uint32]bool) error {
+	s := &p.sync
+	if r <= s.resolved {
 		return nil
 	}
-	for c := range p.tab {
-		for k := 0; k < 2; k++ {
-			s := k
-			if k == pkCell8 {
-				s = 2
-			} // 8x8 masks are ordered in 4x4 quarters.
-			original := &staticTabs[q][min(c, 1)][s]
-			t := &p.tab[c][k]
-			t.keys = append([]pkey(nil), original.keys...)
-			t.present = make([]bool, len(t.keys))
-			for i, key := range t.keys {
-				t.idx[key], t.present[i] = uint16(i), true
-			}
+	for f := s.resolved + 1; f <= r; f++ {
+		if r-f >= palSyncWindow && s.notes[f] != nil {
+			return ErrPaletteSync
 		}
+		if skip[f] {
+			delete(s.notes, f)
+			continue
+		}
+		p.take(f)
 	}
-	p.seedQ, p.seeded = q, true
+	s.resolved = r
 	return nil
 }
 
-func (p *AdaptivePalette) beginFrame() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.frameDefs = p.frameDefs[:0]
-	p.frameSeen = make(map[paletteID]bool)
+// advance is the coder's taking before frame next: in order, frames
+// acknowledged taken, frames not acknowledged within palSyncWait passed
+// over.
+func (p *AdaptivePalette) advance() {
+	s := &p.sync
+	for f := s.resolved + 1; f < s.next; f++ {
+		switch {
+		case s.acked[f]:
+			delete(s.acked, f)
+			p.take(f)
+		case s.next-f > palSyncWait:
+			delete(s.notes, f)
+			s.skipped = append(s.skipped, f)
+		default:
+			return
+		}
+		s.resolved = f
+	}
 }
 
-// find uses only acknowledged slots. A pending slot is announced again only
-// if its mask actually appears in this frame.
-func (t *palTab) find(key pkey) (uint16, bool) {
-	p := t.owner
-	if p == nil || !p.ackMode {
-		i, ok := t.idx[key]
-		return i, ok
+// header is the frame number's and the taking's header (the coder's), and
+// the number.
+func (p *AdaptivePalette) header() ([]byte, uint32) {
+	s := &p.sync
+	f := s.next
+	s.next++
+	// The frames passed over within the window before the last taken.
+	for len(s.skipped) > 0 && s.resolved-s.skipped[0] >= palSyncWindow {
+		s.skipped = s.skipped[1:]
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	t = &p.tab[t.channel][t.kind]
-	if i, ok := t.idx[key]; ok {
-		return i, true
+	h := []byte{palSyncTag}
+	h = binary.AppendUvarint(h, uint64(f))
+	h = binary.AppendUvarint(h, uint64(s.epoch))
+	h = binary.AppendUvarint(h, uint64(f-s.resolved))
+	h = binary.AppendUvarint(h, uint64(len(s.skipped)))
+	for _, k := range s.skipped {
+		h = binary.AppendUvarint(h, uint64(s.resolved-k))
 	}
-	if !p.sender {
-		return 0, false
+	return h, f
+}
+
+// syncHeader reads a frame's header: its number, epoch, the last taken,
+// those passed over, and the frame inside.
+func syncHeader(data []byte) (f, epoch, resolved uint32, skip map[uint32]bool, inner []byte, err error) {
+	bad := fmt.Errorf("block video: a bad palette header")
+	if len(data) < 2 || data[0] != palSyncTag {
+		return 0, 0, 0, nil, nil, bad
 	}
-	c, k := t.channel, t.kind
-	i, exists := p.entries[c][k][key]
-	if !exists {
-		if len(p.seen[c][k]) >= 8192 {
-			clear(p.seen[c][k])
-		}
-		p.seen[c][k][key]++
-		threshold := uint32(16)
-		if k >= pkGroup {
-			threshold = 64
-		}
-		if p.seen[c][k][key] < threshold || len(t.keys) >= 4096 {
+	p := 1
+	uv := func() (uint64, bool) {
+		v, k := binary.Uvarint(data[p:])
+		if k <= 0 {
 			return 0, false
 		}
-		i = uint16(len(t.keys))
-		p.entries[c][k][key] = i
-		t.keys = append(t.keys, key)
-		// The local decoder may use the definition in this frame, but the
-		// encoder will not use it without an announcement until confirmed.
-		t.present = append(t.present, true)
-		delete(p.seen[c][k], key)
+		p += k
+		return v, true
 	}
-	id := paletteID{byte(c), byte(k), i}
-	if p.frameSeen[id] {
-		return i, true
+	fv, ok1 := uv()
+	ev, ok2 := uv()
+	rv, ok3 := uv()
+	nv, ok4 := uv()
+	if !ok1 || !ok2 || !ok3 || !ok4 || fv == 0 || fv > 1<<32-1 || rv > fv || nv > palSyncWindow {
+		return 0, 0, 0, nil, nil, bad
 	}
-	p.frameDefs = append(p.frameDefs, paletteDefinition{id, key})
-	p.frameSeen[id] = true
-	return i, true
+	f, epoch, resolved = uint32(fv), uint32(ev), uint32(fv-rv)
+	skip = map[uint32]bool{}
+	for range nv {
+		d, ok := uv()
+		if !ok || d > uint64(resolved) {
+			return 0, 0, 0, nil, nil, bad
+		}
+		skip[resolved-uint32(d)] = true
+	}
+	if p >= len(data) {
+		return 0, 0, 0, nil, nil, bad
+	}
+	return f, epoch, resolved, skip, data[p:], nil
 }
 
-func paletteDefinitionShape(k int) (int, int) {
-	if k == pkCell4 {
-		return 1, 2
+// receive readies the receiver's palette for frame data (its header): a
+// new epoch starts it again, the frames taken before are taken; it returns
+// the frame inside.
+func (p *AdaptivePalette) receive(data []byte) ([]byte, error) {
+	f, epoch, resolved, skip, inner, err := syncHeader(data)
+	if err != nil {
+		return nil, err
 	}
-	if k == pkCell8 {
-		return 1, 8
+	s := &p.sync
+	if epoch != s.epoch {
+		p.Reset()
+		s.notes, s.epoch, s.resolved = map[uint32]*[3][pkKinds][]pkey{}, epoch, resolved
 	}
-	if k < pkGroup || k >= pkKinds {
-		return 0, 0
+	if err := p.resolveTo(resolved, skip); err != nil {
+		return nil, err
 	}
-	side := [3]int{2, 4, 8}[(k-pkGroup)%3]
-	n := 4
-	if k >= pkGroup+3 {
-		n = 9
-	}
-	return n, (side*side + 7) / 8
+	s.cur = f
+	return inner, nil
 }
 
-// wrapAcknowledgedPalette attaches definitions to the frame containing them.
-// Uppercase frame types distinguish this format from the legacy palette.
-func (p *AdaptivePalette) wrapAcknowledgedPalette(frame []byte) []byte {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	defs := []byte{p.seedQ}
-	defs = binary.AppendUvarint(defs, uint64(len(p.frameDefs)))
-	for _, d := range p.frameDefs {
-		defs = append(defs, d.id.c, d.id.k)
-		defs = binary.BigEndian.AppendUint16(defs, d.id.index)
-		n, width := paletteDefinitionShape(int(d.id.k))
-		for j := 0; j < n; j++ {
-			for shift := (width - 1) * 8; shift >= 0; shift -= 8 {
-				defs = append(defs, byte(d.key[j]>>shift))
-			}
-		}
-	}
-	typ := byte('C')
-	if frame[0] == blockVideoKey {
-		typ = 'K'
-	}
-	out := []byte{typ}
-	out = binary.AppendUvarint(out, uint64(len(defs)))
-	out = append(out, defs...)
-	return append(out, frame[1:]...)
+// UseAcknowledgedPalette codes the masks by a palette learnt from the
+// frames the receiver acknowledged (block_palette_ack.go); the receiver's
+// decoder uses BlockVideoDecoder.UseAcknowledgedPalette, and each frame's
+// acknowledgement goes back to AcknowledgePaletteFrame.
+func (v *BlockVideoEncoder) UseAcknowledgedPalette() {
+	p := newSyncedPalette()
+	v.dec.Dec.Palette, v.Enc.Palette = p, p
 }
 
-func parseAcknowledgedPalette(frame []byte) ([]paletteDefinition, []byte, error) {
-	if len(frame) < 2 || frame[0] != 'K' && frame[0] != 'C' {
-		return nil, nil, fmt.Errorf("block video: invalid palette frame")
+// UseAcknowledgedPalette learns the palette the coder codes with.
+func (d *BlockVideoDecoder) UseAcknowledgedPalette() { d.Dec.Palette = newSyncedPalette() }
+
+// ResetPalette starts the palette again on both sides (the receiver
+// reported ErrPaletteSync).
+func (v *BlockVideoEncoder) ResetPalette() {
+	p := v.Enc.Palette
+	if p == nil || !p.sync.on {
+		return
 	}
-	size, n := binary.Uvarint(frame[1:])
-	if n <= 0 || size > uint64(len(frame)-1-n) {
-		return nil, nil, fmt.Errorf("block video: invalid palette definitions")
-	}
-	data := frame[1+n : 1+n+int(size)]
-	body := frame[1+n+int(size):]
-	if len(data) == 0 || data[0] > 99 {
-		return nil, nil, fmt.Errorf("block video: invalid initial palette")
-	}
-	data = data[1:]
-	count, n := binary.Uvarint(data)
-	if n <= 0 || count > maxPaletteDefinitions || count > uint64((len(data)-max(n, 0))/5) {
-		return nil, nil, fmt.Errorf("block video: invalid palette count")
-	}
-	data = data[n:]
-	defs := make([]paletteDefinition, 0, count)
-	for range count {
-		if len(data) < 4 {
-			return nil, nil, fmt.Errorf("block video: short palette definition")
-		}
-		id := paletteID{data[0], data[1], binary.BigEndian.Uint16(data[2:])}
-		data = data[4:]
-		num, width := paletteDefinitionShape(int(id.k))
-		if id.c >= 3 || num == 0 || id.index >= 4096 || len(data) < num*width {
-			return nil, nil, fmt.Errorf("block video: invalid palette entry")
-		}
-		var key pkey
-		for j := 0; j < num; j++ {
-			for range width {
-				key[j] = key[j]<<8 | uint64(data[0])
-				data = data[1:]
-			}
-		}
-		defs = append(defs, paletteDefinition{id, key})
-	}
-	if len(data) != 0 {
-		return nil, nil, fmt.Errorf("block video: trailing palette definitions")
-	}
-	typ := blockVideoChange
-	if frame[0] == 'K' {
-		typ = blockVideoKey
-	}
-	inner := append([]byte{typ}, body...)
-	return defs, inner, nil
+	p.Reset()
+	s := &p.sync
+	s.epoch++
+	s.resolved = s.next - 1
+	s.notes, s.acked, s.skipped = map[uint32]*[3][pkKinds][]pkey{}, map[uint32]bool{}, nil
 }
 
-func (p *AdaptivePalette) installDefinitions(defs []paletteDefinition, confirm bool) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, d := range defs {
-		t := &p.tab[d.id.c][d.id.k]
-		i := int(d.id.index)
-		if p.sender {
-			if i >= len(t.keys) || t.keys[i] != d.key {
-				return fmt.Errorf("block video: unknown palette acknowledgement")
-			}
-		} else {
-			for len(t.keys) <= i {
-				t.keys = append(t.keys, pkey{})
-				t.present = append(t.present, false)
-			}
-			if t.present[i] && t.keys[i] != d.key {
-				return fmt.Errorf("block video: conflicting palette entry")
-			}
-			t.keys[i] = d.key
-		}
-		if !p.sender || confirm {
-			t.present[i] = true
-			t.idx[d.key] = d.id.index
-		}
+// PaletteFrameAcknowledgement is what the receiver sends back for frame
+// (its number), nil for a frame without the palette.
+func PaletteFrameAcknowledgement(frame []byte) ([]byte, error) {
+	if len(frame) == 0 || frame[0] != palSyncTag {
+		return nil, nil
+	}
+	f, k := binary.Uvarint(frame[1:])
+	if k <= 0 {
+		return nil, fmt.Errorf("block video: a bad palette header")
+	}
+	return binary.AppendUvarint([]byte{palSyncTag}, f), nil
+}
+
+// AcknowledgePaletteFrame tells the coder the receiver has the frame (the
+// frame itself or its PaletteFrameAcknowledgement).
+func (v *BlockVideoEncoder) AcknowledgePaletteFrame(frame []byte) error {
+	p := v.Enc.Palette
+	if p == nil || !p.sync.on || len(frame) == 0 || frame[0] != palSyncTag {
+		return nil
+	}
+	f, k := binary.Uvarint(frame[1:])
+	if k <= 0 || f == 0 {
+		return fmt.Errorf("block video: a bad palette acknowledgement")
+	}
+	if uint32(f) > p.sync.resolved && uint32(f) < p.sync.next {
+		p.sync.acked[uint32(f)] = true
 	}
 	return nil
 }
 
-// AcknowledgePaletteFrame marks the definitions carried by a received frame
-// as known to the receiver. Calling it repeatedly is safe.
-func (v *BlockVideoEncoder) AcknowledgePaletteFrame(frame []byte) error {
-	if v.Enc.Palette == nil || !v.Enc.Palette.ackMode {
-		return nil
+// BlockVideoKeyframe reports whether a block video frame is a keyframe
+// (behind the palette's header too).
+func BlockVideoKeyframe(frame []byte) bool {
+	if len(frame) > 0 && frame[0] == palSyncTag {
+		_, _, _, _, inner, err := syncHeader(frame)
+		return err == nil && inner[0] == blockVideoKey
 	}
-	defs, _, err := parseAcknowledgedPalette(frame)
-	if err != nil {
-		return err
-	}
-	return v.Enc.Palette.installDefinitions(defs, true)
-}
-
-// PaletteFrameAcknowledgement keeps only the definitions needed to process
-// a later acknowledgement, without retaining the encoded picture.
-func PaletteFrameAcknowledgement(frame []byte) ([]byte, error) {
-	if len(frame) < 2 || frame[0] != 'K' && frame[0] != 'C' {
-		return nil, fmt.Errorf("block video: invalid palette frame")
-	}
-	size, n := binary.Uvarint(frame[1:])
-	if n <= 0 || size > uint64(len(frame)-1-n) {
-		return nil, fmt.Errorf("block video: invalid palette definitions")
-	}
-	end := 1 + n + int(size)
-	if end <= 1+n {
-		return nil, fmt.Errorf("block video: missing initial palette")
-	}
-	count, k := binary.Uvarint(frame[2+n : end])
-	if k <= 0 || count > maxPaletteDefinitions {
-		return nil, fmt.Errorf("block video: invalid palette count")
-	}
-	if count == 0 {
-		return nil, nil
-	}
-	return append([]byte(nil), frame[:end]...), nil
+	return len(frame) > 0 && frame[0] == blockVideoKey
 }
