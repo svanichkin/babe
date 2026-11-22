@@ -39,7 +39,8 @@ import (
 // the picture; a change frame the map's length (uvarint), the map (tileMap),
 // the atlas (absent when no tile is coded: all copies): a byte (atlasPlain
 // or atlasDeflated) and the block picture, as it is or deflated with the
-// last atlas as its dictionary.
+// last atlas as its dictionary. The block picture goes without its magic,
+// width and height (atlasStrip: the decoder knows them from the map).
 const (
 	blockVideoKey    byte = 'k'
 	blockVideoChange byte = 'c'
@@ -457,6 +458,10 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		} else if b, err = v.Enc.encode(v.atlas, max(0, q-v.Drop), false, v.Enc.BlockChromaQ); err != nil {
 			return nil, err
 		}
+		aw, ah := atlasDims(v.tiles.mode, subtiles, tw)
+		if b, err = atlasStrip(b, aw, ah); err != nil {
+			return nil, err
+		}
 		plain, deflated := atlasPlain, atlasDeflated
 		if v.Chat {
 			plain, deflated = atlasChatPlain, atlasChatDeflated
@@ -705,17 +710,21 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 			default:
 				return fmt.Errorf("block video: unknown atlas coding %d", rest[0])
 			}
-			var err error
+			aw, ah := atlasDims(d.tiles.mode, subtiles, tw)
+			full, err := atlasRestore(pic, aw, ah)
+			if err != nil {
+				return err
+			}
 			if chat {
-				im, err = d.Dec.decodeChat(pic, colour)
+				im, err = d.Dec.decodeChat(full, colour)
 			} else {
-				im, err = d.Dec.Decode(pic, false)
+				im, err = d.Dec.Decode(full, false)
 			}
 			if err != nil {
 				return err
 			}
 			d.lastAtlas = append(d.lastAtlas[:0], pic...)
-			d.LastBlock = d.lastAtlas
+			d.LastBlock = full
 		}
 		if data[0] == blockVideoSubtiles {
 			if err := d.applySubtiles(subtiles, im, tw); err != nil {
@@ -1195,6 +1204,59 @@ func (t *tileMap) models() *tileModels {
 func (t *tileMap) restart() {
 	clear(t.prev)
 	t.m = nil
+}
+
+// atlasDims is the size of a change frame's atlas, as makeAtlas and
+// makeSubtileAtlas make it: from its tiles (or subtiles) coded.
+func atlasDims(modes []byte, sub map[int]videoSubtiles, tw int) (int, int) {
+	if len(sub) > 0 {
+		count := countSubtileCodes(modes, sub)
+		cols := min(count, tw*2)
+		if cols == 0 {
+			return 0, 0
+		}
+		return cols * 8, (count + cols - 1) / cols * 8
+	}
+	n := 0
+	for _, m := range modes {
+		if m == tileCode {
+			n++
+		}
+	}
+	return min(n, tw) * blockTile, (n + tw - 1) / tw * blockTile
+}
+
+// atlasStrip is an atlas's BRC2 picture without its magic, width and
+// height (aw x ah, the decoder's atlasDims): its block sizes and channel
+// mask, then the rest.
+func atlasStrip(b []byte, aw, ah int) ([]byte, error) {
+	if len(b) < 6 || string(b[:4]) != compactMagic {
+		return nil, fmt.Errorf("block video: an atlas not BRC2")
+	}
+	pos := 6
+	var wh [2]uint64
+	for i := range wh {
+		v, k := binary.Uvarint(b[pos:])
+		if k <= 0 {
+			return nil, fmt.Errorf("block video: a bad atlas header")
+		}
+		wh[i], pos = v, pos+k
+	}
+	if wh[0] != uint64(aw) || wh[1] != uint64(ah) {
+		return nil, fmt.Errorf("block video: an atlas of %dx%d, not %dx%d", wh[0], wh[1], aw, ah)
+	}
+	return append([]byte{b[4], b[5]}, b[pos:]...), nil
+}
+
+// atlasRestore is atlasStrip undone.
+func atlasRestore(p []byte, aw, ah int) ([]byte, error) {
+	if len(p) < 2 || aw <= 0 || ah <= 0 {
+		return nil, fmt.Errorf("block video: a bad atlas")
+	}
+	out := append([]byte(compactMagic), p[0], p[1])
+	out = binary.AppendUvarint(out, uint64(aw))
+	out = binary.AppendUvarint(out, uint64(ah))
+	return append(out, p[2:]...), nil
 }
 
 func (t *tileMap) resize(n int) {
