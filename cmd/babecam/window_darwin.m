@@ -9,6 +9,7 @@ static NSImageView *view;
 static int zoom = 2; // a frame's pixel this many screen pixels (at most: smaller with the window)
 static NSString *pendingError;
 static NSTextField *metrics, *qualityLabel, *glyphLabel;
+static NSTextField *panel; // a codec's own lines, left of the picture (when it has any)
 static NSSlider *qualitySlider, *glyphSlider;
 static NSButton *glyphsBox;
 // Temporary: the camera's frame scaled down (percent across and down)
@@ -339,6 +340,33 @@ void uiPublishYCC(const uint8_t *py,const uint8_t *pcb,const uint8_t *pcr,int w,
             metrics.stringValue = text;
         }
         atomic_store(&publishing,0);
+    });
+}
+// uiPanel shows a codec's lines left of the picture (none: the panel
+// hidden, the picture as wide as before).
+void uiPanel(const char *text) {
+    NSString *t = [NSString stringWithUTF8String:text];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!view) return;
+        NSView *root = view.superview;
+        if (!panel) {
+            panel = [NSTextField wrappingLabelWithString:@""];
+            panel.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+            panel.autoresizingMask = NSViewHeightSizable|NSViewMaxXMargin;
+            panel.hidden = YES;
+            [root addSubview:panel];
+        }
+        BOOL want = t.length > 0;
+        NSRect f = view.frame;
+        if (want && panel.hidden) {
+            panel.frame = NSMakeRect(f.origin.x,f.origin.y,220,f.size.height);
+            view.frame = NSMakeRect(f.origin.x+228,f.origin.y,f.size.width-228,f.size.height);
+            panel.hidden = NO;
+        } else if (!want && !panel.hidden) {
+            view.frame = NSMakeRect(f.origin.x-228,f.origin.y,f.size.width+228,f.size.height);
+            panel.hidden = YES;
+        }
+        panel.stringValue = t;
     });
 }
 void uiError(const char *message) {

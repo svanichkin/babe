@@ -33,6 +33,7 @@ void uiAddCodec(const char*);
 void uiPublish(const uint8_t*,int,int,int,double,double,double,double,double,double,int,const char*,const char*);
 void uiPublishYCC(const uint8_t*,const uint8_t*,const uint8_t*,int,int,int,int,double,double,double,double,double,double,int,const char*,const char*);
 void uiError(const char*);
+void uiPanel(const char*);
 */
 import "C"
 import (
@@ -216,6 +217,14 @@ func capture(ctx context.Context, p *processor) {
 			cpu.update(now, p.childPIDs())
 			name := C.CString(label)
 			net := C.CString(p.netStatus())
+			// The codec's own lines, left of the picture.
+			pt := ""
+			if pc, ok := p.codecs[p.cur].(interface{ panel() string }); ok {
+				pt = pc.panel()
+			}
+			panelText := C.CString(pt)
+			C.uiPanel(panelText)
+			C.free(unsafe.Pointer(panelText))
 			C.uiPublish((*C.uint8_t)(unsafe.Pointer(&im.Pix[0])), C.int(im.Rect.Dx()), C.int(im.Rect.Dy()), C.int(im.Stride), C.double(m.fps), C.double(m.frameB), C.double(m.rateB), C.double(m.ssim), C.double(m.psnr), C.double(cpu.load), C.int(q), name, net)
 			C.free(unsafe.Pointer(name))
 			C.free(unsafe.Pointer(net))

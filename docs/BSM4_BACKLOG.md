@@ -126,8 +126,11 @@ data collection are heavy: asked for before they run.
     a call; by features or by motion (groups) still to try.
 19. **Groups:** points moving alike as one, a shift and a palette shared.
 20. **q100:** lossless views (now half the points a new view a frame).
-21. **The ceiling of ~33-34 dB** from q20 up (not JPEG's): the
-    tolerances, the moves' errors.
+21. **One palette of 8 x 8s for the call**, not a point's: joining and
+    births lose nothing learnt; an index among the views seen near
+    first.
+22. **The atlas' chroma:** Go's JPEG is 4:2:0, an atlas' 8 x 8s from
+    apart share a chroma block (q20 -1 dB, spots on the background?).
 
 ## Tidying
 
