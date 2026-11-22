@@ -15,8 +15,9 @@ import (
 // tolerance), the point's own palette of views (its area's pixels, learnt
 // on both sides alike, nothing of it sent) gives one by its index, else a
 // new view goes (JPEG without its header) and joins the palette. A point
-// whose area lies mostly on earlier points' goes; where the frame is left
-// uncovered points are born (a cell partly covered, in its bare quarters).
+// whose area earlier points almost wholly cover goes; where the frame is left
+// uncovered (a pixel no area covers) points are born (a cell partly
+// covered, in its bare quarters).
 // Both sides do the same from what is sent.
 //
 // A frame: ptsMagic, the width and height (uvarints), the quality and
@@ -32,6 +33,10 @@ const ptsMagic = "BP3"
 // at q0 -6% at +0.3 dB and cleaner by eye, at q90 -34%, at q20 +14% at
 // +0.5 dB).
 const ptsJPEG = 50
+
+// A point goes when earlier points cover ptsGone/ptsGoneOf of its pixels
+// in the frame.
+const ptsGone, ptsGoneOf = 9, 10
 
 const (
 	ptsR     = 8  // a point's shift found within ptsR pixels
@@ -104,6 +109,7 @@ type ptsState struct {
 	frame      int
 	masks      map[int][]uint64 // a whole sz x sz mask by sz
 	claimed    []bool           // the cover's cells (ptsMin) taken
+	covered    []bool           // the pixels an area covers
 	coders     expCoders
 	img        *image.RGBA
 	out        *image.RGBA
@@ -156,34 +162,70 @@ func (st *ptsState) cells(x, y, sz int, f func(k int)) {
 	}
 }
 
-// settle keeps the points whose areas lie mostly on cells no earlier
-// point took (the others go), then covers the cells left: each grid
-// cell bare a new point, one partly covered its bare quarters (while a
-// quarter is ptsMin or more). The same on both sides.
+// settle keeps the points whose areas earlier points do not almost wholly
+// cover (ptsGone of their pixels in the frame: those go), merges points
+// (merge), then covers what is bare: each cell (ptsMin) with a pixel no
+// area covers is bare, each grid cell bare a new point, one partly bare
+// its bare quarters (while a quarter is ptsMin or more). The same on
+// both sides.
+//
+// Tried 2026-11-22 on call1 and call2: a point born only where a cell's
+// centre is bare (and going when half its cells' centres were taken)
+// left strips of the frame before where points moved off, the luma's
+// PSNR held at 33-34 dB from q20 up; born on any bare pixel (but going
+// as before) 36.5-38 dB at twice the bytes, a point born over another's
+// edge going the frame after and coming again.
 func (st *ptsState) settle() {
 	gw, gh := (st.w+ptsMin-1)/ptsMin, (st.h+ptsMin-1)/ptsMin
-	if len(st.claimed) != gw*gh {
-		st.claimed = make([]bool, gw*gh)
+	if len(st.covered) != st.w*st.h {
+		st.covered = make([]bool, st.w*st.h)
 	}
-	for i := range st.claimed {
-		st.claimed[i] = false
+	for i := range st.covered {
+		st.covered[i] = false
+	}
+	mark := func(p *ptsPoint) {
+		for y := max(0, p.y); y < min(st.h, p.y+p.sz); y++ {
+			for x := max(0, p.x); x < min(st.w, p.x+p.sz); x++ {
+				st.covered[y*st.w+x] = true
+			}
+		}
 	}
 	live := st.pts[:0]
 	for _, p := range st.pts {
-		all, free := 0, 0
-		st.cells(p.x, p.y, p.sz, func(k int) {
-			all++
-			if !st.claimed[k] {
-				free++
+		all, under := 0, 0
+		for y := max(0, p.y); y < min(st.h, p.y+p.sz); y++ {
+			for x := max(0, p.x); x < min(st.w, p.x+p.sz); x++ {
+				all++
+				if st.covered[y*st.w+x] {
+					under++
+				}
 			}
-		})
-		if all == 0 || free*2 < all {
+		}
+		if all == 0 || under*ptsGoneOf >= all*ptsGone {
 			continue
 		}
-		st.cells(p.x, p.y, p.sz, func(k int) { st.claimed[k] = true })
+		mark(&p)
 		live = append(live, p)
 	}
 	st.pts = live
+	st.merge()
+	// The cells bare: a pixel of theirs no area covers.
+	if len(st.claimed) != gw*gh {
+		st.claimed = make([]bool, gw*gh)
+	}
+	for k := range st.claimed {
+		cx, cy := (k%gw)*ptsMin, (k/gw)*ptsMin
+		bare := false
+		for y := cy; y < min(st.h, cy+ptsMin) && !bare; y++ {
+			for x := cx; x < min(st.w, cx+ptsMin); x++ {
+				if !st.covered[y*st.w+x] {
+					bare = true
+					break
+				}
+			}
+		}
+		st.claimed[k] = !bare
+	}
 	var cover func(x, y, sz int)
 	cover = func(x, y, sz int) {
 		if x >= st.w || y >= st.h {
@@ -214,6 +256,58 @@ func (st *ptsState) settle() {
 		for x := 0; x < st.w; x += st.smax {
 			cover(x, y, st.smax)
 		}
+	}
+}
+
+// merge makes four points of a size, a tight 2 x 2 moved alike this
+// frame, one of twice the size (at most the grid's step), its palette
+// new; again while any merge. What both sides know: nothing sent.
+func (st *ptsState) merge() {
+	for {
+		at := map[[3]int]int{}
+		for i, p := range st.pts {
+			at[[3]int{p.x, p.y, p.sz}] = i
+		}
+		gone := make([]bool, len(st.pts))
+		merged := false
+		for i := range st.pts {
+			p := &st.pts[i]
+			if gone[i] || 2*p.sz > st.smax {
+				continue
+			}
+			var ks [3]int
+			ok := true
+			for n, d := range [3][2]int{{p.sz, 0}, {0, p.sz}, {p.sz, p.sz}} {
+				k, found := at[[3]int{p.x + d[0], p.y + d[1], p.sz}]
+				if !found || k == i || gone[k] {
+					ok = false
+					break
+				}
+				if o := &st.pts[k]; o.sz != p.sz || o.mx != p.mx || o.my != p.my {
+					ok = false
+					break
+				}
+				ks[n] = k
+			}
+			if !ok {
+				continue
+			}
+			for _, k := range ks {
+				gone[k] = true
+			}
+			*p = ptsPoint{x: p.x, y: p.y, sz: 2 * p.sz, ox: p.ox, oy: p.oy, mx: p.mx, my: p.my}
+			merged = true
+		}
+		if !merged {
+			return
+		}
+		live := st.pts[:0]
+		for i, p := range st.pts {
+			if !gone[i] {
+				live = append(live, p)
+			}
+		}
+		st.pts = live
 	}
 }
 
@@ -339,7 +433,10 @@ func (v *PtsEncoder) shift(p *ptsPoint, pdx, pdy int) (int, int) {
 		if n == 0 {
 			return 1e18
 		}
-		// Ties (and near: a 512th a pixel moved) to the smaller move.
+		// Ties (and near: a 512th a pixel moved) to the smaller move (a
+		// move's penalty of half a luma level a pixel moved, tried
+		// 2026-11-22 on call1 and call2: -5…-13% the bytes, -0.5…-1.1
+		// dB, as a lower q).
 		return float64(sad) / float64(n) * (1 + float64(absInt(dx)+absInt(dy))/512)
 	}
 	bx, by := 0, 0
@@ -400,6 +497,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	for k := range st.pts {
 		p := &st.pts[k]
 		dx, dy := v.shift(p, pdx, pdy)
+		statsCat = statPtsShift
 		same := dx == pdx && dy == pdy
 		e.encode(&m.same[wasSame], b2u(same))
 		if !same {
@@ -454,6 +552,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		_, keep := within(p, func(i, j int) [3]byte {
 			return [3]byte{st.kept(p, 0, i, j), st.kept(p, 1, i, j), st.kept(p, 2, i, j)}
 		}, same)
+		statsCat = statPtsKeep
 		e.encode(&m.keep[wasKeep], b2u(keep))
 		wasKeep = int(b2u(keep))
 		if keep {
@@ -477,6 +576,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			e.encode(&m.view[0], b2u(bv >= 0))
 		}
 		if bv >= 0 {
+			statsCat = statPtsIdx
 			ptsEncodeIdx(e, m, bv, len(p.views))
 			vw := &p.views[bv]
 			vw.hits++
@@ -501,6 +601,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		statsCat = statPtsView
 		for b := 3; b >= 0; b-- {
 			expByte(e, nil, &m.jlen[b], (len(body)>>(8*b))&255)
 		}
@@ -523,7 +624,10 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	out = binary.AppendUvarint(out, uint64(w))
 	out = binary.AppendUvarint(out, uint64(h))
 	out = append(out, byte(q), byte(st.coders.jpegQ))
-	return append(out, e.finishShort()...), nil
+	out = append(out, e.finishShort()...)
+	statSection("pts", len(out))
+	statsCat = statOther
+	return out, nil
 }
 
 // Shown is the picture the receiver shows after the last frame coded.

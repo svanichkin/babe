@@ -32,6 +32,10 @@ const (
 	statCopyMV
 	statCopyOff
 	statCopyUse
+	statPtsShift
+	statPtsKeep
+	statPtsIdx
+	statPtsView
 	statKinds
 )
 
@@ -57,6 +61,10 @@ var statNames = [statKinds]string{
 	"video: the tiles' lists of shifts",
 	"video: copies' luma offsets",
 	"video: copies' choice of shift",
+	"pts: shifts",
+	"pts: kept / a view / new flags",
+	"pts: views' indices",
+	"pts: new views (JPEG)",
 }
 
 var (
