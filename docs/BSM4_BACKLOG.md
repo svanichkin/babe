@@ -64,7 +64,14 @@ data collection are heavy: asked for before they run.
     pink: the chroma's step 32). Next: break its packets down (tile map,
     subtiles, copies, the atlas's values, masks, chroma) to see what the
     bytes go to; flat background tiles solid; the ladder's bottom (q0 now
-    177 B a frame at 26.7 dB where it was 16 B at 19 dB).
+    177 B a frame at 26.7 dB where it was 16 B at 19 dB). Broken down
+    (2026-11-22, the experiments): at q0 three quarters of a frame are the
+    tile map (copies' shifts), the subtiles' map and the atlas's container.
+    Left: the halo (copies taken when only 10% better than holding: only
+    copies within the limit, flat tiles solid); the copies' map (a motion
+    shared by a region, not a shift a tile: the neighbour's shift lost
+    quality); the user's one tile for luma and colour together, as text's
+    cells.
 13. **The adaptive palette's overhead** (block_palette_ack.go): a frame's
     header (about 5-6 bytes: the number, the epoch, the last taken, the
     frames passed over) and each channel's palette fields (about 7 bytes)

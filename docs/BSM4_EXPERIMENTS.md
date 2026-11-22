@@ -3968,3 +3968,33 @@ user's): the change threshold by the camera at the last update and
 subtiles: at the same size +0.2 to +1 dB from 200 B a frame up, but the
 ladder's bottom moved up (q0 177 B 26.7 dB, was 16 B 19.1 dB) and by
 eye q0 after a head's motion leaves a halo and wrong colour (backlog 12).
+
+### Block video's bytes, broken down, and four attempts (2026-11-22)
+
+A change frame on the call (600 frames, no palette): q0 226 B: the tile
+map 102 B (45%: some 56 copies a frame, each its own reference, shift
+and offset), the subtiles' map 38 B, the atlas's container 28 B, the
+picture's masks, values and colour some 58 B; q40 409 B (map 127, subtiles
+56, container 35, luma masks 74, luma values 73, chroma 26); q80 3519 B
+(luma masks 1156, luma values 1448, chroma 331). Split at q20 sends a
+whole frame in 115 B.
+
+1. A copy as its neighbour's in a bit (the map): the map the same (the
+   shifts differ tile to tile, searched each), so the coder taking the
+   neighbour's copy when within the limit: the map 103 -> 90 B at q0, the
+   frames -4 to -6% but -0.4 to -1 dB (q20 290 B 30.10 dB -> 274 B 29.10),
+   worse by eye (specks on the background): rolled back.
+2. The atlas without its container's slack (no magic, a byte of present
+   streams, methods by 4 bits): 1 B a frame (the atlas is deflated with
+   the one before as dictionary, which takes the container already):
+   rolled back.
+3. Subtiles: with them q0 226 B 26.70 dB (256 B 26.66 without), but from
+   q20 without them +0.2 to +0.35 dB at the same size (q20 290 B 30.10 dB
+   against 269 B 29.68): kept below q20 only (BlockVideoSubtilesBelow).
+4. Predicted values (Encoder.BlockPredict): -2.7% at q80, about nothing
+   below, and not with the palette: not taken (the user: not worth the
+   load).
+
+By eye at q0 and q20 after a head's motion: a mottled halo above and
+around the head (copies taken when only 10% better than holding the tile
+put hair's texture on the flat background): next (backlog 12).

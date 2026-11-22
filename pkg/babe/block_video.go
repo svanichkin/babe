@@ -520,7 +520,9 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 	cq, hold, drop := BlockVideoLadder(q)
 	v.Hold, v.Drop = hold, drop
 	v.ladderLimit = (200 - 180*max(0, min(100, q))/100) * blockTile * blockTile / 10
-	defer func() { v.ladderLimit = 0 }()
+	keep := v.DisableSubtiles
+	v.DisableSubtiles = keep || q >= BlockVideoSubtilesBelow
+	defer func() { v.ladderLimit, v.DisableSubtiles = 0, keep }()
 	return v.Encode(frame, cq)
 }
 
@@ -1099,6 +1101,14 @@ func (t *tileMap) resize(n int) {
 
 // copyOffsetMax bounds a copy's luma offset (coded in 5 bits, by twos).
 const copyOffsetMax = 32
+
+// BlockVideoSubtilesBelow: the video's qualities below this split changed
+// tiles into 8x8 subtiles (EncodeLadder). Above, the subtiles' map costs
+// more than they save: on the call without them q20 290 B a frame at
+// 30.10 dB against 269 B at 29.68, q40 469 B 31.85 dB against 414 B
+// 31.30, q60 998 B 33.49 dB against 835 B 32.99 (+0.2 to +0.35 dB at the
+// same size); at q0 they win (226 B 26.70 dB against 256 B 26.66).
+var BlockVideoSubtilesBelow = 20
 
 // BlockVideoOffsets: a copy may add a luma offset (the camera's exposure
 // changing), and copy in place with one. On the call (hold 25 / 40):

@@ -8,6 +8,8 @@ import (
 )
 
 func TestBlockVideoSubtileRoundTrip(t *testing.T) {
+	defer func(v int) { BlockVideoSubtilesBelow = v }(BlockVideoSubtilesBelow)
+	BlockVideoSubtilesBelow = 101 // subtiles at every quality here
 	for _, dims := range [][2]int{{64, 64}, {65, 49}, {32, 32}} {
 		enc := NewBlockVideoEncoder(NewEncoder())
 		dec := NewBlockVideoDecoder(NewDecoder())
@@ -70,6 +72,8 @@ func TestBlockVideoSubtileRoundTrip(t *testing.T) {
 }
 
 func TestBlockVideoSubtileMapRejectsInvalid(t *testing.T) {
+	defer func(v int) { BlockVideoSubtilesBelow = v }(BlockVideoSubtilesBelow)
+	BlockVideoSubtilesBelow = 101 // subtiles at every quality here
 	for _, b := range [][]byte{nil, {1}, {1, 0}, {1, 1, 0, 0, 0, 0, 0}} {
 		if _, err := decodeSubtiles(b, []byte{tileCode}, 16, 16, 1); err == nil {
 			t.Fatalf("accepted %v", b)
@@ -78,6 +82,8 @@ func TestBlockVideoSubtileMapRejectsInvalid(t *testing.T) {
 }
 
 func TestBlockVideoSubtileBrightnessCopy(t *testing.T) {
+	defer func(v int) { BlockVideoSubtilesBelow = v }(BlockVideoSubtilesBelow)
+	BlockVideoSubtilesBelow = 101 // subtiles at every quality here
 	enc := NewBlockVideoEncoder(NewEncoder())
 	dec := NewBlockVideoDecoder(NewDecoder())
 	enc.UseAcknowledgedPalette()
