@@ -36,6 +36,7 @@ const (
 	statPtsKeep
 	statPtsIdx
 	statPtsView
+	statPtsCarve
 	statKinds
 )
 
@@ -65,6 +66,7 @@ var statNames = [statKinds]string{
 	"pts: kept / a view / new flags",
 	"pts: views' indices",
 	"pts: new views (JPEG)",
+	"pts: joined points' 8x8s dropped",
 }
 
 var (

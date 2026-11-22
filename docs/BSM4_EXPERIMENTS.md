@@ -4175,3 +4175,30 @@ the eye, the chin): kept, against the rule of size (1.7-2.4 times at a
 q; at 34 dB ~3400 B against 2141 on call1), the user's choice. (Judged
 first on a Kodak picture panned whole: there no strips, the penalty and
 the births looked bad; a picture moved whole is no call.)
+
+### Babe pts: the camera's noise steadied, a fixed grid of tiles, points joined (2026-11-22)
+
+A denoise before coding (a pixel within 6 / 4 / 4 of the steadied frame
+before moving a quarter of the way): on call1 and call2 the same bytes
+(-2…+4%), the shifts and the new views as many, the luma's PSNR against
+the camera -0.1…-1.1 dB: the calls are recordings, already smooth; not
+taken (to try on the live camera). The user saw the points' squares lie
+over each other (a point went only when 90% covered). Rewritten once as
+tiles on a fixed grid moved by regions: no points left, the user's idea
+lost; thrown away unmeasured. Then points joined: after a frame,
+neighbouring points kept as moved with the same shift are one (its area
+theirs, a mask in its box; nothing sent); a joined point's 8 x 8s no
+longer moving with it dropped (a bit each), the frame there bare, new
+points born there. Against the last commit (300 frames):
+
+    call1 q0   2321 B 29.1 dB, 585 points   ->  2332 B 28.8 dB, 323 points
+    call1 q20  3934 B 36.7 dB, 621          ->  3726 B 37.0 dB, 290
+    call1 q50  5569 B 37.5 dB, 1049         ->  5382 B 38.0 dB, 421
+    call2 q0   1744 B 29.7 dB, 688          ->  1872 B 29.2 dB, 510
+    call2 q20  3081 B 35.9 dB, 658          ->  2968 B 36.1 dB, 344
+    call2 q50  5137 B 36.9 dB, 1151         ->  4728 B 37.4 dB, 572
+
+Half the points; q20-50 -3…-8% at +0.2…+0.5 dB, q0 +0.5…+7% at -0.3…-0.5
+(a joined point starts with an empty palette): kept. BabeCam's Pts shows
+the last second's bytes by part and logs each frame's to
+~/Library/Logs/BabeCam/pts.log.
