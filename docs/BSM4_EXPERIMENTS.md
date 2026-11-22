@@ -4202,3 +4202,34 @@ Half the points; q20-50 -3…-8% at +0.2…+0.5 dB, q0 +0.5…+7% at -0.3…-0.5
 (a joined point starts with an empty palette): kept. BabeCam's Pts shows
 the last second's bytes by part and logs each frame's to
 ~/Library/Logs/BabeCam/pts.log.
+
+### Babe pts: a point's content an 8 x 8 at a time, one JPEG a frame, a pixel coded once (2026-11-22, kept)
+
+A point's whole area went as a new view when an 8 x 8 of it changed (an
+eye in a 32 x 32). Now each 8 x 8 of a point's box: kept as moved, a view
+of its palette there, or new; the frame's new 8 x 8s one JPEG (an atlas
+16 wide, without its header); a point with a new one takes its area as
+now shown as a view (nothing sent). The user saw few magenta squares
+while the log counted many: points overlap (one goes at 90% covered),
+each sent its 8 x 8 for the same pixels; now a pixel goes with the first
+8 x 8 that takes it (both sides alike). Green squares flickered (a
+palette's view taken within near when the area as moved was no worse):
+the area as moved now wins against the view found when no farther. (As
+moved within near when no view is found: the picture stale, q20 -5.7 dB:
+not taken.) A frame within same of the picture in every 8 x 8 is not
+sent at all (0 bytes; on the recorded calls never: every frame changes
+somewhere; for a still camera). Against the last commit (300 frames):
+
+    call1 q0   2332 B 28.8 dB  ->  1946 B 28.2 dB
+    call1 q20  3726 B 37.0     ->  2782 B 35.2
+    call1 q50  5382 B 38.0     ->  3863 B 38.1
+    call2 q0   1872 B 29.2     ->  1908 B 28.3
+    call2 q20  2968 B 36.1     ->  2692 B 34.7
+    call2 q50  4728 B 37.4     ->  3614 B 37.5
+
+q50 -24…-28% at the same PSNR; q0-20 lower by 0.6-1.8 dB at less or as
+many bytes (along the curve). Kept. BabeCam: the codec's lines (the last
+second's bytes by part, the frame's points and 8 x 8s) in a panel left of
+the picture; the outline marks the 8 x 8s from palettes (green) and new
+(magenta) and each point's centre. The 8 x 8s alone (without one coder
+a pixel) were call1 q0 1483 B 28.3 dB, q20 3333 B 35.9, q50 4049 B 38.3.
