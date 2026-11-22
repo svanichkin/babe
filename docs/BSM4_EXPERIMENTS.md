@@ -4357,3 +4357,20 @@ A change frame whose header and level palettes (which follow the header at a coa
 ## Split video: an H.264-like skip (analysis only)
 
 call3, 300 frames, from CopyLog: 43, 47, 62 copies a frame at q10, q20, q30; a shift equal to the neighbours' predicted one with offset 0 in 91.2%, 86.7%, 77.3% of copies, but with a shift other than 0 only 0.3%, 0.6%, 1.6% of copies: the skip candidates are the zero copies (92.3%, 88.4%, 80.4%), already cheap. A skip would save only their two flags; the copy flag stays. Not done.
+
+## Block video against split video on call3 (analysis)
+
+tests/tmp/blocksplit, call3, 300 frames, both as BabeCam runs them (block: the ladder, the acknowledged palette, the chat mode; split: SkipUnchanged); bytes a frame with the keyframe, the luma's PSNR of the decoder's picture (both from their RGB); load 2.9.
+
+| q | block B | block dB | split B | split dB | block map B | block atlas B | tiles coded / copied |
+|---|---|---|---|---|---|---|---|
+| 0 | 48 | 26.59 | 27 | 31.07 | 25 | 28 | 0.9 / 7.0 |
+| 10 | 55 | 26.60 | 37 | 35.31 | 25 | 34 | 1.3 / 7.4 |
+| 20 | 66 | 33.76 | 40 | 36.36 | 27 | 40 | 0.9 / 8.5 |
+| 30 | 80 | 33.86 | 61 | 37.80 | 27 | 53 | 1.3 / 8.8 |
+| 40 | 107 | 38.06 | 107 | 39.75 | 30 | 71 | 1.4 / 10.3 |
+| 50 | 139 | 38.75 | 197 | 41.85 | 32 | 99 | 1.9 / 11.8 |
+| 60 | 247 | 39.48 | 530 | 45.52 | 34 | 214 | 3.0 / 12.8 |
+| 80 | 909 | 42.66 | 2922 | 53.93 | 41 | 854 | 10.1 / 14.9 |
+
+(map and atlas a change frame.) At the same PSNR block takes about 2x split's bytes at 34-36 dB, 1.6x at 38, 2.3x at 39.5, 3.4x at 42.7 (split about 270 B there, interpolated): not the backlog's 15x (by eye, another recording). Below q30 the tile map is about half a change frame: 25-27 B for 7-9 copies, about 3 B a copy (split's 43 copies a frame cost less than its whole frame); from q50 the atlas is nearly all of it. Next: the map broken down (kept flags, copy flags, shifts, references, offsets).
