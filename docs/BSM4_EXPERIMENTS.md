@@ -4039,3 +4039,47 @@ background). The subtiles in the chat mode: without them q0 178 B 26.99
 dB RGB 26.14 against 190 B 26.88 / 25.75, q10 -5%, RGB +0.4 dB: off with
 the chat mode. The chat mode against the plain one now: q0 168 B against
 233 (-28%), q10 -28%, q20 -18%, q40 -12%.
+
+### Babe exp: video as shapes from a palette learnt on the way (2026-11-22, kept as an experiment)
+
+The user's idea: no picture coding, a frame as repeated regions of any
+shape; a palette of shapes, empty at first, filled on both sides alike.
+pkg/babe/exp.go, exp_shape.go; BabeCam's "Exp" (with an outline switch:
+green a shape from the palette, magenta a new one, yellow one of a frame
+before). The steps (call2, the first 300 frames, bytes a frame and luma
+PSNR in thirds of 100 frames; Kodak's kodim23 twice for the first):
+
+- Regions grown by colour at a threshold of q, each a flat colour: a
+  poster, not the picture; at high q noise cut it into specks. The
+  palette stuck at ~38k shapes (it grew only while all were in use, the
+  oldest made room): now hits counted and halved, the fewest-hit and
+  oldest make room, the dead go, the capacity follows the living.
+- q as the scale the regions are sought at (1 at q100 to 9 at q0), the
+  shapes and their pixels at full size; a pixel first given to the
+  nearest-coloured of its cell's and three neighbours' regions cut ragged
+  specks again (the user saw it by the outline): now its cell's region.
+  Shapes keep their own pixels (coded without loss): no colours changed.
+- A palette shape's move: a bit "moved", the shift in steps of the scale
+  (q0 9 px): a still frame's 206 -> 142 B.
+- New shapes' pixels: Go's JPEG with its header (~600 B a shape): Kodak
+  q0 274 KB, q100 4.6 MB, rolled back. Without the header (both sides
+  rebuild it from the box and q): q0 1868 / 1219 / 1565 B at 25.8 / 24.4
+  / 24.7 dB against lossless 6737 / 3172 / 6138 at 25.8 / 24.3 / 24.6,
+  q50 7778 / 6294 / 7489 against 15188 / 8092 / 14898 (-0.2…-2 dB);
+  q100 lossless better (37 KB against 53). Babe block without its BRC2
+  header: larger than lossless (a channel's framing in every small
+  shape). Babe split without its first 12 bytes: q0 2052 / 1160 / 1459 B
+  at 25.2 / 26.9 / 26.2 dB, q50 +30-40% against JPEG. Kept: JPEG below
+  q100, lossless at q100 (ExpAuto).
+- The grid the regions are sought on follows the picture: points on a
+  grid of 8x the scale, tracked by a 9x9 patch within 12 px, the median
+  shift moves the grid's origin. Kodak moved by (3,2), (-5,4), (4,0): the
+  shift found exactly, the second frame -26 / -26 / -39%, palette hits
+  82 -> 126, 79 -> 105, 100 -> 133. On call2 q0 the same bytes (the head
+  moves, the background not: the median 0), q50 +1-2% at +0.5…+2.2 dB:
+  kept.
+- The fewest-hit and smallest making room (not the oldest): q0 +5…40%,
+  hits 59-75 -> 49-60: rolled back (the small shapes are the repeated).
+
+Against the block video's chat mode (q0 168 B a frame on call2) the
+shapes are still 7-11 times larger.

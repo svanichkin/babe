@@ -108,6 +108,18 @@ data collection are heavy: asked for before they run.
     Babe's codec back, a new version of Say's protocol
     (network/tcp/hello.go, README).
 
+## Babe exp
+
+15. **A region's own shift.** The tracked points give one shift for the
+    frame (their median): on a call the head moves and the background
+    does not, so the median is 0. Each region its nearest points' shift
+    (the grid cut where they say), shapes matched there.
+16. **New fragments cut into the palette's pieces.** Before coding a new
+    shape, the palette's smaller shapes that fit inside it (their pixels
+    within near(q)) taken greedily; the rest coded.
+17. **More caches** (hot and cold, by size) once the pixels are cheap and
+    the indices weigh.
+
 ## Tidying
 
 7. Screens in the charts and the README: GB82-SC's curves (size,
