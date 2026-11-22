@@ -4021,3 +4021,21 @@ beard brown, the background grey. Through losses of 3% and 10% the
 receiver shows the coder's picture (0 unlike); with losses the keyframes
 weigh: q40 +19% against the plain mode (the whole frame's many colours),
 q0 -23%.
+
+### The chat mode: its copies and subtiles (2026-11-22, kept)
+
+The copies counted (tests/tmp/vcopies, the chat mode on call2): 58-81
+copies a frame with 39-46 distinct shifts; only 8-10% the frame's
+commonest, 5-7% the tile left's, 1% in place (shake or light: nothing to
+win there). The search takes each tile's best, and on flat areas many
+shifts are as good: the map pays a shift a tile. A copy now takes its
+neighbour's (left, else above; its frame, shift and offset; the map then
+codes it in a bit) when it errs at most BlockVideoCopyTolerance percent
+more than the best found: 0 / 5 / 10 / 20% at q0 179 / 168 / 163 / 158 B a
+frame at 26.99 / 26.98 / 26.89 / 26.74 dB; q20 256 / 243 / 239 / 236 B at
+30.11 / 30.02 / 29.98 / 29.82; q40 422 / 408 / 406 / 403 B: 5% kept (the
+colour even +0.1 dB; by eye the same, a few pink strokes more on q20's
+background). The subtiles in the chat mode: without them q0 178 B 26.99
+dB RGB 26.14 against 190 B 26.88 / 25.75, q10 -5%, RGB +0.4 dB: off with
+the chat mode. The chat mode against the plain one now: q0 168 B against
+233 (-28%), q10 -28%, q20 -18%, q40 -12%.

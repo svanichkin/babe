@@ -392,6 +392,22 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 						}
 					}
 				}
+				// The neighbour's copy when hardly worse than the best found
+				// (BlockVideoCopyTolerance): a moving head's tiles then copy
+				// alike, the map coding each in a bit (tileMap.near).
+				if ok && BlockVideoCopyTolerance > 0 {
+					if j, _ := v.tiles.near(i, tw); j >= 0 && int(v.tiles.ref[j]) < len(d.refs) {
+						sx, sy, so, sr := int(v.tiles.shift[j][0]), int(v.tiles.shift[j][1]), int(v.tiles.off[j]), int(v.tiles.ref[j])
+						x0, y0 := tx*blockTile, ty*blockTile
+						if (sx != dx || sy != dy || so != off || sr != ref) && copyInside(x0, y0, min(w, x0+blockTile), min(h, y0+blockTile), sx, sy, w, h) {
+							eb := d.tileMeanOff(&d.refs[ref], frame, tx, ty, dx, dy, off)
+							ej := d.tileMeanOff(&d.refs[sr], frame, tx, ty, sx, sy, so)
+							if ej <= l && ej*100 <= eb*(100+BlockVideoCopyTolerance) {
+								dx, dy, off, ref = sx, sy, so, sr
+							}
+						}
+					}
+				}
 				if ok {
 					v.tiles.mode[i], v.tiles.shift[i], v.tiles.off[i], v.tiles.ref[i] = tileCopy, [2]int8{int8(dx), int8(dy)}, int8(off), byte(ref)
 					copies++
@@ -548,8 +564,10 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 	v.Hold, v.Drop = hold, drop
 	v.ladderLimit = (200 - 180*max(0, min(100, q))/100) * blockTile * blockTile / 10
 	keep, chat := v.DisableSubtiles, v.Chat
-	v.DisableSubtiles = keep || q >= BlockVideoSubtilesBelow
 	v.Chat = chat && q < BlockVideoChatBelow
+	// Subtiles below BlockVideoSubtilesBelow, not with the chat mode (on
+	// the call it is 6% smaller and RGB +0.4 dB at q0 and q10 without them).
+	v.DisableSubtiles = keep || q >= BlockVideoSubtilesBelow || v.Chat
 	defer func() { v.ladderLimit, v.DisableSubtiles, v.Chat = 0, keep, chat }()
 	return v.Encode(frame, cq)
 }
@@ -558,6 +576,7 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 type BlockVideoDecoder struct {
 	Dec            *Decoder
 	LastBlock      []byte // the block picture the last Decode decoded (nil: none, all copies or kept); for tests
+	lastChange     bool   // the last Decode decoded a change frame (LastCopies)
 	shown          *image.RGBA
 	y, cb, cr      []byte // the frame shown in Y Cb Cr (the encoder's: what changed)
 	w, h           int
@@ -598,6 +617,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	// The frames are references and the atlases unrelated tiles side by
 	// side: the chroma as decoded (block_chroma_blur.go).
 	d.LastBlock = nil
+	d.lastChange = data[0] == blockVideoChange || data[0] == blockVideoSubtiles
 	keep := d.Dec.BlockChromaBlur
 	d.Dec.BlockChromaBlur, d.Dec.blockVideo = -1, true
 	defer func() { d.Dec.BlockChromaBlur, d.Dec.blockVideo = keep, false }()
@@ -1162,6 +1182,10 @@ func (t *tileMap) resize(n int) {
 // copyOffsetMax bounds a copy's luma offset (coded in 5 bits, by twos).
 const copyOffsetMax = 32
 
+// BlockVideoCopyTolerance: a copy takes its neighbour's shift when that
+// errs at most this many percent more than the best found (0: not).
+var BlockVideoCopyTolerance = 5
+
 // BlockVideoChatBelow: with Chat, the video's qualities below this go as
 // the chat mode (EncodeLadder). On the call: q0 190 B a frame against 233,
 // RGB +1.2 dB; q20 255 B against 296; q40 421 B against 464; q60 the same;
@@ -1190,6 +1214,7 @@ type tileModels struct {
 	hasOff  uint16
 	off     [32]uint16
 	ref     [4]uint16
+	same    [2]uint16 // a copy as its neighbour's (left, above)
 }
 
 func newTileModels() *tileModels {
@@ -1202,6 +1227,7 @@ func newTileModels() *tileModels {
 	}
 	m.hasOff = 1024
 	m.ref = [4]uint16{1024, 1024, 1024, 1024}
+	m.same = [2]uint16{1024, 1024}
 	for i := range m.off {
 		m.off[i] = 1024
 	}
@@ -1227,6 +1253,18 @@ func (t *tileMap) ctx(i, tw int) (changed, copied int) {
 	return changed, copied
 }
 
+// near is the copy a copy is predicted by: the tile left of i if a copy,
+// else the one above (which: 0, 1), or -1.
+func (t *tileMap) near(i, tw int) (int, int) {
+	if i%tw > 0 && t.mode[i-1] == tileCopy {
+		return i - 1, 0
+	}
+	if i >= tw && t.mode[i-tw] == tileCopy {
+		return i - tw, 1
+	}
+	return -1, 0
+}
+
 func (t *tileMap) encode(tw int) []byte {
 	e := rangeEncoder{span: ^uint32(0)}
 	m := newTileModels()
@@ -1239,6 +1277,14 @@ func (t *tileMap) encode(tw int) []byte {
 		e.bit(&m.copy[k], b2u(mode == tileCopy))
 		if mode != tileCopy {
 			continue
+		}
+		// A copy as its neighbour's (its frame, shift, offset) in a bit.
+		if j, s := t.near(i, tw); j >= 0 {
+			same := t.ref[i] == t.ref[j] && t.shift[i] == t.shift[j] && t.off[i] == t.off[j]
+			e.bit(&m.same[s], b2u(same))
+			if same {
+				continue
+			}
 		}
 		if BlockVideoRefs > 1 {
 			v, node := int(t.ref[i]), 1
@@ -1324,6 +1370,13 @@ func (t *tileMap) decode(src []byte, tw int) error {
 			continue
 		}
 		t.mode[i] = tileCopy
+		if j, s := t.near(i, tw); j >= 0 && r.bit(&m.same[s]) == 1 {
+			t.ref[i], t.shift[i], t.off[i] = t.ref[j], t.shift[j], t.off[j]
+			if r.err != nil {
+				return r.err
+			}
+			continue
+		}
 		t.ref[i] = 0
 		if BlockVideoRefs > 1 {
 			node := 1
@@ -1356,4 +1409,25 @@ func (t *tileMap) decode(src []byte, tw int) error {
 		}
 	}
 	return r.err
+}
+
+// VideoCopy is a change frame's copied tile: its place, shift (quarter
+// pixels), luma offset and the kept frame it comes from.
+type VideoCopy struct {
+	X, Y, DX, DY, Off, Ref int
+}
+
+// LastCopies are the copied tiles of the change frame the last Decode
+// decoded (nil for a keyframe): for tests (tests/tmp/vcopies).
+func (d *BlockVideoDecoder) LastCopies() []VideoCopy {
+	var out []VideoCopy
+	if !d.lastChange {
+		return nil
+	}
+	for i, m := range d.tiles.mode {
+		if m == tileCopy {
+			out = append(out, VideoCopy{i % d.tilesW, i / d.tilesW, int(d.tiles.shift[i][0]), int(d.tiles.shift[i][1]), int(d.tiles.off[i]), int(d.tiles.ref[i])})
+		}
+	}
+	return out
 }
