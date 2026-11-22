@@ -54,7 +54,7 @@ func (cs *channelStreams) mark(x, y, s int) {
 }
 
 // parseChannel reads the streams of a block channel's segment data.
-func parseChannel(data []byte) (channelStreams, error) {
+func parseChannel(data []byte, ext bool) (channelStreams, error) {
 	var cs channelStreams
 	pos := 0
 	u32 := func(label string) (uint32, error) {
@@ -96,6 +96,15 @@ func parseChannel(data []byte) (channelStreams, error) {
 	fgPacked, fgLen, err := slice("FG packed data")
 	if err != nil {
 		return cs, err
+	}
+	if ext && fgLen == 0 {
+		// The values given apart (the chat mode): set by the caller.
+		cs.blockCount = int(blockCount)
+		cs.size, cs.typ, cs.pattern = newBitReader(sizeBytes), newBitReader(typeBytes), newBitReader(patternBytes)
+		if _, _, err := slice("BG packed data"); err != nil {
+			return cs, err
+		}
+		return cs, nil
 	}
 	if blockCount > 0 && fgLen < blockCount {
 		return cs, fmt.Errorf("decodeChannel: FG packed data too short")
@@ -371,14 +380,31 @@ func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead 
 // lossless 2x2 macroblocks of 1x1 blocks: decodeQuadImage's); merged: the
 // payload's flat macroblocks merged (block_merge.go), each merged group
 // filled at once.
-func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kinds []byte, palette bool, c int, ap *AdaptivePalette) error {
-	cs, err := parseChannel(data)
-	if err != nil {
-		return err
+func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kinds []byte, palette bool, c int, ap *AdaptivePalette, chat *chatState) (err error) {
+	cs, err0 := parseChannel(data, chat != nil)
+	if err0 != nil {
+		return err0
+	}
+	lw4, lh4 := (w/smallBlock)*smallBlock, (h/smallBlock)*smallBlock
+	l := palLayout{lw4, lh4, (lw4 / macroBlock) * macroBlock, (lh4 / macroBlock) * macroBlock, macroBlock, smallBlock, merged}
+	if chat != nil {
+		// The chat mode (block_chat.go): the values from the colour part,
+		// the blocks and masks kept for the colour.
+		if err := chat.chatLuma(&cs, l); err != nil {
+			return err
+		}
+		pat := cs.pattern.data
+		defer func() {
+			if err == nil {
+				var drawn []uint64
+				if cs.palOn {
+					drawn = cs.palMasks
+				}
+				chat.cells, err = layoutCells(l, cs.size.data, cs.typ.data, pat, drawn)
+			}
+		}()
 	}
 	if palette {
-		w4, h4 := (w/smallBlock)*smallBlock, (h/smallBlock)*smallBlock
-		l := palLayout{w4, h4, (w4 / macroBlock) * macroBlock, (h4 / macroBlock) * macroBlock, macroBlock, smallBlock, merged}
 		if err := cs.usePalette(c, l, ap); err != nil {
 			return err
 		}
@@ -542,7 +568,11 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged, palette
 		if c == 0 && !d.blockVideo && macroBlock >= 4 {
 			kinds = d.blockKinds
 		}
-		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged, kinds, palette, c, ap); errs[c] != nil {
+		var chat *chatState
+		if c == 0 {
+			chat = d.chat
+		}
+		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged, kinds, palette, c, ap, chat); errs[c] != nil {
 			return
 		}
 		if kinds != nil {
@@ -558,6 +588,10 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged, palette
 		if err != nil {
 			return err
 		}
+	}
+	if d.chat != nil {
+		// The chat mode's colour by the luma's blocks (block_chat.go).
+		d.chat.drawChat(cb, cr, w, h, smallBlock == 4 && macroBlock == 8)
 	}
 	if d.yccWanted {
 		d.setYCC(y, cb, cr, w, w, w, h) // DecodeNative: no conversion

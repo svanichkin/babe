@@ -3998,3 +3998,26 @@ whole frame in 115 B.
 By eye at q0 and q20 after a head's motion: a mottled halo above and
 around the head (copies taken when only 10% better than holding the tile
 put hair's texture on the flat background): next (backlog 12).
+
+### The chat mode of block video (2026-11-22, kept below q60)
+
+The user's idea: a block as a shape and two colours, as text's cells
+(block_chat.go). A picture of the video goes as the luma's layout, types
+and masks alone (no values); each block's colours (Y by the picture's
+step, Cb and Cr by 8, as text's palette) in a colour part read before the
+drawing: the luma by their Y, the colour over the luma's masks (no blur,
+the colour's edges the luma's). A colour: as the one before (a bit), else
+in the adaptive colour palette (a kind of the acknowledged palette, its
+size by gain), else by differences from the one before of its role.
+First tried the colour alone by the luma's masks (the luma's values as
+ever): the same size, +3-8% at q60-q80. With the colours and the palette
+(600 frames of call2, both with the acknowledged palette, the pictures
+the same on both sides): q0 233 -> 190 B a frame (-18%), RGB 24.54 ->
+25.75 dB; q10 -19%, RGB +1.4 dB; q20 -14%; q40 -9%; q60 the same; q80
++34% (2x2 blocks, many colours): on below q60 (BlockVideoChatBelow). A
+first version restored Cb and Cr as code*8+4: grey went violet (RGB -5
+dB at q80); now code*8. By eye at q0 the shirt beige, not green, the
+beard brown, the background grey. Through losses of 3% and 10% the
+receiver shows the coder's picture (0 unlike); with losses the keyframes
+weigh: q40 +19% against the plain mode (the whole frame's many colours),
+q0 -23%.

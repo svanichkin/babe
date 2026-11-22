@@ -1,0 +1,439 @@
+package babe
+
+import (
+	"encoding/binary"
+	"fmt"
+	"image"
+	"math/bits"
+)
+
+// The chat mode of block video (BlockVideoEncoder.Chat; the user's idea,
+// 2026-11-22): a block is a shape and two colours, as text's cells. A
+// picture of the video (a keyframe, an atlas) is coded as luma's layout,
+// types and masks alone (the block payload without its values); each
+// block's colours, one for a solid block, two for a two-tone one (the
+// pixels under its mask, the others), each (Y, Cb, Cr), go in the colour
+// part, which the decoder reads before it draws: the luma by their Y, the
+// colour by their Cb and Cr over the luma's masks. The colour then needs
+// neither its own layout, types and masks nor a blur, and its edges are
+// the luma's.
+//
+// A colour: Y quantized by the picture's luma step, Cb and Cr by 8 (as
+// text's palette, 5 bits each). Each colour in the blocks' order (a
+// block's first, then its second) is coded by adaptive binary models: as
+// the one before (a bit), else in the colour palette (a bit; then its
+// index, of the palette's width), else as it is (Y 8 bits, Cb and Cr 5).
+// The colour palette is a kind of the adaptive palette (pkColour): learnt
+// from the colours of the frames taken, its size by gain; without one,
+// only "as the one before" and "as it is".
+//
+// The colour part: the luma's step (a byte), a uvarint of the coded
+// length, the coded colours.
+
+// chatColour is a colour of the chat mode: Y (as drawn), Cb and Cr's 5-bit
+// codes.
+type chatColour struct{ y, cb, cr byte }
+
+func (c chatColour) key(step byte) pkey {
+	return pkey{uint64(step)<<24 | uint64(c.y)<<16 | uint64(c.cb)<<8 | uint64(c.cr)}
+}
+
+func chatC5(v int) byte   { return byte(min(31, (v+4)>>3)) }
+func chatC8(c5 byte) byte { return c5 << 3 } // 128 stays 128: grey stays grey
+
+// layoutCells lists a channel's blocks in the stream's order with their
+// masks (in the stream's order; 0: solid): from its pattern stream as
+// written (pattern), or from the masks drawn by two-tone ordinal (drawn).
+func layoutCells(l palLayout, sizes, types, pattern []byte, drawn []uint64) ([]CellAt, error) {
+	blocks, err := walkLayout(l, sizes, types, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CellAt, len(blocks))
+	pr := newBitReader(pattern)
+	k := 0
+	for i, b := range blocks {
+		out[i] = CellAt{int(b.x), int(b.y), int(b.side), 0}
+		if !b.two {
+			continue
+		}
+		if drawn != nil {
+			if k >= len(drawn) {
+				return nil, fmt.Errorf("block: more two-tone blocks than masks drawn")
+			}
+			out[i].Mask = drawn[k]
+			k++
+			continue
+		}
+		if out[i].Mask, err = readBitsN(&pr, int(b.side*b.side)); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// cellRaster is a cell's mask raster (an 8x8 mask of 4x4 quarters
+// reordered).
+func cellRaster(c CellAt, quartered bool) uint64 {
+	if c.Side == 8 && quartered {
+		return quartersRaster(c.Mask)
+	}
+	return c.Mask
+}
+
+// cellHas is whether the cell's mask (raster m) sets pixel (x, y).
+func cellHas(c CellAt, m uint64, x, y int) bool {
+	return c.Mask != 0 && m>>(c.Side*c.Side-1-((y-c.Y)*c.Side+(x-c.X)))&1 != 0
+}
+
+// chatModels are the colours' models.
+type chatModels struct {
+	same    [2]bitModel
+	inPal   [2]bitModel
+	hi, lo  [256]bitModel
+	diff    [2][3]signedModel // a colour's components against the one before of its role (first, second)
+	lastHit int
+}
+
+// signedModel codes a small signed number: zero, its sign, its size less
+// one in unary (up to 15, then 8 bits as they are).
+type signedModel struct {
+	zero, sign bitModel
+	unary      [16]bitModel
+}
+
+func newChatModels() *chatModels {
+	m := &chatModels{}
+	resetBitModels(m.same[:])
+	resetBitModels(m.inPal[:])
+	resetBitModels(m.hi[:])
+	resetBitModels(m.lo[:])
+	for r := range m.diff {
+		for c := range m.diff[r] {
+			s := &m.diff[r][c]
+			s.zero, s.sign = bitModel{prob: 1 << 15}, bitModel{prob: 1 << 15}
+			resetBitModels(s.unary[:])
+		}
+	}
+	return m
+}
+
+func (s *signedModel) encode(e *ctxEncoder, v int) {
+	e.encode(&s.zero, b2u(v == 0))
+	if v == 0 {
+		return
+	}
+	e.encode(&s.sign, b2u(v < 0))
+	a := absInt(v) - 1
+	for i := 0; i < 16; i++ {
+		if i == 15 {
+			e.encodeDirect(uint32(a-15), 8)
+			return
+		}
+		e.encode(&s.unary[i], b2u(a == i))
+		if a == i {
+			return
+		}
+	}
+}
+
+func (s *signedModel) decode(d *ctxDecoder) int {
+	if d.decode(&s.zero) == 1 {
+		return 0
+	}
+	neg := d.decode(&s.sign) == 1
+	a := 15
+	for i := 0; i < 15; i++ {
+		if d.decode(&s.unary[i]) == 1 {
+			a = i
+			break
+		}
+	}
+	if a == 15 {
+		a = 15 + int(d.decodeDirect(8))
+	}
+	if neg {
+		return -(a + 1)
+	}
+	return a + 1
+}
+
+// chatWidth is a palette's index width.
+func chatWidth(t *palTab) int {
+	if t == nil || len(t.keys) < 2 {
+		return 0
+	}
+	return bits.Len(uint(len(t.keys) - 1))
+}
+
+// encodeChatColours codes the colours (cols) of a picture by the palette t
+// (nil: none).
+func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab) []byte {
+	e := newCtxEncoder(make([]byte, 0, len(cols)))
+	m := newChatModels()
+	w := chatWidth(t)
+	same := 0
+	prev := [2]chatColour{{128, 16, 16}, {128, 16, 16}}
+	st := max(1, int(step))
+	for i, c := range cols {
+		r := roles[i]
+		prevOf := prev[r]
+		prev[r] = c
+		s := i > 0 && c == cols[i-1]
+		if i > 0 {
+			e.encode(&m.same[same], b2u(s))
+		}
+		same = int(b2u(s))
+		if s {
+			continue
+		}
+		if t != nil && len(t.keys) > 0 {
+			idx, ok := t.idx[c.key(step)]
+			e.encode(&m.inPal[m.lastHit], b2u(ok))
+			m.lastHit = int(b2u(ok))
+			if ok {
+				encodeTree(e, &m.hi, idx>>8, max(0, w-8))
+				encodeTree(e, &m.lo, idx&255, min(w, 8))
+				continue
+			}
+		}
+		m.diff[r][0].encode(e, (int(c.y)-int(prevOf.y))/st)
+		m.diff[r][1].encode(e, int(c.cb)-int(prevOf.cb))
+		m.diff[r][2].encode(e, int(c.cr)-int(prevOf.cr))
+	}
+	return e.finishShort()
+}
+
+// decodeChatColours decodes n colours coded by encodeChatColours.
+func decodeChatColours(src []byte, roles []byte, step byte, t *palTab) ([]chatColour, error) {
+	d := newCtxDecoder(src)
+	m := newChatModels()
+	w := chatWidth(t)
+	n := len(roles)
+	cols := make([]chatColour, n)
+	prev := [2]chatColour{{128, 16, 16}, {128, 16, 16}}
+	st := max(1, int(step))
+	for i := range cols {
+		r := roles[i]
+		prevOf := prev[r]
+		if i > 0 && d.decode(&m.same[int(b2u(i > 1 && cols[i-1] == cols[i-2]))]) == 1 {
+			cols[i] = cols[i-1]
+			prev[r] = cols[i]
+			continue
+		}
+		if t != nil && len(t.keys) > 0 {
+			ok := d.decode(&m.inPal[m.lastHit])
+			m.lastHit = int(ok)
+			if ok == 1 {
+				idx := int(decodeTree(d, &m.hi, max(0, w-8)))<<8 | int(decodeTree(d, &m.lo, min(w, 8)))
+				if idx >= len(t.keys) {
+					return nil, fmt.Errorf("block video: a colour index out of range")
+				}
+				k := t.keys[idx][0]
+				cols[i] = chatColour{byte(k >> 16), byte(k >> 8), byte(k)}
+				prev[r] = cols[i]
+				continue
+			}
+		}
+		y := int(prevOf.y) + m.diff[r][0].decode(d)*st
+		cb := int(prevOf.cb) + m.diff[r][1].decode(d)
+		cr := int(prevOf.cr) + m.diff[r][2].decode(d)
+		if y < 0 || y > 255 || cb < 0 || cb > 31 || cr < 0 || cr > 31 {
+			return nil, fmt.Errorf("block video: a bad colour")
+		}
+		cols[i] = chatColour{byte(y), byte(cb), byte(cr)}
+		prev[r] = cols[i]
+	}
+	return cols, d.err()
+}
+
+// chatColours are the colours of a picture whose luma's blocks are cells:
+// each cell's first (under its mask; a solid cell's only) and second, in
+// the cells' order, from img: Y by step, Cb and Cr by 8.
+func chatColours(img *image.YCbCr, cells []CellAt, quartered bool, step int) []chatColour {
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	var cols []chatColour
+	for _, c := range cells {
+		var s1, s0 [3]int
+		var n1, n0 int
+		m := cellRaster(c, quartered)
+		for y := c.Y; y < min(h, c.Y+c.Side); y++ {
+			for x := c.X; x < min(w, c.X+c.Side); x++ {
+				i, yi := img.COffset(x, y), img.YOffset(x, y)
+				v := [3]int{int(img.Y[yi]), int(img.Cb[i]), int(img.Cr[i])}
+				if cellHas(c, m, x, y) {
+					s1[0], s1[1], s1[2], n1 = s1[0]+v[0], s1[1]+v[1], s1[2]+v[2], n1+1
+				} else {
+					s0[0], s0[1], s0[2], n0 = s0[0]+v[0], s0[1]+v[1], s0[2]+v[2], n0+1
+				}
+			}
+		}
+		mean := func(s [3]int, n int) chatColour {
+			if n == 0 {
+				return chatColour{128, 16, 16}
+			}
+			// Y a multiple of the step (its differences then exact).
+			y := ((s[0]+n/2)/n + step/2) / step * step
+			if y > 255 {
+				y -= step
+			}
+			return chatColour{byte(y), chatC5((s[1] + n/2) / n), chatC5((s[2] + n/2) / n)}
+		}
+		if c.Mask == 0 {
+			cols = append(cols, mean(s0, n0))
+			continue
+		}
+		cols = append(cols, mean(s1, n1), mean(s0, n0))
+	}
+	return cols
+}
+
+// chatState is the chat mode's picture being decoded: its colour part, the
+// palette, and what the decoding finds: the cells and their colours.
+type chatState struct {
+	part  []byte
+	ap    *AdaptivePalette
+	cells []CellAt
+	cols  []chatColour
+}
+
+// chatLuma reads the colour part before the luma is drawn: the colours by
+// the layout (sizes, types), and the luma's values (cs.fg, cs.bg) from
+// their Y.
+func (st *chatState) chatLuma(cs *channelStreams, l palLayout) error {
+	if len(st.part) < 1 {
+		return fmt.Errorf("block video: no colour part")
+	}
+	step := st.part[0]
+	n, k := binary.Uvarint(st.part[1:])
+	if k <= 0 || n > uint64(len(st.part)-1-k) {
+		return fmt.Errorf("block video: a bad colour part")
+	}
+	blocks, err := walkLayout(l, cs.size.data, cs.typ.data, nil)
+	if err != nil {
+		return err
+	}
+	var roles []byte
+	for _, b := range blocks {
+		roles = append(roles, 0)
+		if b.two {
+			roles = append(roles, 1)
+		}
+	}
+	var t *palTab
+	if st.ap != nil {
+		t = &st.ap.tab[0][pkColour]
+	}
+	if st.cols, err = decodeChatColours(st.part[1+k:1+k+int(n)], roles, step, t); err != nil {
+		return err
+	}
+	var fg, bg []byte
+	i := 0
+	for _, b := range blocks {
+		fg = append(fg, st.cols[i].y)
+		i++
+		if b.two {
+			bg = append(bg, st.cols[i].y)
+			i++
+		}
+	}
+	if cs.fg, err = newDeltaStream(palDeltas(fg), len(fg)); err != nil {
+		return err
+	}
+	if cs.bg, err = newDeltaStream(palDeltas(bg), len(bg)); err != nil {
+		return err
+	}
+	if st.ap != nil {
+		for _, c := range st.cols {
+			st.ap.learn[0][pkColour] = append(st.ap.learn[0][pkColour], c.key(step))
+		}
+	}
+	return nil
+}
+
+// palDeltas is a value sequence as its first and differences.
+func palDeltas(v []byte) []byte {
+	d := make([]byte, len(v))
+	for i, b := range v {
+		if i == 0 {
+			d[i] = b
+		} else {
+			d[i] = byte(encodeDelta8(v[i-1], b))
+		}
+	}
+	return d
+}
+
+// drawChat draws the colours' Cb and Cr into cb, cr over the cells.
+func (st *chatState) drawChat(cb, cr []byte, w, h int, quartered bool) {
+	k := 0
+	for _, c := range st.cells {
+		f := st.cols[k]
+		b := f
+		k++
+		if c.Mask != 0 {
+			b = st.cols[k]
+			k++
+		}
+		m := cellRaster(c, quartered)
+		for y := c.Y; y < min(h, c.Y+c.Side); y++ {
+			row := y * w
+			for x := c.X; x < min(w, c.X+c.Side); x++ {
+				v := b
+				if cellHas(c, m, x, y) {
+					v = f
+				}
+				cb[row+x], cr[row+x] = chatC8(v.cb), chatC8(v.cr)
+			}
+		}
+	}
+}
+
+// encodeChat is a picture of the video in the chat mode: its luma payload
+// (no values) and its colour part.
+func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte, error) {
+	e := v.Enc
+	e.recordLuma, e.chatExt = true, true
+	b, err := e.encode(img, q, true, e.BlockChromaQ)
+	e.recordLuma, e.chatExt = false, false
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(b) < 5 || string(b[:4]) != compactMagic {
+		return nil, nil, fmt.Errorf("block video: the chat mode needs a block picture")
+	}
+	quartered := b[4]>>4 == 4 && b[4]&15 == 8
+	step := byte(blockScale(q).YStep)
+	cols := chatColours(img, e.ch[chY].cells, quartered, int(step))
+	var t *palTab
+	if e.Palette != nil {
+		t = &e.Palette.tab[0][pkColour]
+	}
+	var roles []byte
+	for _, c := range e.ch[chY].cells {
+		roles = append(roles, 0)
+		if c.Mask != 0 {
+			roles = append(roles, 1)
+		}
+	}
+	coded := encodeChatColours(cols, roles, step, t)
+	part := binary.AppendUvarint([]byte{step}, uint64(len(coded)))
+	return b, append(part, coded...), nil
+}
+
+// chatParts splits a chat picture: a uvarint of the luma's length, the
+// luma, the colour part.
+func chatParts(data []byte) ([]byte, []byte, error) {
+	n, k := binary.Uvarint(data)
+	if k <= 0 || n > uint64(len(data)-k) {
+		return nil, nil, fmt.Errorf("block video: a bad chat picture")
+	}
+	return data[k : k+int(n)], data[k+int(n):], nil
+}
+
+// decodeChat decodes a chat picture's luma payload with its colour part.
+func (d *Decoder) decodeChat(luma, colour []byte) (*image.RGBA, error) {
+	d.chat = &chatState{part: colour, ap: d.Palette}
+	defer func() { d.chat = nil }()
+	return d.Decode(luma, false)
+}

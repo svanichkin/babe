@@ -123,7 +123,8 @@ const (
 	pkCell4 = iota
 	pkCell8
 	pkGroup
-	pkKinds = pkGroup + 6
+	pkColour = pkGroup + 6 // the chat mode's colours (block_chat.go)
+	pkKinds  = pkColour + 1
 )
 
 func sideIdx(s int) int {
@@ -948,6 +949,8 @@ func palRawBits(k int) float64 {
 		return 8
 	case pkCell8:
 		return 32
+	case pkColour:
+		return 12
 	}
 	n, s := 4, [3]int{2, 4, 8}[(k-pkGroup)%3]
 	if k >= pkGroup+3 {

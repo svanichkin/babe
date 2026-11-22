@@ -267,7 +267,7 @@ func (v *BlockVideoEncoder) AcknowledgePaletteFrame(frame []byte) error {
 func BlockVideoKeyframe(frame []byte) bool {
 	if len(frame) > 0 && frame[0] == palSyncTag {
 		_, _, _, _, inner, err := syncHeader(frame)
-		return err == nil && inner[0] == blockVideoKey
+		return err == nil && (inner[0] == blockVideoKey || inner[0] == blockVideoChatKey)
 	}
-	return len(frame) > 0 && frame[0] == blockVideoKey
+	return len(frame) > 0 && (frame[0] == blockVideoKey || frame[0] == blockVideoChatKey)
 }

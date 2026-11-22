@@ -253,6 +253,7 @@ func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		c.dec = babe.NewBlockVideoDecoder(babe.NewDecoder())
 		c.enc.UseAcknowledgedPalette()
 		c.dec.UseAcknowledgedPalette()
+		c.enc.Chat = true // the chat mode below q60 (pkg/babe/block_chat.go)
 	}
 	c.q, c.src = q, frame.Y
 	if netChoice > 0 {

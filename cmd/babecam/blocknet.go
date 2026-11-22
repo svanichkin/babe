@@ -74,6 +74,7 @@ func newBlockNet(sc *netScenario) *blockNet {
 		dec: babe.NewBlockVideoDecoder(babe.NewDecoder()), lastKey: -time.Hour, askedAt: -time.Hour}
 	n.enc.UseAcknowledgedPalette()
 	n.dec.UseAcknowledgedPalette()
+	n.enc.Chat = true // the chat mode below q60 (pkg/babe/block_chat.go)
 	n.sent = make(map[int][]byte)
 	return n
 }
