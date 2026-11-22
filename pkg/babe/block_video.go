@@ -265,7 +265,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if err := d.Decode(out); err != nil {
 			return nil, err
 		}
-		clear(v.tiles.prev) // the map before: none after a keyframe
+		v.tiles.restart() // the maps before: none after a keyframe
 		v.age = make([]uint16, d.tilesW*d.tilesH)
 		v.source.y = grow(v.source.y, w*h)
 		v.source.cb = grow(v.source.cb, w*h)
@@ -653,7 +653,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.LastBlock = d.lastAtlas
 		d.refs = d.refs[:0]
 		d.pushRef()
-		clear(d.tiles.prev) // the map before: none after a keyframe
+		d.tiles.restart() // the maps before: none after a keyframe
 		return nil
 	case blockVideoChange, blockVideoSubtiles:
 		if d.shown == nil {
@@ -1161,8 +1161,9 @@ const (
 )
 
 // tileMap is a change frame's tiles: each one's mode, a copy's shift and
-// luma offset. Range coded: whether it changed (its context the tiles left
-// and above and the tile in the map before), then whether a copy (its context the tile left), then a
+// luma offset. Range coded, the models carried from the map before (both
+// sides alike; a keyframe starts them anew): whether it changed (its
+// context the tiles left and above and the tile in the map before), then whether a copy (its context the tile left), then a
 // copy's shift across and down (each in shiftUnit quarter pixels, a value of 0
 // to 2 shiftReach in
 // blockShiftBits bits; first, with BlockVideoRefs above 1, the kept
@@ -1177,12 +1178,30 @@ type tileMap struct {
 	// prev is the modes of the map before (the last change frame's, both
 	// sides alike: a frame not sent codes none; a keyframe clears it).
 	prev []byte
+	// m is the map's models as the map before left them (alike: nil after
+	// a keyframe, then new).
+	m *tileModels
+}
+
+// models is the map's models, learnt from the maps since the keyframe.
+func (t *tileMap) models() *tileModels {
+	if t.m == nil {
+		t.m = newTileModels()
+	}
+	return t.m
+}
+
+// restart forgets the maps before (a keyframe).
+func (t *tileMap) restart() {
+	clear(t.prev)
+	t.m = nil
 }
 
 func (t *tileMap) resize(n int) {
 	if len(t.mode) != n {
 		t.mode, t.shift, t.off, t.ref = make([]byte, n), make([][2]int8, n), make([]int8, n), make([]byte, n)
 		t.prev = make([]byte, n)
+		t.m = nil
 	}
 }
 
@@ -1280,7 +1299,7 @@ func (t *tileMap) near(i, tw int) (int, int) {
 
 func (t *tileMap) encode(tw int) []byte {
 	e := rangeEncoder{span: ^uint32(0)}
-	m := newTileModels()
+	m := t.models()
 	for i, mode := range t.mode {
 		c, k := t.ctx(i, tw)
 		e.bit(&m.changed[c], b2u(mode != tileKeep))
@@ -1371,7 +1390,7 @@ func (t *tileMap) decode(src []byte, tw int) error {
 	for range 4 {
 		r.code = r.code<<8 | uint32(r.next())
 	}
-	m := newTileModels()
+	m := t.models()
 	for i := range t.mode {
 		c, k := t.ctx(i, tw)
 		t.mode[i] = tileKeep
