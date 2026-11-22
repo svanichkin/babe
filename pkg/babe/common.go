@@ -1352,6 +1352,9 @@ type encoderChannelScratch struct {
 	pal         [pkKinds]*palTab
 	palOut      []byte
 	palW        palWork
+	// The chat mode (block_chat.go): keep the blocks and masks.
+	recordCells bool
+	cells       []CellAt
 	lambda      float64 // two-tone blocks must pay this per bit (Encoder.BlockSolidLuma)
 	glyph       bool    // two-tone 8x8 blocks drawn by glyph tiles (Encoder.BlockGlyphs)
 	sizeBuf     bytes.Buffer

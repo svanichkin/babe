@@ -184,19 +184,23 @@ type BlockVideoEncoder struct {
 	Hold, Drop int
 	// DisableSubtiles keeps 16x16 tiles for compatibility or comparison.
 	DisableSubtiles bool
-	Enc             *Encoder
-	dec             BlockVideoDecoder // what the receiver shows
-	source          videoPlanes       // camera pixels at each tile's last update
-	sourceRefs      []videoPlanes     // source pixels corresponding to decoded references
-	forceKey        bool
-	ladderLimit     int      // per-tile difference limit, set during EncodeLadder
-	age             []uint16 // frames each tile has stood
-	subAge          []uint16 // ages before choosing the 16x16 tiles
-	tiles           tileMap
-	moved           []bool // this frame's tiles that changed
-	near            []bool
-	atlas           *image.YCbCr
-	flate           videoFlate
+	// Chat codes the pictures (keyframes, atlases) as a shape and two
+	// colours a block (block_chat.go); EncodeLadder only below
+	// BlockVideoChatBelow.
+	Chat        bool
+	Enc         *Encoder
+	dec         BlockVideoDecoder // what the receiver shows
+	source      videoPlanes       // camera pixels at each tile's last update
+	sourceRefs  []videoPlanes     // source pixels corresponding to decoded references
+	forceKey    bool
+	ladderLimit int      // per-tile difference limit, set during EncodeLadder
+	age         []uint16 // frames each tile has stood
+	subAge      []uint16 // ages before choosing the 16x16 tiles
+	tiles       tileMap
+	moved       []bool // this frame's tiles that changed
+	near        []bool
+	atlas       *image.YCbCr
+	flate       videoFlate
 }
 
 // NewBlockVideoEncoder codes with enc (the block mode: its ladder off).
@@ -239,11 +243,21 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if v.Enc.Palette != nil && !synced {
 			v.Enc.Palette.Reset()
 		}
-		b, err := v.Enc.encode(frame, q, false, v.Enc.BlockChromaQ)
-		if err != nil {
-			return nil, err
+		var out []byte
+		if v.Chat {
+			luma, colour, err := v.encodeChat(frame, q)
+			if err != nil {
+				return nil, err
+			}
+			out = binary.AppendUvarint([]byte{blockVideoChatKey}, uint64(len(luma)))
+			out = append(append(out, luma...), colour...)
+		} else {
+			b, err := v.Enc.encode(frame, q, false, v.Enc.BlockChromaQ)
+			if err != nil {
+				return nil, err
+			}
+			out = append([]byte{blockVideoKey}, b...)
 		}
-		out := append([]byte{blockVideoKey}, b...)
 		if synced {
 			h, _ := v.Enc.Palette.header()
 			out = append(h, out...)
@@ -418,17 +432,30 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			v.atlas = makeAtlas(v.atlas, frame, v.tiles.mode, tw, w, h)
 		}
 		var err error
-		if b, err = v.Enc.encode(v.atlas, max(0, q-v.Drop), false, v.Enc.BlockChromaQ); err != nil {
+		var colour []byte
+		if v.Chat {
+			if b, colour, err = v.encodeChat(v.atlas, max(0, q-v.Drop)); err != nil {
+				return nil, err
+			}
+		} else if b, err = v.Enc.encode(v.atlas, max(0, q-v.Drop), false, v.Enc.BlockChromaQ); err != nil {
 			return nil, err
 		}
-		if z := v.flate.deflateDict(b, d.lastAtlas); BlockVideoDict && len(d.lastAtlas) > 0 && len(z) < len(b) {
-			out = append(out, atlasDeflated)
-			out = append(out, z...)
-			b = z
-		} else {
-			out = append(out, atlasPlain)
-			out = append(out, b...)
+		plain, deflated := atlasPlain, atlasDeflated
+		if v.Chat {
+			plain, deflated = atlasChatPlain, atlasChatDeflated
 		}
+		code, part := plain, b
+		if z := v.flate.deflateDict(b, d.lastAtlas); BlockVideoDict && len(d.lastAtlas) > 0 && len(z) < len(b) {
+			code, part = deflated, z
+		}
+		out = append(out, code)
+		if v.Chat {
+			// The luma's length, then after it the colour part.
+			out = binary.AppendUvarint(out, uint64(len(part)))
+		}
+		out = append(out, part...)
+		out = append(out, colour...)
+		b = append(part, colour...)
 	}
 	st := &BlockVideoStats
 	st.Frames, st.Tiles, st.Copies, st.Map, st.Atlas = st.Frames+1, st.Tiles+coded, st.Copies+copies, st.Map+len(m), st.Atlas+len(b)
@@ -520,9 +547,10 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 	cq, hold, drop := BlockVideoLadder(q)
 	v.Hold, v.Drop = hold, drop
 	v.ladderLimit = (200 - 180*max(0, min(100, q))/100) * blockTile * blockTile / 10
-	keep := v.DisableSubtiles
+	keep, chat := v.DisableSubtiles, v.Chat
 	v.DisableSubtiles = keep || q >= BlockVideoSubtilesBelow
-	defer func() { v.ladderLimit, v.DisableSubtiles = 0, keep }()
+	v.Chat = chat && q < BlockVideoChatBelow
+	defer func() { v.ladderLimit, v.DisableSubtiles, v.Chat = 0, keep, chat }()
 	return v.Encode(frame, cq)
 }
 
@@ -574,11 +602,23 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	d.Dec.BlockChromaBlur, d.Dec.blockVideo = -1, true
 	defer func() { d.Dec.BlockChromaBlur, d.Dec.blockVideo = keep, false }()
 	switch data[0] {
-	case blockVideoKey:
+	case blockVideoKey, blockVideoChatKey:
 		if d.Dec.Palette != nil && !d.Dec.Palette.sync.on {
 			d.Dec.Palette.Reset()
 		}
-		im, err := d.Dec.Decode(data[1:], false)
+		pic := data[1:]
+		var im *image.RGBA
+		var err error
+		if data[0] == blockVideoChatKey {
+			// The chat mode (block_chat.go): the luma, its colour part.
+			var colour []byte
+			if pic, colour, err = chatParts(data[1:]); err != nil {
+				return err
+			}
+			im, err = d.Dec.decodeChat(pic, colour)
+		} else {
+			im, err = d.Dec.Decode(pic, false)
+		}
 		if err != nil {
 			return err
 		}
@@ -588,7 +628,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.shown = &image.RGBA{Pix: append([]byte(nil), im.Pix...), Stride: im.Stride, Rect: im.Rect}
 		d.y, d.cb, d.cr = make([]byte, d.w*d.h), make([]byte, d.w*d.h), make([]byte, d.w*d.h)
 		d.toYCbCr(0, 0, d.w, d.h)
-		d.lastAtlas = append(d.lastAtlas[:0], data[1:]...)
+		d.lastAtlas = append(d.lastAtlas[:0], pic...)
 		d.LastBlock = d.lastAtlas
 		d.refs = d.refs[:0]
 		d.pushRef()
@@ -624,9 +664,18 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		var im *image.RGBA
 		if len(rest) > 0 {
 			pic := rest[1:]
+			var colour []byte
+			chat := rest[0] == atlasChatPlain || rest[0] == atlasChatDeflated
+			if chat {
+				// The chat mode (block_chat.go): the luma, its colour part.
+				var err error
+				if pic, colour, err = chatParts(pic); err != nil {
+					return err
+				}
+			}
 			switch rest[0] {
-			case atlasPlain:
-			case atlasDeflated:
+			case atlasPlain, atlasChatPlain:
+			case atlasDeflated, atlasChatDeflated:
 				var err error
 				if pic, err = d.flate.inflateDict(pic, d.lastAtlas); err != nil {
 					return err
@@ -635,7 +684,12 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 				return fmt.Errorf("block video: unknown atlas coding %d", rest[0])
 			}
 			var err error
-			if im, err = d.Dec.Decode(pic, false); err != nil {
+			if chat {
+				im, err = d.Dec.decodeChat(pic, colour)
+			} else {
+				im, err = d.Dec.Decode(pic, false)
+			}
+			if err != nil {
 				return err
 			}
 			d.lastAtlas = append(d.lastAtlas[:0], pic...)
@@ -744,9 +798,15 @@ func (d *BlockVideoDecoder) toYCbCr(x0, y0, x1, y1 int) {
 
 // The atlas's coding in a change frame (a byte before it).
 const (
-	atlasPlain    byte = 0 // the block picture
-	atlasDeflated byte = 1 // deflated with the atlas before as dictionary
+	atlasPlain        byte = 0 // the block picture
+	atlasDeflated     byte = 1 // deflated with the atlas before as dictionary
+	atlasChatPlain    byte = 2 // the chat mode's (block_chat.go): the luma's length, the luma, the colour part
+	atlasChatDeflated byte = 3 // the same, the luma deflated as atlasDeflated
 )
+
+// blockVideoChatKey is a keyframe of the chat mode (block_chat.go): the
+// luma's length, the luma, the colour part.
+const blockVideoChatKey byte = 'j'
 
 // videoFlate is a deflater and an inflater kept from frame to frame (their
 // dictionary set anew each time: no allocation a frame).
@@ -1101,6 +1161,12 @@ func (t *tileMap) resize(n int) {
 
 // copyOffsetMax bounds a copy's luma offset (coded in 5 bits, by twos).
 const copyOffsetMax = 32
+
+// BlockVideoChatBelow: with Chat, the video's qualities below this go as
+// the chat mode (EncodeLadder). On the call: q0 190 B a frame against 233,
+// RGB +1.2 dB; q20 255 B against 296; q40 421 B against 464; q60 the same;
+// q80 +34% (small blocks, many colours).
+var BlockVideoChatBelow = 60
 
 // BlockVideoSubtilesBelow: the video's qualities below this split changed
 // tiles into 8x8 subtiles (EncodeLadder). Above, the subtiles' map costs

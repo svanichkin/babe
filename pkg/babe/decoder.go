@@ -27,6 +27,10 @@ type Decoder struct {
 	// from each.
 	Palette *AdaptivePalette
 
+	// The chat mode (block_chat.go): the colour part of the picture being
+	// decoded (nil: none), the luma's blocks.
+	chat *chatState
+
 	// TextNearest (-textnearest, experimental): a picture of text cells
 	// (-ctext) drawn with each pixel the cell pixel under its centre.
 	TextNearest bool
@@ -869,7 +873,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	if len(compData) >= 4 && (string(compData[:4]) == bsm3Magic || string(compData[:4]) == bsm4Magic) {
 		return d.decodeBSM3(compData)
 	}
-	payload, err := decompressPayload(compData, d.payload[:0], d.Parallel)
+	payload, err := decompressPayloadExt(compData, d.payload[:0], d.Parallel, d.chat != nil)
 	if err != nil {
 		return nil, fmt.Errorf("decode payload: %w", err)
 	}
@@ -905,7 +909,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 			return nil, fmt.Errorf("decode payload: %w", err)
 		}
 	}
-	if err := validatePayload(payload); err != nil {
+	if err := validatePayloadExt(payload, d.chat != nil); err != nil {
 		return nil, err
 	}
 	h, err := parsePayloadHeader(payload)

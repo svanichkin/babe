@@ -25,6 +25,7 @@ type payloadHeader struct {
 	w4, h4, fullW, fullH, groups, maxBlocks int
 	merged                                  bool // channelFlagMerge: the size stream holds the merge quadtree too
 	palette                                 bool // channelFlagPalette: the pattern stream holds palette indices too
+	extValues                               bool // the values given apart (the chat mode: block_chat.go): the value streams may be empty
 }
 
 func checkImageSize(w, h int) error {
@@ -119,7 +120,7 @@ func (h payloadHeader) checkLength(stream, n, blocks int) error {
 			valid = n <= 32+4*h.maxBlocks+(h.w4*h.h4+7)/8
 		}
 	case 3:
-		valid = n == blocks
+		valid = n == blocks || h.extValues && n == 0
 	case 4:
 		valid = n <= blocks
 	}
@@ -302,6 +303,12 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 }
 
 func decompressPayload(data, dst []byte, parallel bool) ([]byte, error) {
+	return decompressPayloadExt(data, dst, parallel, false)
+}
+
+// decompressPayloadExt is decompressPayload; ext: the values may be given
+// apart (the chat mode), their streams empty.
+func decompressPayloadExt(data, dst []byte, parallel, ext bool) ([]byte, error) {
 	noSum := false
 	if len(data) >= 4 && string(data[:4]) == compactMagic {
 		var err error
@@ -322,6 +329,7 @@ func decompressPayload(data, dst []byte, parallel bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	h.extValues = ext
 	checksum, err := r.take(4)
 	if err != nil {
 		return nil, err
@@ -479,11 +487,15 @@ func decompressPayload(data, dst []byte, parallel bool) ([]byte, error) {
 // Validate the complete structure before starting the decoder's unchecked hot
 // paths or worker goroutines. Length checks alone cannot validate the number of
 // pattern/background values implied by the block size and type bitstreams.
-func validatePayload(data []byte) error {
+func validatePayload(data []byte) error { return validatePayloadExt(data, false) }
+
+// validatePayloadExt is validatePayload; ext as decompressPayloadExt's.
+func validatePayloadExt(data []byte, ext bool) error {
 	h, err := parsePayloadHeader(data)
 	if err != nil {
 		return err
 	}
+	h.extValues = ext
 	r := payloadReader{data: data, pos: payloadHeaderSize}
 	for c := 0; c < h.channels; c++ {
 		blocks, err := r.u32()
@@ -508,7 +520,7 @@ func validatePayload(data []byte) error {
 			}
 		}
 		if h.small == 1 && h.macro == 2 && !h.merged {
-			if err := validateQuadChannel(streams, h.groups, blocks, h.w*h.h-h.fullW*h.fullH); err != nil {
+			if err := validateQuadChannel(streams, h.groups, blocks, h.w*h.h-h.fullW*h.fullH, h.extValues); err != nil {
 				return err
 			}
 			continue
@@ -572,7 +584,7 @@ func validatePayload(data []byte) error {
 				return err
 			}
 		}
-		if count != blocks || len(streams[4]) != patterns || !h.palette && len(streams[2]) != (patternBits+7)/8 {
+		if count != blocks || !(h.extValues && len(streams[3]) == 0) && len(streams[4]) != patterns || !h.palette && len(streams[2]) != (patternBits+7)/8 {
 			return fmt.Errorf("inconsistent channel streams")
 		}
 	}
@@ -582,7 +594,7 @@ func validatePayload(data []byte) error {
 	return nil
 }
 
-func validateQuadChannel(streams [5][]byte, groups, blocks, tail int) error {
+func validateQuadChannel(streams [5][]byte, groups, blocks, tail int, ext bool) error {
 	sizes, types := newBitReader(streams[0]), newBitReader(streams[1])
 	count, patterns := 0, 0
 	for g := 0; g < groups; g++ {
@@ -612,7 +624,7 @@ func validateQuadChannel(streams [5][]byte, groups, blocks, tail int) error {
 			return fmt.Errorf("edge pixel cannot have a pattern")
 		}
 	}
-	if len(streams[4]) != patterns || len(streams[2]) != (patterns*4+7)/8 {
+	if !(ext && len(streams[3]) == 0) && len(streams[4]) != patterns || len(streams[2]) != (patterns*4+7)/8 {
 		return fmt.Errorf("inconsistent quad pattern streams")
 	}
 	return nil

@@ -72,6 +72,12 @@ data collection are heavy: asked for before they run.
     shared by a region, not a shift a tile: the neighbour's shift lost
     quality); the user's one tile for luma and colour together, as text's
     cells.
+14. **The chat mode's keyframes and top** (block_chat.go): a keyframe in
+    the chat mode weighs (all its colours at once): with losses q40 +19%
+    against the plain mode. Colours predicted from the block above and left
+    as text's ("as left", "as above"), the colour palette kept across
+    keyframes already; and q60-q80 (many small blocks) to win too.
+
 13. **The adaptive palette's overhead** (block_palette_ack.go): a frame's
     header (about 5-6 bytes: the number, the epoch, the last taken, the
     frames passed over) and each channel's palette fields (about 7 bytes)

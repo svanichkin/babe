@@ -119,6 +119,10 @@ type Encoder struct {
 	// stream (block_palette.go; its decoder's: BlockVideoEncoder), not the
 	// built-in one.
 	Palette *AdaptivePalette
+	// recordLuma keeps the luma's blocks and masks (the chat mode:
+	// block_chat.go) in e.ch[chY].cells; chatExt leaves the luma's values
+	// out of the payload (given apart).
+	recordLuma, chatExt bool
 	// BlockPalette (experimental) writes 4x4 and 8x8 masks as indices
 	// into the palette of cells learnt from calls (block_palette.go).
 	BlockPalette bool
@@ -277,14 +281,18 @@ func (e *Encoder) ensurePlanes(w, h int) {
 }
 
 func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH int, useMacro bool, scratch *encoderChannelScratch) (uint32, []byte, []byte, []byte, []uint8, []uint8, error) {
-	if !scratch.palOn {
+	if !scratch.palOn && !scratch.recordCells {
 		return e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
 	}
-	// The palettes (block_palette.go): the masks as ever, then the stream
-	// rewritten by the channel's layout.
 	n, sz, ty, pat, fg, bg, err := e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
-	if err == nil {
-		l := palLayout{w4, h4, fullW, fullH, macroBlock, smallBlock, scratch.merge}
+	l := palLayout{w4, h4, fullW, fullH, macroBlock, smallBlock, scratch.merge}
+	if err == nil && scratch.recordCells {
+		// The blocks and masks kept (the chat mode: block_chat.go).
+		scratch.cells, err = layoutCells(l, sz, ty, pat, nil)
+	}
+	if err == nil && scratch.palOn {
+		// The palettes (block_palette.go): the masks as ever, then the
+		// stream rewritten by the channel's layout.
 		pat, err = scratch.palTransform(l, sz, ty, pat, encQuality)
 	}
 	return n, sz, ty, pat, fg, bg, err
@@ -857,6 +865,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		channelsMask |= channelFlagPalette
 	}
 	for c := range e.ch {
+		e.ch[c].recordCells = e.recordLuma && c == chY
 		e.ch[c].palOn = palOn
 		e.ch[c].palAdaptive = e.Palette != nil
 		if palOn {
@@ -961,6 +970,9 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 				return nil, err
 			}
 
+			if e.chatExt && channels[i].id == chY {
+				res.fgVals, res.bgVals = nil, nil // the chat mode's: given apart
+			}
 			if err := writeU32BE(e.bw, uint32(len(res.fgVals))); err != nil {
 				return nil, err
 			}
@@ -1007,6 +1019,9 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 				return nil, err
 			}
 
+			if e.chatExt && ch.id == chY {
+				fgVals, bgVals = nil, nil // the chat mode's: given apart
+			}
 			if err := writeU32BE(e.bw, uint32(len(fgVals))); err != nil {
 				return nil, err
 			}
