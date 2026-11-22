@@ -207,14 +207,11 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	}
 	if key {
 		v.Enc.Ref, v.Dec.Ref = [3][]byte{}, [3][]byte{}
-		v.Enc.sourceRef = [3][]byte{}
 	} else {
 		v.Enc.Ref, v.Dec.Ref = ref, ref
-		v.Enc.sourceRef = v.ring.source(refID, w, h)
 	}
 	b, err := v.Enc.Encode(frame, q, false)
 	v.Enc.Ref = [3][]byte{}
-	v.Enc.sourceRef = [3][]byte{}
 	if err != nil {
 		v.Dec.Ref = [3][]byte{}
 		return nil, nil, nil, nil, err
@@ -232,31 +229,35 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		return nil, nil, nil, nil, fmt.Errorf("video: a short image")
 	}
 	refHead, _ := v.ring.head(refID)
+	// The camera frame this reference stands for (SkipUnchanged's
+	// comparison): only when skipping.
 	var source [3][]byte
-	for c := range source {
-		source[c] = make([]byte, w*h)
-	}
-	for py := 0; py < h; py++ {
-		for px := 0; px < w; px++ {
-			i, ci := py*w+px, frame.COffset(px, py)
-			source[0][i], source[1][i], source[2][i] = frame.Y[frame.YOffset(px, py)], frame.Cb[ci], frame.Cr[ci]
-		}
-	}
-	if !key {
-		previous := v.ring.source(refID, w, h)
+	if v.SkipUnchanged {
 		for c := range source {
-			ch := v.Dec.bsm3[c]
-			if ch == nil || len(previous[c]) != w*h || len(ch.copied) < w*h || len(ch.copyID) < w*h {
-				continue
+			source[c] = make([]byte, w*h)
+		}
+		for py := 0; py < h; py++ {
+			for px := 0; px < w; px++ {
+				i, ci := py*w+px, frame.COffset(px, py)
+				source[0][i], source[1][i], source[2][i] = frame.Y[frame.YOffset(px, py)], frame.Cb[ci], frame.Cr[ci]
 			}
-			for i, copied := range ch.copied[:w*h] {
-				if copied == 0 || ch.copyID[i] == 0 {
+		}
+		if !key {
+			previous := v.ring.source(refID, w, h)
+			for c := range source {
+				ch := v.Dec.bsm3[c]
+				if ch == nil || len(previous[c]) != w*h || len(ch.copied) < w*h || len(ch.copyID) < w*h {
 					continue
 				}
-				mv := ch.sourceMV[ch.copyID[i]-1]
-				x, y := i%w, i/w
-				sx, sy := max(0, min(w-1, x+int(mv[0]))), max(0, min(h-1, y+int(mv[1])))
-				source[c][i] = byte(max(0, min(255, int(previous[c][sy*w+sx])+int(mv[2]))))
+				for i, copied := range ch.copied[:w*h] {
+					if copied == 0 || ch.copyID[i] == 0 {
+						continue
+					}
+					mv := ch.sourceMV[ch.copyID[i]-1]
+					x, y := i%w, i/w
+					sx, sy := max(0, min(w-1, x+int(mv[0]))), max(0, min(h-1, y+int(mv[1])))
+					source[c][i] = byte(max(0, min(255, int(previous[c][sy*w+sx])+int(mv[2]))))
+				}
 			}
 		}
 	}

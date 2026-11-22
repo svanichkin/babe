@@ -28,8 +28,6 @@ type Encoder struct {
 	// (SplitVideoEncoder, error-split split only): a block may copy them. Nil:
 	// a picture alone.
 	Ref [3][]byte
-	// sourceRef is the camera frame corresponding to Ref, for video decisions.
-	sourceRef [3][]byte
 
 	// Parallel enables plane extraction, per-channel encoding and entropy workers.
 	// Set to false to reduce goroutine overhead and allocations.

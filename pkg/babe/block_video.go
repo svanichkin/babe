@@ -181,19 +181,22 @@ type BlockVideoEncoder struct {
 	// frames' tiles that many block qualities below the keyframe's (motion
 	// hides the detail; a tile standing is sent again in the end by its
 	// age). EncodeLadder sets both, but uses its own change threshold.
-	Hold, Drop  int
-	Enc         *Encoder
-	dec         BlockVideoDecoder // what the receiver shows
-	source      videoPlanes       // camera pixels at each tile's last update
-	sourceRefs  []videoPlanes     // source pixels corresponding to decoded references
-	forceKey    bool
-	ladderLimit int      // per-tile difference limit, set during EncodeLadder
-	age         []uint16 // frames each tile has stood
-	tiles       tileMap
-	moved       []bool // this frame's tiles that changed
-	near        []bool
-	atlas       *image.YCbCr
-	flate       videoFlate
+	Hold, Drop int
+	// DisableSubtiles keeps 16x16 tiles for compatibility or comparison.
+	DisableSubtiles bool
+	Enc             *Encoder
+	dec             BlockVideoDecoder // what the receiver shows
+	source          videoPlanes       // camera pixels at each tile's last update
+	sourceRefs      []videoPlanes     // source pixels corresponding to decoded references
+	forceKey        bool
+	ladderLimit     int      // per-tile difference limit, set during EncodeLadder
+	age             []uint16 // frames each tile has stood
+	subAge          []uint16 // ages before choosing the 16x16 tiles
+	tiles           tileMap
+	moved           []bool // this frame's tiles that changed
+	near            []bool
+	atlas           *image.YCbCr
+	flate           videoFlate
 }
 
 // NewBlockVideoEncoder codes with enc (the block mode: its ladder off).
@@ -214,17 +217,6 @@ func (v *BlockVideoEncoder) UseAdaptivePalette() {
 // (BlockVideoEncoder.UseAdaptivePalette).
 func (d *BlockVideoDecoder) UseAdaptivePalette() { d.Dec.Palette = NewAdaptivePalette() }
 
-// UseAcknowledgedPalette enables explicitly announced, acknowledged masks.
-func (v *BlockVideoEncoder) UseAcknowledgedPalette() {
-	p := newAcknowledgedPalette(true)
-	v.dec.Dec.Palette, v.Enc.Palette = p, p
-}
-
-// UseAcknowledgedPalette accepts explicitly announced masks.
-func (d *BlockVideoDecoder) UseAcknowledgedPalette() {
-	d.Dec.Palette = newAcknowledgedPalette(false)
-}
-
 // ForceKeyframe makes the next frame a keyframe.
 func (v *BlockVideoEncoder) ForceKeyframe() { v.forceKey = true }
 
@@ -236,17 +228,15 @@ func (v *BlockVideoEncoder) Shown() *image.RGBA { return v.dec.shown }
 func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	d := &v.dec
-	if v.Enc.Palette != nil && v.Enc.Palette.ackMode {
-		if !v.Enc.Palette.seeded {
-			if err := v.Enc.Palette.seed(byte(max(0, min(99, q)))); err != nil {
-				return nil, err
-			}
-		}
-		v.Enc.Palette.beginFrame()
+	synced := v.Enc.Palette != nil && v.Enc.Palette.sync.on
+	if synced {
+		// The frames the receiver acknowledged learnt from, in order
+		// (block_palette_ack.go).
+		v.Enc.Palette.advance()
 	}
 	if v.forceKey || d.shown == nil || d.w != w || d.h != h {
 		v.forceKey = false
-		if v.Enc.Palette != nil && !v.Enc.Palette.ackMode {
+		if v.Enc.Palette != nil && !synced {
 			v.Enc.Palette.Reset()
 		}
 		b, err := v.Enc.encode(frame, q, false, v.Enc.BlockChromaQ)
@@ -254,6 +244,10 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			return nil, err
 		}
 		out := append([]byte{blockVideoKey}, b...)
+		if synced {
+			h, _ := v.Enc.Palette.header()
+			out = append(h, out...)
+		}
 		if err := d.Decode(out); err != nil {
 			return nil, err
 		}
@@ -264,9 +258,6 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.saveSource(frame, 0, 0, w, h)
 		v.sourceRefs = v.sourceRefs[:0]
 		v.pushSourceRef()
-		if v.Enc.Palette != nil && v.Enc.Palette.ackMode {
-			out = v.Enc.Palette.wrapAcknowledgedPalette(out)
-		}
 		return out, nil
 	}
 	tw, th := d.tilesW, d.tilesH
@@ -312,6 +303,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 	}
 	coded, copies := 0, 0
+	v.subAge = append(v.subAge[:0], v.age...)
 	for ty := 0; ty < th; ty++ {
 		for tx := 0; tx < tw; tx++ {
 			i := ty*tw + tx
@@ -362,6 +354,28 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 							dx, dy, off, ref, ok = sx, sy, 0, r, true
 							break
 						}
+						if BlockVideoOffsets {
+							// Split also tries copies with a brightness correction.
+							// Find the match on camera pixels, then compute and
+							// validate the correction on the decoded reference.
+							for _, s := range [2][2]int{{sx, sy}, {0, 0}} {
+								so := d.lumaOffset(&v.sourceRefs[r], frame, tx, ty, s[0], s[1])
+								if d.tileMeanOff(&v.sourceRefs[r], frame, tx, ty, s[0], s[1], so) > l {
+									continue
+								}
+								o := d.lumaOffset(&d.refs[r], frame, tx, ty, s[0], s[1])
+								if r == 0 && s[0] == 0 && s[1] == 0 && o == 0 {
+									continue
+								}
+								if d.tileMeanOff(&d.refs[r], frame, tx, ty, s[0], s[1], o)*10 <= held*9 {
+									dx, dy, off, ref, ok = s[0], s[1], o, r, true
+									break
+								}
+							}
+							if ok {
+								break
+							}
+						}
 					}
 				}
 				if ok {
@@ -380,12 +394,29 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		return nil, nil
 	}
 	out := []byte{blockVideoChange}
+	var subtiles map[int]videoSubtiles
+	if !v.DisableSubtiles {
+		subtiles = v.refineSubtiles(frame, limit, v.subAge)
+	}
+	if len(subtiles) > 0 {
+		out[0] = blockVideoSubtiles
+	}
 	m := v.tiles.encode(tw)
 	out = binary.AppendUvarint(out, uint64(len(m)))
 	out = append(out, m...)
+	if len(subtiles) > 0 {
+		sub := encodeSubtiles(subtiles, v.tiles.mode)
+		out = binary.AppendUvarint(out, uint64(len(sub)))
+		out = append(out, sub...)
+	}
 	var b []byte
-	if coded > 0 {
-		v.atlas = makeAtlas(v.atlas, frame, v.tiles.mode, tw, w, h)
+	hasAtlas := coded > 0 && (len(subtiles) == 0 || countSubtileCodes(v.tiles.mode, subtiles) > 0)
+	if hasAtlas {
+		if len(subtiles) > 0 {
+			v.atlas = makeSubtileAtlas(v.atlas, frame, v.tiles.mode, subtiles, tw, w, h)
+		} else {
+			v.atlas = makeAtlas(v.atlas, frame, v.tiles.mode, tw, w, h)
+		}
 		var err error
 		if b, err = v.Enc.encode(v.atlas, max(0, q-v.Drop), false, v.Enc.BlockChromaQ); err != nil {
 			return nil, err
@@ -401,19 +432,29 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	st := &BlockVideoStats
 	st.Frames, st.Tiles, st.Copies, st.Map, st.Atlas = st.Frames+1, st.Tiles+coded, st.Copies+copies, st.Map+len(m), st.Atlas+len(b)
+	if synced {
+		h, _ := v.Enc.Palette.header()
+		out = append(h, out...)
+	}
 	if err := d.Decode(out); err != nil {
 		return nil, err
 	}
 	for i, mode := range v.tiles.mode {
 		if mode != tileKeep {
 			x, y := (i%tw)*blockTile, (i/tw)*blockTile
-			v.saveSource(frame, x, y, min(w, x+blockTile), min(h, y+blockTile))
+			if s, ok := subtiles[i]; ok {
+				for j := range 4 {
+					if s[j].mode != tileKeep {
+						sx, sy := x+(j%2)*8, y+(j/2)*8
+						v.saveSource(frame, sx, sy, sx+8, sy+8)
+					}
+				}
+			} else {
+				v.saveSource(frame, x, y, min(w, x+blockTile), min(h, y+blockTile))
+			}
 		}
 	}
 	v.pushSourceRef()
-	if v.Enc.Palette != nil && v.Enc.Palette.ackMode {
-		out = v.Enc.Palette.wrapAcknowledgedPalette(out)
-	}
 	return out, nil
 }
 
@@ -513,19 +554,13 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	if len(data) < 1 {
 		return io.ErrUnexpectedEOF
 	}
-	if data[0] == 'K' || data[0] == 'C' {
-		if d.Dec.Palette == nil || !d.Dec.Palette.ackMode {
-			return fmt.Errorf("block video: acknowledged palette required")
+	if data[0] == palSyncTag {
+		// The palette learnt from acknowledged frames (block_palette_ack.go).
+		if d.Dec.Palette == nil || !d.Dec.Palette.sync.on {
+			return fmt.Errorf("block video: a palette frame without UseAcknowledgedPalette")
 		}
-		defs, inner, err := parseAcknowledgedPalette(data)
+		inner, err := d.Dec.Palette.receive(data)
 		if err != nil {
-			return err
-		}
-		_, n := binary.Uvarint(data[1:])
-		if err = d.Dec.Palette.seed(data[1+n]); err != nil {
-			return err
-		}
-		if err = d.Dec.Palette.installDefinitions(defs, false); err != nil {
 			return err
 		}
 		return d.Decode(inner)
@@ -538,7 +573,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	defer func() { d.Dec.BlockChromaBlur, d.Dec.blockVideo = keep, false }()
 	switch data[0] {
 	case blockVideoKey:
-		if d.Dec.Palette != nil && !d.Dec.Palette.ackMode {
+		if d.Dec.Palette != nil && !d.Dec.Palette.sync.on {
 			d.Dec.Palette.Reset()
 		}
 		im, err := d.Dec.Decode(data[1:], false)
@@ -556,7 +591,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.refs = d.refs[:0]
 		d.pushRef()
 		return nil
-	case blockVideoChange:
+	case blockVideoChange, blockVideoSubtiles:
 		if d.shown == nil {
 			return errBlockVideoNoKey
 		}
@@ -570,8 +605,22 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		if err := d.tiles.decode(m, tw); err != nil {
 			return err
 		}
+		rest := data[1+k+int(n):]
+		var subtiles map[int]videoSubtiles
+		if data[0] == blockVideoSubtiles {
+			size, nk := binary.Uvarint(rest)
+			if nk <= 0 || size > uint64(len(rest)-nk) {
+				return fmt.Errorf("block video: bad subtile data")
+			}
+			var err error
+			subtiles, err = decodeSubtiles(rest[nk:nk+int(size)], d.tiles.mode, d.w, d.h, tw)
+			if err != nil {
+				return err
+			}
+			rest = rest[nk+int(size):]
+		}
 		var im *image.RGBA
-		if rest := data[1+k+int(n):]; len(rest) > 0 {
+		if len(rest) > 0 {
 			pic := rest[1:]
 			switch rest[0] {
 			case atlasPlain:
@@ -589,6 +638,13 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 			}
 			d.lastAtlas = append(d.lastAtlas[:0], pic...)
 			d.LastBlock = d.lastAtlas
+		}
+		if data[0] == blockVideoSubtiles {
+			if err := d.applySubtiles(subtiles, im, tw); err != nil {
+				return err
+			}
+			d.pushRef()
+			return nil
 		}
 		// Copies take the frames as they were before this one's tiles.
 		slot := 0

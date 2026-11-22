@@ -149,3 +149,92 @@ func TestBlockVideoMatchesCameraReference(t *testing.T) {
 		t.Fatal("encoder and decoder differ")
 	}
 }
+
+func TestBlockVideoCameraReferenceBrightnessCopy(t *testing.T) {
+	enc := NewBlockVideoEncoder(NewEncoder())
+	dec := NewBlockVideoDecoder(NewDecoder())
+	enc.UseAcknowledgedPalette()
+	dec.UseAcknowledgedPalette()
+	first := image.NewYCbCr(image.Rect(0, 0, 128, 96), image.YCbCrSubsampleRatio444)
+	for y := 0; y < 96; y++ {
+		for x := 0; x < 128; x++ {
+			i := y*128 + x
+			first.Y[i] = byte(20 + (x*13+y*7+(x*y)%61)%190)
+			first.Cb[i] = byte(80 + (x*3)%90)
+			first.Cr[i] = byte(90 + (y*5)%90)
+		}
+	}
+	b, err := enc.EncodeLadder(first, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = dec.Decode(b); err != nil {
+		t.Fatal(err)
+	}
+	if err = enc.AcknowledgePaletteFrame(b); err != nil {
+		t.Fatal(err)
+	}
+	next := image.NewYCbCr(first.Rect, image.YCbCrSubsampleRatio444)
+	for y := 0; y < 96; y++ {
+		for x := 0; x < 128; x++ {
+			i := y*128 + x
+			j := y*128 + max(0, x-1)
+			next.Y[i] = byte(min(255, int(first.Y[j])+24))
+			next.Cb[i], next.Cr[i] = first.Cb[j], first.Cr[j]
+		}
+	}
+	const limit = 20 * 16 * 16
+	tx, ty := -1, -1
+	for yy := 0; yy < 6 && tx < 0; yy++ {
+		for xx := 0; xx < 8; xx++ {
+			d := &enc.dec
+			p := &d.refs[0]
+			dx, dy, ok := d.bestCopy(p, next, xx, yy, limit, true)
+			if ok {
+				continue
+			}
+			already := false
+			for _, s := range [2][2]int{{dx, dy}, {0, 0}} {
+				o := d.lumaOffset(p, next, xx, yy, s[0], s[1])
+				if o != 0 && d.tileMeanOff(p, next, xx, yy, s[0], s[1], o) <= limit {
+					already = true
+					break
+				}
+			}
+			if already {
+				continue
+			}
+			sx, sy, _ := d.bestCopy(&enc.sourceRefs[0], next, xx, yy, limit, true)
+			for _, s := range [2][2]int{{sx, sy}, {0, 0}} {
+				so := d.lumaOffset(&enc.sourceRefs[0], next, xx, yy, s[0], s[1])
+				if d.tileMeanOff(&enc.sourceRefs[0], next, xx, yy, s[0], s[1], so) > limit {
+					continue
+				}
+				o := d.lumaOffset(p, next, xx, yy, s[0], s[1])
+				if s[0] == 0 && s[1] == 0 && o == 0 {
+					continue
+				}
+				if d.tileMeanOff(p, next, xx, yy, s[0], s[1], o)*10 <= d.tileMean(next, xx, yy, 0, 0)*9 {
+					tx, ty = xx, yy
+					break
+				}
+			}
+		}
+	}
+	if tx < 0 {
+		t.Fatal("test did not find a source-reference brightness match")
+	}
+	b, err = enc.EncodeLadder(next, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) == 0 || enc.tiles.mode[ty*8+tx] != tileCopy || enc.tiles.off[ty*8+tx] == 0 {
+		t.Fatal("brightness-corrected tile not copied")
+	}
+	if err = dec.Decode(b); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(enc.Shown().Pix, dec.Picture().Pix) {
+		t.Fatal("decoder differs")
+	}
+}

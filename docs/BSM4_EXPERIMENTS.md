@@ -3923,3 +3923,48 @@ kept to 8x8 blocks: +6% (kodim23 q0 10.1 -> 10.7 KB). Seen in BabeCam:
 "the colour is bad and the files are larger" (the colour's step 32
 unchanged: skin between two Cr levels, patches of pink and orange).
 Rolled back, the branch kept.
+
+### Palettes of cells and groups for the block mode (2026-11-21/22, kept)
+
+The user's idea: the masks most met as a palette, an index instead of
+the mask. Counted from BabeCam and the recorded calls (block_cells.go,
+tests/tmp/celltrain). Built in (cells 4x4, 8x8 from the calls, by
+quality), exact masks only (nothing drawn changes), its flags and
+indices by adaptive models (methodPalette): pictures -1 to -11% (camera,
+Kodak), the decoding +5% (camera) to +19% (Kodak) once the palette was
+drawn as the blocks are, not by a pass over the payload (+51% / +156%
+with passes). Nearest-shape replacement (lossy) was dropped: the user
+wanted exact masks.
+
+Groups (fours and nines of 2x2, 4x4, 8x8 blocks): with a palette trained
+on one call and judged on the other they never pay at any index width
+(fours of 8x8 found 19% at 65536 slots); trained on the same call the
+large indices look good (+27 to +80%) but only by remembering the video.
+Learnt from the call itself, the decoder filling its own palette from
+what it decoded (nothing sent), they pay a little: on top of cells +0.1
+to +3 points of the masks' bits; single 2x2 masks never (14 shapes, 4
+bits). Index width grown by gain, not fixed.
+
+On block video (call2) the masks are 7-33% of the traffic: the palette
+-0.2% (q0) to -9.8% (q80) learnt from empty. With the user's explicit
+definitions (each slot announced with its mask, acknowledged) -1.7 to -5%
+at q40-q80, +1 to +2% at q0-q20; defining at the first meeting +20 to
++30% (every one-off mask paid its announcement). Replaced by the scheme
+kept (block_palette_ack.go): frames numbered, the receiver acknowledges
+them, both sides learn only from frames taken in order (acknowledged;
+not acknowledged within 16 frames: passed over, listed in later frames),
+no palette sent, keyframes keep it. Through losses of 3% and 10% of the
+frames and acknowledgements, acknowledgements 3 and 10 frames late, the
+receiver showed exactly the coder's picture after every frame (0 unlike,
+no reset). The ideal path: q0 +4.6%, q20 +3.1%, q40 -0.6%, q60 -3.9%, q80
+-3.0% (the headers' overhead at the low end: backlog 13).
+
+Split video: the user's camera comparison for choosing copies lost 1.1
+dB at the same size (q20 115 B 32.07 -> 30.98 dB): the copy looked like
+the camera but drew the decoded reference. Copies chosen by the decoded
+reference again (the same packets as before); the camera frame kept for
+skipping unchanged frames (SkipUnchanged, BabeCam). Block video (the
+user's): the change threshold by the camera at the last update and
+subtiles: at the same size +0.2 to +1 dB from 200 B a frame up, but the
+ladder's bottom moved up (q0 177 B 26.7 dB, was 16 B 19.1 dB) and by
+eye q0 after a head's motion leaves a halo and wrong colour (backlog 12).

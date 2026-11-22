@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"sort"
@@ -25,24 +26,25 @@ type blockNet struct {
 	lastKey  time.Duration
 	sentNow  int
 	pkts     []blockDgram // on the way, by arrival
-	requests []time.Duration
+	requests []blockReq
 	acks     []blockAck
 	sent     map[int][]byte
 
 	// the receiver
-	dec       *babe.BlockVideoDecoder
-	next      int  // the sequence number expected
-	broken    bool // a frame lost: frozen until a keyframe
-	askedAt   time.Duration
-	img       *image.RGBA
-	shownSrc  []byte
-	shownAt   time.Duration
-	sentPkts  int
-	lostPkts  int
-	keys      int
-	asks      int
-	frozen    int
-	delivered int
+	dec         *babe.BlockVideoDecoder
+	next        int  // the sequence number expected
+	broken      bool // a frame lost: frozen until a keyframe
+	paletteLost bool // the palette out of step: ask it started again
+	askedAt     time.Duration
+	img         *image.RGBA
+	shownSrc    []byte
+	shownAt     time.Duration
+	sentPkts    int
+	lostPkts    int
+	keys        int
+	asks        int
+	frozen      int
+	delivered   int
 }
 
 type blockDgram struct {
@@ -50,6 +52,13 @@ type blockDgram struct {
 	seq        int
 	data       []byte
 	src        []byte
+}
+
+// blockReq is a receiver's request for a keyframe, with the palette
+// started again when it lost step (babe.ErrPaletteSync).
+type blockReq struct {
+	at    time.Duration
+	reset bool
 }
 
 type blockAck struct {
@@ -86,7 +95,10 @@ func (n *blockNet) frame(frame *image.YCbCr, q int) (*image.RGBA, int, []byte, e
 		}
 	}
 	// The receiver's requests that have arrived: a keyframe next.
-	for len(n.requests) > 0 && n.requests[0] <= now {
+	for len(n.requests) > 0 && n.requests[0].at <= now {
+		if n.requests[0].reset {
+			n.enc.ResetPalette()
+		}
 		n.requests = n.requests[1:]
 		if now-n.lastKey > blockNetAsk/2 {
 			n.enc.ForceKeyframe()
@@ -97,7 +109,7 @@ func (n *blockNet) frame(frame *image.YCbCr, q int) (*image.RGBA, int, []byte, e
 		return nil, 0, nil, err
 	}
 	if b != nil {
-		if len(b) > 0 && (b[0] == 'k' || b[0] == 'K') {
+		if babe.BlockVideoKeyframe(b) {
 			n.lastKey = now
 			n.keys++
 		}
@@ -134,7 +146,7 @@ func (n *blockNet) receive(now time.Duration) {
 		if d.seq < n.next {
 			continue
 		}
-		key := len(d.data) > 0 && (d.data[0] == 'k' || d.data[0] == 'K')
+		key := babe.BlockVideoKeyframe(d.data)
 		if d.seq != n.next && !key {
 			n.broken = true
 		}
@@ -148,6 +160,7 @@ func (n *blockNet) receive(now time.Duration) {
 		if err := n.dec.Decode(d.data); err != nil {
 			n.broken = true
 			n.frozen++
+			n.paletteLost = n.paletteLost || errors.Is(err, babe.ErrPaletteSync)
 			continue
 		}
 		if at, ok := n.path.back(now); ok {
@@ -166,7 +179,8 @@ func (n *blockNet) receive(now time.Duration) {
 		n.askedAt = now
 		n.asks++
 		if at, ok := n.path.back(now); ok {
-			n.requests = append(n.requests, at)
+			n.requests = append(n.requests, blockReq{at, n.paletteLost})
+			n.paletteLost = false
 		}
 	}
 }

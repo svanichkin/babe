@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"image"
 	"testing"
 	"time"
@@ -33,5 +34,8 @@ func TestBlockNetAcknowledgedPaletteRecovery(t *testing.T) {
 	n.receive(now)
 	if n.img == nil || n.broken || n.keys < 2 {
 		t.Fatalf("stream did not recover: image=%v broken=%v keys=%d", n.img != nil, n.broken, n.keys)
+	}
+	if !bytes.Equal(n.img.Pix, n.enc.Shown().Pix) {
+		t.Fatal("receiver differs from sender after recovery")
 	}
 }

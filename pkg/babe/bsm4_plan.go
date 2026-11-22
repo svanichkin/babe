@@ -629,21 +629,12 @@ func (c *bsm3Coder) buildCopyStats(tx, ty int) {
 		c.copySat = new([3][65 * 65]uint32)
 	}
 	for p := 0; p < 1+len(c.joint); p++ {
-		src, ref := c.src, c.ch.comparisonRef()
+		src, ref := c.src, c.ch.ref
 		if p > 0 {
-			src, ref = c.joint[p-1].src, c.joint[p-1].ch.comparisonRef()
+			src, ref = c.joint[p-1].src, c.joint[p-1].ch.ref
 		}
 		copyTable(&c.copySat[p], src, ref, c.ch.w, c.ch.h, tx, ty, [2]int{})
 	}
-}
-
-// comparisonRef selects the camera reference for analysis, while drawing
-// always copies from the decoded reference.
-func (ch *bsm3Channel) comparisonRef() []byte {
-	if ch.sourceRef != nil {
-		return ch.sourceRef
-	}
-	return ch.ref
 }
 
 // bsm4StaticBits: a video tile copied whole for less distortion than this
@@ -670,7 +661,7 @@ func refAt(ref []byte, w, h, x, y int) byte {
 // and their copySatMV.
 func (c *bsm3Coder) searchMVs(tx, ty int) {
 	W, H := c.ch.w, c.ch.h
-	src, ref := c.src, c.ch.comparisonRef()
+	src, ref := c.src, c.ch.ref
 	sad := func(bx, by, bw, bh, dx, dy, step int) int {
 		return blockSAD(src, ref, W, H, bx, by, bw, bh, dx, dy, step)
 	}
@@ -822,9 +813,9 @@ func (c *bsm3Coder) buildCopySums(tx, ty int) {
 	}
 	W, H := c.ch.w, c.ch.h
 	sumTable(c.copySums[0], c.src, W, H, tx, ty, [2]int{})
-	sumTable(c.copySums[1], c.ch.comparisonRef(), W, H, tx, ty, [2]int{})
+	sumTable(c.copySums[1], c.ch.ref, W, H, tx, ty, [2]int{})
 	for m, mv := range c.planMVs {
-		sumTable(c.copySums[m+2], c.ch.comparisonRef(), W, H, tx, ty, mv)
+		sumTable(c.copySums[m+2], c.ch.ref, W, H, tx, ty, mv)
 	}
 }
 
@@ -852,9 +843,9 @@ func abs(v int) int {
 // buildCopyStatsMV fills copySatMV[m]: as copySat, the reference moved by mv.
 func (c *bsm3Coder) buildCopyStatsMV(m, tx, ty int, mv [2]int) {
 	for p := 0; p < 1+len(c.joint); p++ {
-		src, ref := c.src, c.ch.comparisonRef()
+		src, ref := c.src, c.ch.ref
 		if p > 0 {
-			src, ref = c.joint[p-1].src, c.joint[p-1].ch.comparisonRef()
+			src, ref = c.joint[p-1].src, c.joint[p-1].ch.ref
 		}
 		copyTable(&c.copySatMV[m][p], src, ref, c.ch.w, c.ch.h, tx, ty, mv)
 	}
