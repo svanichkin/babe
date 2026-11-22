@@ -4322,3 +4322,19 @@ within the project's 1% margin. Half-pel saved bytes on fractional motion,
 but increased encoding time on every moving scene at q30; on whole-pixel
 motion it also increased traffic. Both BabeCam switches and the `H` delta
 were removed. Split video again writes and reads only `K` and `D` frames.
+
+## Video copies' palette (split video, rolled back)
+
+Measured first (call3, 200 frames, q30 and q50, the copies' (shift, luma offset) from the coder's own log): 63 copies a frame at q30, 164 at q50; distinct triples 6.9 and 30.4 a frame; the zero copy (0, 0, 0) 80% and 61% of them; an LRU palette of 16 entries hits 95% and 80% of copies, of 64 entries 98% and 90%. Non-zero copies (about 39% at q50) hit about 48% with 16 entries and 75% with 64.
+
+Prototype: a palette of 16 (shift, luma offset) pairs per channel band, most recent first, learnt on both sides from the copies coded, kept across frames and emptied on keyframes; a copy's flag "in the palette" then its index, otherwise the old coding; index and flag models at the end of bsm3Models. Pictures identical to HEAD on all 120 delta frames at q30 and q50 (encoder and decoder hashes equal). Bytes, call3 60 frames: q30 6679 -> 6850 (+2.6%), q50 15503 -> 16511 (+6.5%). The flag on every copy costs more than the indices save: the zero copy is already cheap in the old coding, and the non-zero ones hit too rarely. Not timed. Rolled back (the palette needed a mutex: bands are coded in parallel).
+
+Left for later, untried: a palette for non-zero copies only, with the flag's context by the neighbour's copy.
+
+## Split video: the level palettes as the reference's (header mode 2)
+
+A change frame whose header and level palettes (which follow the header at a coarse level step, low q) are its reference's sends neither: header mode 2, the image from its checksum on less the palettes; the ring keeps each frame's palettes beside its header. call3, 300 frames: q10 12158 -> 11134 B (-8.4%, -3.4 B a frame; the palettes were the reference's in 128 of 299 change frames), q20 and q30 unchanged (no palettes there: level step under 16). Pictures identical to HEAD on all 900 frames (encoder planes and decoded pictures). Old decoders reject mode 2. Time (call3, 100 frames, q10, best of 5 a round, 16 rounds ABAB BABA AABB BBAA, load about 3): encoding best 207.4 -> 208.9 ms, median 210.9 -> 210.5 ms; decoding best 103.6 -> 103.3 ms, median 104.4 -> 104.3 ms: the same within noise. Split stills identical to HEAD (354 files, QS 10-95). Kept.
+
+## Split video: an H.264-like skip (analysis only)
+
+call3, 300 frames, from CopyLog: 43, 47, 62 copies a frame at q10, q20, q30; a shift equal to the neighbours' predicted one with offset 0 in 91.2%, 86.7%, 77.3% of copies, but with a shift other than 0 only 0.3%, 0.6%, 1.6% of copies: the skip candidates are the zero copies (92.3%, 88.4%, 80.4%), already cheap. A skip would save only their two flags; the copy flag stays. Not done.

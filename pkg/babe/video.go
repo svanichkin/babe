@@ -16,8 +16,9 @@ import (
 //
 // A frame is its type (videoKey, videoDelta), its number (two bytes), for a
 // change frame its reference's number (two bytes) and whether its image's
-// header is the reference's (0: the image follows from its checksum on; 1:
-// the whole image), then the BSM4 image (its header the picture's). The reference is the frame before unless the
+// header is the reference's (0: the image follows from its checksum on; 2:
+// its level palettes too, the image from its checksum on less them; 1: the
+// whole image), then the BSM4 image (its header the picture's). The reference is the frame before unless the
 // sender is told otherwise: after a loss the receiver asks to recover from
 // the newest frame it has (SplitVideoDecoder.LastGood, SplitVideoEncoder.RecoverFrom),
 // and may acknowledge every frame, so that each is coded against the newest
@@ -46,6 +47,7 @@ type videoFrame struct {
 	planes [3][]byte
 	source [3][]byte       // encoder: camera frame corresponding to this reference
 	head   [videoHead]byte // its image's header but the checksum
+	pal    []byte          // its image's level palettes (after the header)
 }
 
 // videoHead is how much of a frame's image header (bsm3HeaderSize less the
@@ -54,6 +56,28 @@ type videoFrame struct {
 // image from the checksum on (19 bytes fewer); else a 1 and the whole
 // image. On the call at q20 the headers were 20% of the bytes.
 const videoHead = bsm3HeaderSize - 4
+
+// videoPals is the length of an image's level palettes, which follow its
+// header (paletteChans; at low qualities, a coarse level step). A change
+// frame whose header and palettes are its reference's sends neither: on the
+// call at q20 they were up to 27 bytes a frame.
+func videoPals(img []byte) int {
+	if len(img) < bsm3HeaderSize {
+		return 0
+	}
+	var steps [3]int
+	for k := range steps {
+		steps[k] = int(img[16+k])
+	}
+	use := paletteChans(string(img[:4]), img[12], steps)
+	n := 0
+	for k := range use {
+		if use[k] {
+			n += paletteBytes(steps[k])
+		}
+	}
+	return min(n, len(img)-bsm3HeaderSize)
+}
 
 // videoRing is the frames kept: the last videoKeep, and the marks.
 type videoRing struct {
@@ -75,25 +99,28 @@ func keep(fs []videoFrame, n int, f videoFrame) []videoFrame {
 	return append(fs, f)
 }
 
-func (r *videoRing) put(id uint16, w, h int, p [3][]byte, head []byte) {
+// put keeps frame id: its planes, and its image's header and palettes.
+func (r *videoRing) put(id uint16, w, h int, p [3][]byte, img []byte) {
 	f := videoFrame{id: id, w: w, h: h, planes: p}
-	copy(f.head[:], head)
+	copy(f.head[:], img[:videoHead])
+	f.pal = append([]byte(nil), img[bsm3HeaderSize:bsm3HeaderSize+videoPals(img)]...)
 	r.f = keep(r.f, videoKeep, f)
 	if id%videoMarkEvery == 0 {
 		r.marks = keep(r.marks, videoMarks, f)
 	}
 }
 
-// head is frame id's image header but the checksum (false: not kept).
-func (r *videoRing) head(id uint16) ([videoHead]byte, bool) {
+// head is frame id's image header but the checksum, and its palettes
+// (false: not kept).
+func (r *videoRing) head(id uint16) ([videoHead]byte, []byte, bool) {
 	for _, fs := range [][]videoFrame{r.f, r.marks} {
 		for i := len(fs) - 1; i >= 0; i-- {
 			if fs[i].id == id {
-				return fs[i].head, true
+				return fs[i].head, fs[i].pal, true
 			}
 		}
 	}
-	return [videoHead]byte{}, false
+	return [videoHead]byte{}, nil, false
 }
 
 // get is frame id as a reference for a frame of w x h (false: not kept,
@@ -228,7 +255,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	if len(b) < bsm3HeaderSize {
 		return nil, nil, nil, nil, fmt.Errorf("video: a short image")
 	}
-	refHead, _ := v.ring.head(refID)
+	refHead, refPal, _ := v.ring.head(refID)
 	// The camera frame this reference stands for (SkipUnchanged's
 	// comparison): only when skipping.
 	var source [3][]byte
@@ -261,7 +288,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 			}
 		}
 	}
-	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, b[:videoHead])
+	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, b)
 	// The ring and its periodic marks share the same immutable source planes.
 	v.ring.f[len(v.ring.f)-1].source = source
 	if id%videoMarkEvery == 0 {
@@ -277,6 +304,10 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		head[0] = videoDelta
 		head = binary.BigEndian.AppendUint16(head, refID)
 		if string(b[:videoHead]) == string(refHead[:]) {
+			if n := videoPals(b); n > 0 && string(b[bsm3HeaderSize:bsm3HeaderSize+n]) == string(refPal) {
+				head = append(append(head, 2), b[videoHead:bsm3HeaderSize]...)
+				return append(head, b[bsm3HeaderSize+n:]...), y, cb, cr, nil
+			}
 			return append(append(head, 0), b[videoHead:]...), y, cb, cr, nil
 		}
 		head = append(head, 1)
@@ -363,11 +394,22 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 		}
 		switch img[0] {
 		case 0: // the header as the reference's
-			rh, ok := v.ring.head(refID)
+			rh, _, ok := v.ring.head(refID)
 			if !ok {
 				return 0, 0, nil, nil, nil, ErrVideoNoRef
 			}
 			img = append(append(make([]byte, 0, len(rh)+len(img)-1), rh[:]...), img[1:]...)
+		case 2: // the header and the level palettes as the reference's
+			rh, rp, ok := v.ring.head(refID)
+			if !ok {
+				return 0, 0, nil, nil, nil, ErrVideoNoRef
+			}
+			if len(img) < 1+4 {
+				return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
+			}
+			full := make([]byte, 0, len(rh)+len(rp)+len(img)-1)
+			full = append(append(full, rh[:]...), img[1:5]...)
+			img = append(append(full, rp...), img[5:]...)
 		case 1:
 			img = img[1:]
 		default:
@@ -390,6 +432,6 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 	if err != nil {
 		return 0, 0, nil, nil, nil, err
 	}
-	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, body[:videoHead])
+	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, body)
 	return w, h, y, cb, cr, nil
 }
