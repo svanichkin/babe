@@ -4144,3 +4144,34 @@ Above 50 the bytes grow 1.5-1.8 times at the same PSNR: its ceiling
 the frame): by eye at q0 cleaner than 10. BabeCam: the codec and the
 window's size remembered, the picture at most 1:1 a zoom (x1 x2 x3 on
 it) and smaller with the window.
+
+### Babe pts: what the traffic is, merging, the bare strips (2026-11-22, kept)
+
+The traffic by part (the coded bits by category, pts' stats; call2,
+thirds of 100 frames): the new views (JPEG) 62-85%, the shifts 11-30%,
+the kept / view / new flags 3-6%, the views' indices 1-3%. The points
+had multiplied (q0 99 at first, 684-980 later): moved apart, they left
+cells partly bare, filled by quarters, never joined again. Then, each
+on call1 and call2 (bytes a frame and luma PSNR, 300 frames):
+
+    q          before          unmerged       a move's penalty 0.5   born on any bare pixel   that, going at 90% covered
+    call1 0    1386 B 28.6     1388 B 28.6    1273 B 28.0            2528 B 29.2              2321 B 29.1
+    call1 20   2141 B 34.1     2153 B 34.1    2052 B 33.1            4213 B 37.2              3934 B 36.7
+    call1 50   2739 B 33.7     2673 B 33.7    2484 B 32.6            5219 B 38.1              5569 B 37.5
+    call2 0    1000 B 28.9     982 B 29.0     871 B 28.6             2127 B 29.9              1744 B 29.7
+    call2 20   1566 B 33.6     1595 B 33.6    1429 B 32.5            3843 B 36.5              3081 B 35.9
+    call2 50   2297 B 33.1     2303 B 33.1    2001 B 32.2            5363 B 37.6              5137 B 36.9
+
+Merging (four points of a size, a tight 2 x 2 moved alike, one twice
+the size, nothing sent): a draw, fewer points: kept. A move's penalty
+(where the area is flat it stays): as a lower q: not taken. Born only
+where a cell's centre was bare, points left strips of the frame before
+where they moved off: that was the ceiling of 33-34 dB. Born on any bare
+pixel 36.5-38 dB at twice the bytes, a point born over another's edge
+going the frame after (half its cells' centres taken) and coming again;
+going only when earlier points cover 90% of its pixels: -4…-20% of that
+at -0.3…-0.6 dB. By eye at q20 the face whole (before: cut at the brow,
+the eye, the chin): kept, against the rule of size (1.7-2.4 times at a
+q; at 34 dB ~3400 B against 2141 on call1), the user's choice. (Judged
+first on a Kodak picture panned whole: there no strips, the penalty and
+the births looked bad; a picture moved whole is no call.)
