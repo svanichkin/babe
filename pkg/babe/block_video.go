@@ -265,6 +265,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if err := d.Decode(out); err != nil {
 			return nil, err
 		}
+		clear(v.tiles.prev) // the map before: none after a keyframe
 		v.age = make([]uint16, d.tilesW*d.tilesH)
 		v.source.y = grow(v.source.y, w*h)
 		v.source.cb = grow(v.source.cb, w*h)
@@ -652,6 +653,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.LastBlock = d.lastAtlas
 		d.refs = d.refs[:0]
 		d.pushRef()
+		clear(d.tiles.prev) // the map before: none after a keyframe
 		return nil
 	case blockVideoChange, blockVideoSubtiles:
 		if d.shown == nil {
@@ -1160,7 +1162,7 @@ const (
 
 // tileMap is a change frame's tiles: each one's mode, a copy's shift and
 // luma offset. Range coded: whether it changed (its context the tiles left
-// and above), then whether a copy (its context the tile left), then a
+// and above and the tile in the map before), then whether a copy (its context the tile left), then a
 // copy's shift across and down (each in shiftUnit quarter pixels, a value of 0
 // to 2 shiftReach in
 // blockShiftBits bits; first, with BlockVideoRefs above 1, the kept
@@ -1172,11 +1174,15 @@ type tileMap struct {
 	shift [][2]int8
 	off   []int8 // a copy's luma offset (even, -copyOffsetMax to copyOffsetMax-2)
 	ref   []byte // the kept frame a copy comes from (0 the newest)
+	// prev is the modes of the map before (the last change frame's, both
+	// sides alike: a frame not sent codes none; a keyframe clears it).
+	prev []byte
 }
 
 func (t *tileMap) resize(n int) {
 	if len(t.mode) != n {
 		t.mode, t.shift, t.off, t.ref = make([]byte, n), make([][2]int8, n), make([]int8, n), make([]byte, n)
+		t.prev = make([]byte, n)
 	}
 }
 
@@ -1209,7 +1215,7 @@ var BlockVideoOffsets = true
 
 // tileModels are the map's probabilities.
 type tileModels struct {
-	changed [4]uint16
+	changed [8]uint16 // by the tiles left and above, and the one before
 	copy    [2]uint16
 	shift   [2][]uint16
 	hasOff  uint16
@@ -1223,6 +1229,9 @@ func newTileModels() *tileModels {
 	for i := range m.changed {
 		m.changed[i] = 1024
 	}
+	// A tile with nothing changed around it nor before it: about 2% of them
+	// change (call3), not half.
+	m.changed[0] = 2007
 	for i := range m.copy {
 		m.copy[i] = 1024
 	}
@@ -1247,6 +1256,9 @@ func (t *tileMap) ctx(i, tw int) (changed, copied int) {
 	}
 	if i >= tw && t.mode[i-tw] != tileKeep {
 		changed += 2
+	}
+	if t.prev[i] != tileKeep {
+		changed += 4
 	}
 	if i%tw > 0 && t.mode[i-1] == tileCopy {
 		copied = 1
@@ -1313,6 +1325,7 @@ func (t *tileMap) encode(tw int) []byte {
 			}
 		}
 	}
+	copy(t.prev, t.mode)
 	return e.finishShort()
 }
 
@@ -1408,7 +1421,11 @@ func (t *tileMap) decode(src []byte, tw int) error {
 			return r.err
 		}
 	}
-	return r.err
+	if r.err != nil {
+		return r.err
+	}
+	copy(t.prev, t.mode)
+	return nil
 }
 
 // VideoCopy is a change frame's copied tile: its place, shift (quarter
