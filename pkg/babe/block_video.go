@@ -1226,37 +1226,274 @@ func atlasDims(modes []byte, sub map[int]videoSubtiles, tw int) (int, int) {
 	return min(n, tw) * blockTile, (n + tw - 1) / tw * blockTile
 }
 
-// atlasStrip is an atlas's BRC2 picture without its magic, width and
-// height (aw x ah, the decoder's atlasDims): its block sizes and channel
-// mask, then the rest.
+// atlasStrip is an atlas's BRC2 picture without what the decoder knows or
+// can tell: no magic, width and height (aw x ah, the decoder's atlasDims);
+// its block sizes and channel mask; each channel's block count (uvarint) and
+// which of its five streams are not empty (5 bits) with each one's method
+// (3 bits, atlasMethods), in whole bytes; then the streams' sizes (uvarints:
+// the size unpacked, and for a packed stream the size stored), but the
+// last stream's size stored, which is what is left; then the streams.
 func atlasStrip(b []byte, aw, ah int) ([]byte, error) {
 	if len(b) < 6 || string(b[:4]) != compactMagic {
 		return nil, fmt.Errorf("block video: an atlas not BRC2")
 	}
 	pos := 6
-	var wh [2]uint64
-	for i := range wh {
+	uv := func() (int, error) {
 		v, k := binary.Uvarint(b[pos:])
-		if k <= 0 {
-			return nil, fmt.Errorf("block video: a bad atlas header")
+		if k <= 0 || v > maxPayloadSize {
+			return 0, fmt.Errorf("block video: a bad atlas")
 		}
-		wh[i], pos = v, pos+k
+		pos += k
+		return int(v), nil
 	}
-	if wh[0] != uint64(aw) || wh[1] != uint64(ah) {
-		return nil, fmt.Errorf("block video: an atlas of %dx%d, not %dx%d", wh[0], wh[1], aw, ah)
+	w, err := uv()
+	if err != nil {
+		return nil, err
 	}
-	return append([]byte{b[4], b[5]}, b[pos:]...), nil
+	h, err := uv()
+	if err != nil {
+		return nil, err
+	}
+	if w != aw || h != ah {
+		return nil, fmt.Errorf("block video: an atlas of %dx%d, not %dx%d", w, h, aw, ah)
+	}
+	nc := atlasChannels(b[5])
+	blocks := make([]int, nc)
+	streams := make([][5]atlasStream, nc)
+	for c := range nc {
+		if blocks[c], err = uv(); err != nil {
+			return nil, err
+		}
+		for k := range 5 {
+			st := &streams[c][k]
+			if st.size, err = uv(); err != nil {
+				return nil, err
+			}
+			if st.size == 0 {
+				continue
+			}
+			if pos >= len(b) {
+				return nil, fmt.Errorf("block video: a bad atlas")
+			}
+			st.method, st.stored = b[pos], st.size
+			pos++
+			if st.method != methodRaw {
+				if st.stored, err = uv(); err != nil {
+					return nil, err
+				}
+			}
+			if st.stored > len(b)-pos {
+				return nil, fmt.Errorf("block video: a bad atlas")
+			}
+			st.data = b[pos : pos+st.stored]
+			pos += st.stored
+		}
+	}
+	if pos != len(b) {
+		return nil, fmt.Errorf("block video: a bad atlas")
+	}
+	lastC, lastK := atlasLast(streams)
+	out := []byte{b[4], b[5]}
+	for c := range nc {
+		out = binary.AppendUvarint(out, uint64(blocks[c]))
+		var v uint32
+		nb := 5
+		for k := range 5 {
+			if streams[c][k].size > 0 {
+				v |= 1 << k
+			}
+		}
+		for k := range 5 {
+			if st := &streams[c][k]; st.size > 0 {
+				i := atlasMethodIndex(st.method)
+				if i < 0 {
+					return nil, fmt.Errorf("block video: an atlas stream's method %d not in atlasMethods", st.method)
+				}
+				v |= uint32(i) << nb
+				nb += 3
+			}
+		}
+		for i := 0; i < (nb+7)/8; i++ {
+			out = append(out, byte(v>>(8*i)))
+		}
+	}
+	for c := range nc {
+		for k := range 5 {
+			st := &streams[c][k]
+			if st.size == 0 {
+				continue
+			}
+			last := c == lastC && k == lastK
+			if st.method != methodRaw || !last {
+				out = binary.AppendUvarint(out, uint64(st.size))
+			}
+			if st.method != methodRaw && !last {
+				out = binary.AppendUvarint(out, uint64(st.stored))
+			}
+		}
+	}
+	for c := range nc {
+		for k := range 5 {
+			out = append(out, streams[c][k].data...)
+		}
+	}
+	return out, nil
 }
 
-// atlasRestore is atlasStrip undone.
+// atlasRestore is atlasStrip undone: the BRC2 picture.
 func atlasRestore(p []byte, aw, ah int) ([]byte, error) {
 	if len(p) < 2 || aw <= 0 || ah <= 0 {
 		return nil, fmt.Errorf("block video: a bad atlas")
 	}
+	bad := fmt.Errorf("block video: a bad atlas")
+	pos := 2
+	uv := func() (int, error) {
+		v, k := binary.Uvarint(p[pos:])
+		if k <= 0 || v > maxPayloadSize {
+			return 0, bad
+		}
+		pos += k
+		return int(v), nil
+	}
+	nc := atlasChannels(p[1])
+	blocks := make([]int, nc)
+	streams := make([][5]atlasStream, nc)
+	var err error
+	for c := range nc {
+		if blocks[c], err = uv(); err != nil {
+			return nil, err
+		}
+		if pos >= len(p) {
+			return nil, bad
+		}
+		present := int(p[pos] & 31)
+		nbytes := (5 + 3*bits.OnesCount(uint(present)) + 7) / 8
+		if pos+nbytes > len(p) {
+			return nil, bad
+		}
+		var v uint32
+		for i := range nbytes {
+			v |= uint32(p[pos+i]) << (8 * i)
+		}
+		pos += nbytes
+		nb := 5
+		for k := range 5 {
+			if present>>k&1 == 1 {
+				streams[c][k].on = true
+				streams[c][k].method = atlasMethods[v>>nb&7]
+				nb += 3
+			}
+		}
+	}
+	lastC, lastK := atlasLast(streams)
+	sum := 0
+	for c := range nc {
+		for k := range 5 {
+			st := &streams[c][k]
+			if !st.on {
+				continue
+			}
+			last := c == lastC && k == lastK
+			if st.method != methodRaw || !last {
+				if st.size, err = uv(); err != nil {
+					return nil, err
+				}
+				if st.size == 0 {
+					return nil, bad
+				}
+			}
+			st.stored = st.size
+			if st.method != methodRaw && !last {
+				if st.stored, err = uv(); err != nil {
+					return nil, err
+				}
+			}
+			if !last {
+				sum += st.stored
+			}
+		}
+	}
+	if lastC >= 0 {
+		st := &streams[lastC][lastK]
+		st.stored = len(p) - pos - sum
+		if st.stored <= 0 {
+			return nil, bad
+		}
+		if st.method == methodRaw {
+			st.size = st.stored
+		}
+	} else if pos != len(p) {
+		return nil, bad
+	}
 	out := append([]byte(compactMagic), p[0], p[1])
 	out = binary.AppendUvarint(out, uint64(aw))
 	out = binary.AppendUvarint(out, uint64(ah))
-	return append(out, p[2:]...), nil
+	for c := range nc {
+		out = binary.AppendUvarint(out, uint64(blocks[c]))
+		for k := range 5 {
+			st := &streams[c][k]
+			if !st.on {
+				out = append(out, 0)
+				continue
+			}
+			if st.stored > len(p)-pos {
+				return nil, bad
+			}
+			out = binary.AppendUvarint(out, uint64(st.size))
+			out = append(out, st.method)
+			if st.method != methodRaw {
+				out = binary.AppendUvarint(out, uint64(st.stored))
+			}
+			out = append(out, p[pos:pos+st.stored]...)
+			pos += st.stored
+		}
+	}
+	return out, nil
+}
+
+// atlasStream is a stream of an atlas's picture.
+type atlasStream struct {
+	on           bool
+	size, stored int
+	method       byte
+	data         []byte
+}
+
+// atlasMethods are the block streams' methods, an atlas's description
+// naming each in 3 bits.
+var atlasMethods = [8]byte{methodRaw, methodByteRange, methodContrastRange, methodCtxBits, methodCtxDelta, methodCtxMask, methodCtxRange, methodPalette}
+
+func atlasMethodIndex(m byte) int {
+	for i, x := range atlasMethods {
+		if x == m {
+			return i
+		}
+	}
+	return -1
+}
+
+// atlasChannels is how many channels a BRC2 channel mask names.
+func atlasChannels(mask byte) int {
+	n := 0
+	for _, f := range []byte{channelFlagY, channelFlagCb, channelFlagCr} {
+		if mask&f != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// atlasLast is the last stream not empty (-1, -1: none).
+func atlasLast(streams [][5]atlasStream) (int, int) {
+	lc, lk := -1, -1
+	for c := range streams {
+		for k := range 5 {
+			if streams[c][k].size > 0 || streams[c][k].on {
+				lc, lk = c, k
+			}
+		}
+	}
+	return lc, lk
 }
 
 func (t *tileMap) resize(n int) {
