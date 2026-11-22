@@ -17,7 +17,10 @@ import (
 // new view goes (JPEG without its header) and joins the palette. A point
 // whose area earlier points almost wholly cover goes; where the frame is left
 // uncovered (a pixel no area covers) points are born (a cell partly
-// covered, in its bare quarters).
+// covered, in its bare quarters). After a frame, neighbouring points kept
+// as moved with the same shift join into one (its area theirs, any shape:
+// a mask in its box; nothing sent); a joined point's 8 x 8s no longer
+// moving with it are dropped (a bit each, sent), the frame there bare.
 // Both sides do the same from what is sent.
 //
 // A frame: ptsMagic, the width and height (uvarints), the quality and
@@ -25,7 +28,7 @@ import (
 // point's content (kept as moved, a view of
 // its palette, a new view).
 
-const ptsMagic = "BP3"
+const ptsMagic = "BP5"
 
 // ptsJPEG is the new views' JPEG quality at any q (call2, 2026-11-22:
 // by q, 10 at q0 to 86 at q90, against 30 to 90 fixed: above 50 the
@@ -63,15 +66,20 @@ type ptsView struct {
 }
 
 type ptsPoint struct {
-	x, y   int // the area's top left
-	sz     int // its side
-	ox, oy int // before this frame's move
-	mx, my int // its last shift (the encoder's guess)
+	x, y   int      // the area's box's top left
+	bw, bh int      // the box
+	m      []uint64 // the area in its box (nil: all of it; points joined)
+	ox, oy int      // before this frame's move
+	mx, my int      // its last shift (the encoder's guess)
 	views  []ptsView
 	mode   int
 }
 
+// has is whether (i, j) of p's box is its area's.
+func (p *ptsPoint) has(i, j int) bool { return p.m == nil || expBit(p.m, j*p.bw+i) }
+
 type ptsModels struct {
+	carve  [2]bitModel // an 8 x 8 of a joined point dropped (by whether the one before was)
 	same   [2]bitModel // the shift as the point's before (by whether that one's was)
 	keep   [2]bitModel // the area as moved (by whether the point before's was)
 	view   [1]bitModel // a view of the palette (else a new one)
@@ -83,6 +91,7 @@ type ptsModels struct {
 
 func newPtsModels() *ptsModels {
 	m := &ptsModels{}
+	resetBitModels(m.carve[:])
 	resetBitModels(m.same[:])
 	resetBitModels(m.keep[:])
 	resetBitModels(m.view[:])
@@ -107,7 +116,7 @@ type ptsState struct {
 	ref        [3][]byte // the frame before's, the moves' source
 	pts        []ptsPoint
 	frame      int
-	masks      map[int][]uint64 // a whole sz x sz mask by sz
+	masks      map[int][]uint64 // a whole box's mask by its size
 	claimed    []bool           // the cover's cells (ptsMin) taken
 	covered    []bool           // the pixels an area covers
 	coders     expCoders
@@ -132,16 +141,17 @@ func (st *ptsState) start(w, h, smax int) {
 	st.img = image.NewRGBA(image.Rect(0, 0, w, h))
 }
 
-// mask is a whole sz x sz mask.
-func (st *ptsState) mask(sz int) []uint64 {
-	if m, ok := st.masks[sz]; ok {
+// mask is a whole w x h mask.
+func (st *ptsState) mask(w, h int) []uint64 {
+	k := w<<16 | h
+	if m, ok := st.masks[k]; ok {
 		return m
 	}
-	m := make([]uint64, (sz*sz+63)/64)
-	for i := 0; i < sz*sz; i++ {
+	m := make([]uint64, (w*h+63)/64)
+	for i := 0; i < w*h; i++ {
 		expSet(m, i)
 	}
-	st.masks[sz] = m
+	st.masks[k] = m
 	return m
 }
 
@@ -163,8 +173,8 @@ func (st *ptsState) cells(x, y, sz int, f func(k int)) {
 }
 
 // settle keeps the points whose areas earlier points do not almost wholly
-// cover (ptsGone of their pixels in the frame: those go), merges points
-// (merge), then covers what is bare: each cell (ptsMin) with a pixel no
+// cover (ptsGone of their pixels in the frame: those go), then covers
+// what is bare: each cell (ptsMin) with a pixel no
 // area covers is bare, each grid cell bare a new point, one partly bare
 // its bare quarters (while a quarter is ptsMin or more). The same on
 // both sides.
@@ -184,17 +194,22 @@ func (st *ptsState) settle() {
 		st.covered[i] = false
 	}
 	mark := func(p *ptsPoint) {
-		for y := max(0, p.y); y < min(st.h, p.y+p.sz); y++ {
-			for x := max(0, p.x); x < min(st.w, p.x+p.sz); x++ {
-				st.covered[y*st.w+x] = true
+		for y := max(0, p.y); y < min(st.h, p.y+p.bh); y++ {
+			for x := max(0, p.x); x < min(st.w, p.x+p.bw); x++ {
+				if p.has(x-p.x, y-p.y) {
+					st.covered[y*st.w+x] = true
+				}
 			}
 		}
 	}
 	live := st.pts[:0]
 	for _, p := range st.pts {
 		all, under := 0, 0
-		for y := max(0, p.y); y < min(st.h, p.y+p.sz); y++ {
-			for x := max(0, p.x); x < min(st.w, p.x+p.sz); x++ {
+		for y := max(0, p.y); y < min(st.h, p.y+p.bh); y++ {
+			for x := max(0, p.x); x < min(st.w, p.x+p.bw); x++ {
+				if !p.has(x-p.x, y-p.y) {
+					continue
+				}
 				all++
 				if st.covered[y*st.w+x] {
 					under++
@@ -208,7 +223,6 @@ func (st *ptsState) settle() {
 		live = append(live, p)
 	}
 	st.pts = live
-	st.merge()
 	// The cells bare: a pixel of theirs no area covers.
 	if len(st.claimed) != gw*gh {
 		st.claimed = make([]bool, gw*gh)
@@ -250,7 +264,7 @@ func (st *ptsState) settle() {
 			return
 		}
 		st.cells(x, y, sz, func(k int) { st.claimed[k] = true })
-		st.pts = append(st.pts, ptsPoint{x: x, y: y, sz: sz, ox: x, oy: y})
+		st.pts = append(st.pts, ptsPoint{x: x, y: y, bw: sz, bh: sz, ox: x, oy: y})
 	}
 	for y := 0; y < st.h; y += st.smax {
 		for x := 0; x < st.w; x += st.smax {
@@ -259,55 +273,110 @@ func (st *ptsState) settle() {
 	}
 }
 
-// merge makes four points of a size, a tight 2 x 2 moved alike this
-// frame, one of twice the size (at most the grid's step), its palette
-// new; again while any merge. What both sides know: nothing sent.
-func (st *ptsState) merge() {
-	for {
-		at := map[[3]int]int{}
-		for i, p := range st.pts {
-			at[[3]int{p.x, p.y, p.sz}] = i
+// join makes neighbouring points (their boxes touching) kept as moved
+// this frame with the same shift one: its area theirs together (a mask in
+// the box around them), in the place of the first, its palette new. What
+// both sides know: nothing sent. A joined point's 8 x 8s that move no
+// longer with it are dropped (sent: carve), the frame there bare again.
+func (st *ptsState) join() {
+	n := len(st.pts)
+	parent := make([]int, n)
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(i int) int {
+		for parent[i] != i {
+			parent[i] = parent[parent[i]]
+			i = parent[i]
 		}
-		gone := make([]bool, len(st.pts))
-		merged := false
-		for i := range st.pts {
-			p := &st.pts[i]
-			if gone[i] || 2*p.sz > st.smax {
+		return i
+	}
+	for i := 0; i < n; i++ {
+		a := &st.pts[i]
+		if a.mode != ptsKeep {
+			continue
+		}
+		for j := i + 1; j < n; j++ {
+			b := &st.pts[j]
+			if b.mode != ptsKeep || a.mx != b.mx || a.my != b.my ||
+				a.x > b.x+b.bw || b.x > a.x+a.bw || a.y > b.y+b.bh || b.y > a.y+a.bh {
 				continue
 			}
-			var ks [3]int
-			ok := true
-			for n, d := range [3][2]int{{p.sz, 0}, {0, p.sz}, {p.sz, p.sz}} {
-				k, found := at[[3]int{p.x + d[0], p.y + d[1], p.sz}]
-				if !found || k == i || gone[k] {
-					ok = false
-					break
-				}
-				if o := &st.pts[k]; o.sz != p.sz || o.mx != p.mx || o.my != p.my {
-					ok = false
-					break
-				}
-				ks[n] = k
+			if ra, rb := find(i), find(j); ra != rb {
+				parent[max(ra, rb)] = min(ra, rb)
 			}
-			if !ok {
+		}
+	}
+	box := map[int][4]int{}
+	count := map[int]int{}
+	for i := range st.pts {
+		r, p := find(i), &st.pts[i]
+		b, ok := box[r]
+		if !ok {
+			b = [4]int{p.x, p.y, p.x + p.bw, p.y + p.bh}
+		}
+		box[r] = [4]int{min(b[0], p.x), min(b[1], p.y), max(b[2], p.x+p.bw), max(b[3], p.y+p.bh)}
+		count[r]++
+	}
+	joined := map[int]*ptsPoint{}
+	live := make([]ptsPoint, 0, n)
+	for i := range st.pts {
+		r, p := find(i), st.pts[i]
+		if count[r] == 1 {
+			live = append(live, p)
+			continue
+		}
+		b := box[r]
+		if r == i {
+			bw, bh := b[2]-b[0], b[3]-b[1]
+			live = append(live, ptsPoint{x: b[0], y: b[1], bw: bw, bh: bh, m: make([]uint64, (bw*bh+63)/64), mx: p.mx, my: p.my, mode: ptsKeep})
+			joined[r] = &live[len(live)-1]
+		}
+	}
+	for i := range st.pts {
+		r, p := find(i), &st.pts[i]
+		q := joined[r]
+		if q == nil {
+			continue
+		}
+		for j := 0; j < p.bh; j++ {
+			for k := 0; k < p.bw; k++ {
+				if p.has(k, j) {
+					expSet(q.m, (p.y+j-q.y)*q.bw+p.x+k-q.x)
+				}
+			}
+		}
+	}
+	st.pts = live
+}
+
+// carve drops the 8 x 8s of joined point p (its box's) that drop says
+// (the encoder's: those moving no longer with it; sent).
+func (st *ptsState) carve(p *ptsPoint, drop func(bi, bj int) bool) {
+	if p.m == nil {
+		return
+	}
+	for bj := 0; bj < p.bh; bj += 8 {
+		for bi := 0; bi < p.bw; bi += 8 {
+			any := false
+			for j := bj; j < min(p.bh, bj+8) && !any; j++ {
+				for i := bi; i < min(p.bw, bi+8); i++ {
+					if p.has(i, j) {
+						any = true
+						break
+					}
+				}
+			}
+			if !any || !drop(bi, bj) {
 				continue
 			}
-			for _, k := range ks {
-				gone[k] = true
-			}
-			*p = ptsPoint{x: p.x, y: p.y, sz: 2 * p.sz, ox: p.ox, oy: p.oy, mx: p.mx, my: p.my}
-			merged = true
-		}
-		if !merged {
-			return
-		}
-		live := st.pts[:0]
-		for i, p := range st.pts {
-			if !gone[i] {
-				live = append(live, p)
+			for j := bj; j < min(p.bh, bj+8); j++ {
+				for i := bi; i < min(p.bw, bi+8); i++ {
+					k := j*p.bw + i
+					p.m[k>>6] &^= 1 << (k & 63)
+				}
 			}
 		}
-		st.pts = live
 	}
 }
 
@@ -321,22 +390,21 @@ func (st *ptsState) kept(p *ptsPoint, c, i, j int) byte {
 
 // paint draws p's area: as moved (view nil) or the view's pixels.
 func (st *ptsState) paint(p *ptsPoint, v *ptsView) {
-	s := p.sz
-	for j := 0; j < s; j++ {
+	for j := 0; j < p.bh; j++ {
 		y := p.y + j
 		if y < 0 || y >= st.h {
 			continue
 		}
-		for i := 0; i < s; i++ {
+		for i := 0; i < p.bw; i++ {
 			x := p.x + i
-			if x < 0 || x >= st.w {
+			if x < 0 || x >= st.w || !p.has(i, j) {
 				continue
 			}
 			for c := 0; c < 3; c++ {
 				if v == nil {
 					st.canvas[c][y*st.w+x] = st.kept(p, c, i, j)
 				} else {
-					st.canvas[c][y*st.w+x] = v.pix[c][j*s+i]
+					st.canvas[c][y*st.w+x] = v.pix[c][j*p.bw+i]
 				}
 			}
 		}
@@ -394,8 +462,12 @@ type PtsEncoder struct {
 	st   ptsState
 	full [3][]byte // the frame (4:4:4)
 	// Stats of the last frame: points, kept as moved, from their palette,
-	// new views; the views all the palettes hold.
-	Points, Kept, FromViews, New, Views int
+	// new views, the joined points' 8 x 8s dropped; the views all the
+	// palettes hold.
+	Points, Kept, FromViews, New, Carved, Views int
+	// Parts is the last frame's bytes by part (estimated from the coded
+	// bits): PtsShifts, PtsDropped, PtsFlags, PtsIndices, PtsNewViews.
+	Parts [5]float64
 	// JPEGQuality codes the new views at this JPEG quality (1-100; 0:
 	// ptsJPEG).
 	JPEGQuality int
@@ -412,18 +484,18 @@ type PtsDecoder struct {
 // lessens, within ptsR.
 func (v *PtsEncoder) shift(p *ptsPoint, pdx, pdy int) (int, int) {
 	st := &v.st
-	w, h, s := st.w, st.h, p.sz
+	w, h := st.w, st.h
 	cost := func(dx, dy int) float64 {
 		sad, n := 0, 0
-		for j := 0; j < s; j += 2 {
+		for j := 0; j < p.bh; j += 2 {
 			y := p.y + dy + j
 			if y < 0 || y >= h {
 				continue
 			}
 			sy := clampInt(p.y+j, 0, h-1) * w
-			for i := 0; i < s; i += 2 {
+			for i := 0; i < p.bw; i += 2 {
 				x := p.x + dx + i
-				if x < 0 || x >= w {
+				if x < 0 || x >= w || !p.has(i, j) {
 					continue
 				}
 				sad += absInt(int(st.ref[0][sy+clampInt(p.x+i, 0, w-1)]) - int(v.full[0][y*w+x]))
@@ -465,8 +537,28 @@ func (v *PtsEncoder) shift(p *ptsPoint, pdx, pdy int) (int, int) {
 	}
 }
 
+// The parts of PtsEncoder.Parts.
+const (
+	PtsShifts = iota
+	PtsDropped
+	PtsFlags
+	PtsIndices
+	PtsNewViews
+)
+
 // Encode codes frame at quality q (0-100).
 func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
+	// The parts counted (the coded bits' costs; the statistics' switch as
+	// it was after).
+	was, before := statsOn, statsBits
+	statsOn = true
+	defer func() {
+		for i, c := range [5]int{statPtsShift, statPtsCarve, statPtsKeep, statPtsIdx, statPtsView} {
+			v.Parts[i] = (statsBits[c] - before[c]) / 8
+		}
+		statsOn = was
+	}()
+	v.Carved = 0
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	st := &v.st
 	st.start(w, h, ptsStep(q))
@@ -510,28 +602,51 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		p.ox, p.oy = p.x, p.y
 		p.x, p.y = p.x+dx, p.y+dy
 	}
-	// The points left and the new.
-	st.settle()
-	// The contents.
 	same, near := expSame(q), expNear(q)
-	wasKeep := 0
-	v.Points, v.Kept, v.FromViews, v.New, v.Views = len(st.pts), 0, 0, 0, 0
 	px := func(x, y int) [3]byte {
 		i := clampInt(y, 0, h-1)*w + clampInt(x, 0, w-1)
 		return [3]byte{v.full[0][i], v.full[1][i], v.full[2][i]}
 	}
+	// The joined points' 8 x 8s moving no longer with them: dropped.
+	statsCat = statPtsCarve
+	wasCarve := 0
+	for k := range st.pts {
+		p := &st.pts[k]
+		st.carve(p, func(bi, bj int) bool {
+			d, n := 0, 0
+			for j := bj; j < min(p.bh, bj+8); j++ {
+				for i := bi; i < min(p.bw, bi+8); i++ {
+					if x, y := p.x+i, p.y+j; p.has(i, j) && x >= 0 && y >= 0 && x < w && y < h {
+						d += colDist([3]byte{st.kept(p, 0, i, j), st.kept(p, 1, i, j), st.kept(p, 2, i, j)}, px(x, y))
+						n++
+					}
+				}
+			}
+			drop := d > same*n
+			if drop {
+				v.Carved++
+			}
+			e.encode(&m.carve[wasCarve], b2u(drop))
+			wasCarve = int(b2u(drop))
+			return drop
+		})
+	}
+	// The points left and the new.
+	st.settle()
+	// The contents.
+	wasKeep := 0
+	v.Points, v.Kept, v.FromViews, v.New, v.Views = len(st.pts), 0, 0, 0, 0
 	// within is the area's difference from the frame (got: its pixel (i,
 	// j)) and whether every 8 x 8 of it is within tol (a pixel's mean): a
 	// small change (an eye's) is not lost in a large area's mean.
 	within := func(p *ptsPoint, got func(i, j int) [3]byte, tol int) (int, bool) {
-		s := p.sz
 		total, ok := 0, true
-		for bj := 0; bj < s; bj += 8 {
-			for bi := 0; bi < s; bi += 8 {
+		for bj := 0; bj < p.bh; bj += 8 {
+			for bi := 0; bi < p.bw; bi += 8 {
 				d, n := 0, 0
-				for j := bj; j < min(s, bj+8); j++ {
-					for i := bi; i < min(s, bi+8); i++ {
-						if x, y := p.x+i, p.y+j; x >= 0 && y >= 0 && x < w && y < h {
+				for j := bj; j < min(p.bh, bj+8); j++ {
+					for i := bi; i < min(p.bw, bi+8); i++ {
+						if x, y := p.x+i, p.y+j; p.has(i, j) && x >= 0 && y >= 0 && x < w && y < h {
 							d += colDist(got(i, j), px(x, y))
 							n++
 						}
@@ -547,7 +662,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	for k := range st.pts {
 		p := &st.pts[k]
-		s := p.sz
+		bw, bh := p.bw, p.bh
 		// As moved: within same of the frame?
 		_, keep := within(p, func(i, j int) [3]byte {
 			return [3]byte{st.kept(p, 0, i, j), st.kept(p, 1, i, j), st.kept(p, 2, i, j)}
@@ -566,7 +681,7 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		for vi := range p.views {
 			vw := &p.views[vi]
 			d, ok := within(p, func(i, j int) [3]byte {
-				return [3]byte{vw.pix[0][j*s+i], vw.pix[1][j*s+i], vw.pix[2][j*s+i]}
+				return [3]byte{vw.pix[0][j*bw+i], vw.pix[1][j*bw+i], vw.pix[2][j*bw+i]}
 			}, near)
 			if ok && (bv < 0 || d < bd) {
 				bv, bd = vi, d
@@ -589,15 +704,15 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		// A new view: the area's pixels (the frame's edge where off it).
 		var pix [3][]byte
 		for c := range pix {
-			pix[c] = make([]byte, s*s)
+			pix[c] = make([]byte, bw*bh)
 		}
-		for j := 0; j < s; j++ {
-			for i := 0; i < s; i++ {
+		for j := 0; j < bh; j++ {
+			for i := 0; i < bw; i++ {
 				c := px(p.x+i, p.y+j)
-				pix[0][j*s+i], pix[1][j*s+i], pix[2][j*s+i] = c[0], c[1], c[2]
+				pix[0][j*bw+i], pix[1][j*bw+i], pix[2][j*bw+i] = c[0], c[1], c[2]
 			}
 		}
-		body, err := st.coders.pack(s, s, st.mask(s), &pix, q, ExpJPEG)
+		body, err := st.coders.pack(bw, bh, st.mask(bw, bh), &pix, q, ExpJPEG)
 		if err != nil {
 			return nil, err
 		}
@@ -608,15 +723,16 @@ func (v *PtsEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		for _, c := range body {
 			expByte(e, nil, &m.jbyte, int(c))
 		}
-		im, err := st.coders.unpack(body, s, s, q, ExpJPEG)
+		im, err := st.coders.unpack(body, bw, bh, q, ExpJPEG)
 		if err != nil {
 			return nil, err
 		}
-		vi := st.addView(p, ptsView{pix: expGather(im, s, s, st.mask(s))})
+		vi := st.addView(p, ptsView{pix: expGather(im, bw, bh, st.mask(bw, bh))})
 		p.mode = ptsNew
 		v.New++
 		st.paint(p, &p.views[vi])
 	}
+	st.join()
 	for _, p := range st.pts {
 		v.Views += len(p.views)
 	}
@@ -684,11 +800,19 @@ func (v *PtsDecoder) Decode(data []byte) (*image.RGBA, error) {
 		pt.ox, pt.oy = pt.x, pt.y
 		pt.x, pt.y = pt.x+dx, pt.y+dy
 	}
+	wasCarve := 0
+	for k := range st.pts {
+		st.carve(&st.pts[k], func(bi, bj int) bool {
+			drop := d.decode(&m.carve[wasCarve]) == 1
+			wasCarve = int(b2u(drop))
+			return drop
+		})
+	}
 	st.settle()
 	wasKeep := 0
 	for k := range st.pts {
 		pt := &st.pts[k]
-		s := pt.sz
+		bw, bh := pt.bw, pt.bh
 		keep := d.decode(&m.keep[wasKeep]) == 1
 		wasKeep = int(b2u(keep))
 		if keep {
@@ -720,14 +844,15 @@ func (v *PtsDecoder) Decode(data []byte) (*image.RGBA, error) {
 		for i := range body {
 			body[i] = byte(expByte(nil, d, &m.jbyte, 0))
 		}
-		im, err := st.coders.unpack(body, s, s, q, ExpJPEG)
+		im, err := st.coders.unpack(body, bw, bh, q, ExpJPEG)
 		if err != nil {
 			return nil, err
 		}
-		vi := st.addView(pt, ptsView{pix: expGather(im, s, s, st.mask(s))})
+		vi := st.addView(pt, ptsView{pix: expGather(im, bw, bh, st.mask(bw, bh))})
 		pt.mode = ptsNew
 		st.paint(pt, &pt.views[vi])
 	}
+	st.join()
 	if err := d.err(); err != nil {
 		return nil, err
 	}
@@ -774,13 +899,27 @@ func (v *PtsDecoder) Outlined(k int) *image.RGBA {
 		case ptsNew:
 			c = [4]byte{255, 0, 255, 255}
 		}
-		for i := 0; i < p.sz*k; i++ {
-			set(p.x*k+i, p.y*k, c)
-			set(p.x*k, p.y*k+i, c)
+		// The area's edge: its pixels with a neighbour not its.
+		for j := 0; j < p.bh; j++ {
+			for i := 0; i < p.bw; i++ {
+				if !p.has(i, j) {
+					continue
+				}
+				if i == 0 || !p.has(i-1, j) {
+					for t := 0; t < k; t++ {
+						set((p.x+i)*k, (p.y+j)*k+t, c)
+					}
+				}
+				if j == 0 || !p.has(i, j-1) {
+					for t := 0; t < k; t++ {
+						set((p.x+i)*k+t, (p.y+j)*k, c)
+					}
+				}
+			}
 		}
 		for i := -1; i <= 1; i++ {
 			for j := -1; j <= 1; j++ {
-				set((p.x+p.sz/2)*k+i, (p.y+p.sz/2)*k+j, c)
+				set((p.x+p.bw/2)*k+i, (p.y+p.bh/2)*k+j, c)
 			}
 		}
 	}
