@@ -4277,3 +4277,48 @@ they were (the palette now the call's: nothing lost): 169 -> 112 -> 93 B
 a frame (~2.8 KB/s); the heaviest frames (~320 B) the eyes moving, the
 points still ~60 (the head turns more than it moves: 35 frames of 886
 with a point moved).
+
+## Split video: ranked shifts and half-pixel copies (2026-11-22, rolled back)
+
+Two independent experiments in BabeCam. RankMotion reordered only the used
+vectors after planning, by descending copy count, preserving search order
+on ties. HalfPel refined the best integer match on a moving tile and its
+quarters, adding at most five fractional candidates. All reference planes
+used rounded bilinear interpolation and edge replication. The experimental
+`H` delta signaled the units without changing the BSM4 image header; it
+was not enabled for existing Say peers.
+
+Functional check: synthetic mixed translations, partial tiles, ranked and
+unranked with identical reconstructed planes, a separate decoder and a
+recovery against an older frame.
+
+Synthetic check (not a camera recording):
+public Kodak 15 crop, 192×128 YCbCr 4:4:4, 48 frames per scene, q10/30/50.
+Sizes are codec payload including the key and all deltas, no transport. Y PSNR
+from the independent decoder's pooled squared error over every input frame,
+including repeats. BabeCam settings, no grain or text network, SkipUnchanged.
+Apple M3, Go 1.27.3, arm64, 8 logical CPUs, load before 3.21/7.21/10.35,
+after 3.66/7.11/10.26. Warm process; wall time of Encode only, including
+its local reconstruction and reference bookkeeping. Timed the first 12
+frames (including key) at q30. Two interleaved ABAB BABA AABB BBAA pairs,
+8 rounds per mode, best of 5 complete sequence runs per round. Raw results,
+best, median and all rounds: [CSV](benchmarks/video/split-motion-synthetic.csv).
+
+| q30: both off → both on | Total bytes / 48 frames | Median encode ms/frame | Best encode ms/frame | Δ Y PSNR |
+|---|---:|---:|---:|---:|
+| Still | 820 → 820 (47 skips) | 0.148 → 0.148 | 0.145 → 0.147 | 0.000 dB |
+| Whole-pixel pan | 2573 → 2631 (+2.25%) | 1.037 → 1.375 | 1.018 → 1.364 | +0.065 dB |
+| Half-pixel pan | 7081 → 5752 (−18.77%) | 1.100 → 1.460 | 1.089 → 1.434 | +0.319 dB |
+| Mixed local motion, ±2 luma noise | 4298 → 4180 (−2.75%) | 1.018 → 1.323 | 1.010 → 1.307 | +0.105 dB |
+
+Ranking alone: identical decoded pixels, at q30 0–0.21% fewer bytes,
+median times within 0.7%. Half-pel alone: +30–34% encode time on moving
+scenes. Both at q10/q50: whole-pixel pan +2.17/+2.43% bytes, half-pixel pan
+0/−37.28%, mixed +1.52/−17.02%. Per-scene conclusions only; not evidence of
+the savings on a call.
+
+**Decision: rolled back both experiments.** Ranking's byte savings were
+within the project's 1% margin. Half-pel saved bytes on fractional motion,
+but increased encoding time on every moving scene at q30; on whole-pixel
+motion it also increased traffic. Both BabeCam switches and the `H` delta
+were removed. Split video again writes and reads only `K` and `D` frames.
