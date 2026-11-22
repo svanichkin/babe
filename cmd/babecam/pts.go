@@ -25,7 +25,12 @@ type ptsVideo struct {
 	sum, last   [5]float64
 	frames, fps int
 	log         *os.File
+	sent        time.Time // when the last frame was coded
 }
+
+// ptsOneFps is the window's switch: the frames coded a second at most (the
+// picture between kept, nothing sent).
+var ptsOneFps bool
 
 // ptsLogPath is the frames' log: a line a frame (the time, q, the bytes,
 // by part, the points and what they were).
@@ -75,6 +80,10 @@ func (c *ptsVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, i
 			c.log, _ = os.OpenFile(ptsLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		}
 	}
+	if ptsOneFps && c.shown != nil && time.Since(c.sent) < time.Second {
+		return c.shown, 0, nil
+	}
+	c.sent = time.Now()
 	c.q, c.src = q, frame.Y
 	b, err := c.enc.Encode(frame, q)
 	if err != nil {

@@ -23,6 +23,7 @@ int uiQuality(void);
 int uiCodec(void);
 int uiNetwork(void);
 int uiGrain(void);
+int uiOneFps(void);
 int uiOutline(void);
 int uiScale(void);
 int uiFilter(void);
@@ -133,6 +134,7 @@ func capture(ctx context.Context, p *processor) {
 				p.setCodec(c)
 				cur, m = c, meter{}
 			}
+			ptsOneFps = C.uiOneFps() != 0
 			if o := (splitOpts{grain: C.uiGrain() != 0}); o != splitSwitches {
 				splitSwitches, m = o, meter{} // Babe split's switches: the counts anew
 			}

@@ -25,6 +25,7 @@ static atomic_int network = 0;
 static atomic_int filter = 0;
 static atomic_int glyphsOn = 0;
 static atomic_int grainOn = 0;
+static atomic_int oneFpsOn = 0;
 static atomic_int outlineOn = 0;
 static atomic_int glyphQuality = 50;
 
@@ -140,6 +141,12 @@ static void showQuality(int q) {
     grain.frame = NSMakeRect(410,112,200,22);
     grain.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:grain];
+    // Babe pts: one frame a second coded (the picture between kept).
+    NSButton *oneFps = [NSButton checkboxWithTitle:@"1 кадр в секунду (pts)" target:self action:@selector(oneFpsToggled:)];
+    oneFps.attributedTitle = [[NSAttributedString alloc] initWithString:@"1 кадр в секунду (pts)" attributes:@{NSForegroundColorAttributeName: NSColor.whiteColor}];
+    oneFps.frame = NSMakeRect(8,view.frame.size.height-30,200,22);
+    oneFps.autoresizingMask = NSViewMinYMargin;
+    [view addSubview:oneFps];
     // Babe exp: the shapes outlined (display only).
     NSButton *outline = [NSButton checkboxWithTitle:@"Обводка форм (exp)" target:self action:@selector(outlineToggled:)];
     outline.frame = NSMakeRect(600,112,200,22);
@@ -222,6 +229,9 @@ static void showQuality(int q) {
 - (void)outlineToggled:(NSButton *)sender {
     atomic_store(&outlineOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
+- (void)oneFpsToggled:(NSButton *)sender {
+    atomic_store(&oneFpsOn,sender.state == NSControlStateValueOn ? 1 : 0);
+}
 - (void)grainToggled:(NSButton *)sender {
     atomic_store(&grainOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
@@ -241,6 +251,7 @@ int uiQuality(void) { return atomic_load(&quality); }
 int uiCodec(void) { return atomic_load(&codec); }
 int uiNetwork(void) { return atomic_load(&network); }
 int uiGrain(void) { return atomic_load(&grainOn); }
+int uiOneFps(void) { return atomic_load(&oneFpsOn); }
 int uiOutline(void) { return atomic_load(&outlineOn); }
 int uiScale(void) { return atomic_load(&scalePct); }
 int uiFilter(void) { return atomic_load(&filter); }
