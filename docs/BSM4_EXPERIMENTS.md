@@ -4253,3 +4253,27 @@ at 37.6 dB SSIM 97.7% (q0 keeping too much). The tolerances (kept as
 moved, a part staying, a palette's view) now pts' own and steep at low q:
 ptsSame 40 at q0 (was 13), 26 at q20, 10 at q50, 1 at q100; ptsNear 1.5
 times. Not measured on the calls (not run); to judge in BabeCam.
+
+### Babe pts: everything back with the tolerances, bigger regions (2026-11-22, kept)
+
+With the steep tolerances (q0 40/60) the points without the 8 x 8s smeared
+the face (live): the 8 x 8s' content, a pixel coded once, the kept area
+winning, the still frame, and the call's palette of 8 x 8s (not
+committed before) back, the tolerances q0 25/37, q20 16/24, q50 7/10. The
+palette searched whole halved the frames a second: only the views seen
+near now, the 16 last used (hundreds had piled up at a place, the index
+8-9 bits). The live log at q10 (2874 frames): new, palette views and
+dropped 8 x 8s in 98% of the frames of a still camera, the shifts ten
+times more in the bursts: still points trembled with the noise. A point
+moves now only when the move lessens its difference by a tenth. On a new
+recording (the user, still, moving a little; 886 frames at 480 x 320,
+q10, the receiver always the coder's): everything joined into one or two
+points in the first frames (0-15 B), then the person moved a little, the
+one region (with the background) stayed, its face's edge 8 x 8s split
+off one by one, a hundred points by frame 40. The joined point's 8 x 8s
+split off now all one point with its own shift (each piece apart: still
+many on a face's edge), and neighbours with the same shift join whatever
+they were (the palette now the call's: nothing lost): 169 -> 112 -> 93 B
+a frame (~2.8 KB/s); the heaviest frames (~320 B) the eyes moving, the
+points still ~60 (the head turns more than it moves: 35 frames of 886
+with a point moved).

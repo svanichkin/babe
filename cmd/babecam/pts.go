@@ -38,7 +38,7 @@ func ptsLogPath() string {
 func (c *ptsVideo) name() string { return "Pts (видео, точки)" }
 
 // panel is the lines left of the picture: the last second's traffic by
-// part and the last frame's points.
+// part and the last frame's points and 8 x 8s.
 func (c *ptsVideo) panel() string {
 	if c.enc == nil {
 		return ""
@@ -49,11 +49,11 @@ func (c *ptsVideo) panel() string {
 		total += v
 	}
 	pct := func(v float64) float64 { return 100 * v / max(total, 1) }
-	return fmt.Sprintf("q%d, %d к/с\n\nЗа секунду, байт:\n  новые виды %6.0f %3.0f%%\n  сдвиги     %6.0f %3.0f%%\n  флаги      %6.0f %3.0f%%\n  отколы     %6.0f %3.0f%%\n  индексы    %6.0f %3.0f%%\n  всего      %6.0f\n\nКадр:\n  точек      %6d\n  перенесено %d\n  из палитры %d\n  новых      %d\n  8×8 откололось %d\n  видов в палитрах %d",
+	return fmt.Sprintf("q%d, %d к/с\n\nЗа секунду, байт:\n  новые 8×8  %6.0f %3.0f%%\n  сдвиги     %6.0f %3.0f%%\n  флаги      %6.0f %3.0f%%\n  отбросы    %6.0f %3.0f%%\n  индексы    %6.0f %3.0f%%\n  всего      %6.0f\n\nКадр:\n  точек      %6d\n  сдвинулось %6d\n  8×8 перенесено %d\n  8×8 из палитры %d\n  8×8 новых      %d\n  8×8 отброшено  %d\n  видов в палитрах %d",
 		c.q, c.fps,
 		l[babe.PtsNewViews], pct(l[babe.PtsNewViews]), l[babe.PtsShifts], pct(l[babe.PtsShifts]), l[babe.PtsFlags], pct(l[babe.PtsFlags]),
 		l[babe.PtsDropped], pct(l[babe.PtsDropped]), l[babe.PtsIndices], pct(l[babe.PtsIndices]), total,
-		c.enc.Points, c.enc.Kept, c.enc.FromViews, c.enc.New, c.enc.Carved, c.enc.Views)
+		c.enc.Points, c.enc.Moving, c.enc.Kept, c.enc.FromViews, c.enc.New, c.enc.Carved, c.enc.Views)
 }
 
 func (c *ptsVideo) source() []byte { return c.src }
@@ -93,9 +93,9 @@ func (c *ptsVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, i
 		c.last, c.sum, c.fps, c.frames, c.since = c.sum, [5]float64{}, c.frames, 0, now
 	}
 	if c.log != nil {
-		fmt.Fprintf(c.log, "%s q%d %d B: new views %.0f, shifts %.0f, flags %.0f, dropped %.0f, indices %.0f; points %d: kept %d, views %d, new %d; 8x8s split off %d\n",
+		fmt.Fprintf(c.log, "%s q%d %d B: new views %.0f, shifts %.0f, flags %.0f, dropped %.0f, indices %.0f; points %d (moved %d); 8x8s kept %d, views %d, new %d, dropped %d\n",
 			time.Now().Format("15:04:05.000"), q, len(b), p[babe.PtsNewViews], p[babe.PtsShifts], p[babe.PtsFlags], p[babe.PtsDropped], p[babe.PtsIndices],
-			c.enc.Points, c.enc.Kept, c.enc.FromViews, c.enc.New, c.enc.Carved)
+			c.enc.Points, c.enc.Moving, c.enc.Kept, c.enc.FromViews, c.enc.New, c.enc.Carved)
 	}
 	if c.shown == nil || c.shown.Rect != im.Rect {
 		c.shown = image.NewRGBA(im.Rect)
