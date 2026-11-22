@@ -4278,6 +4278,14 @@ a frame (~2.8 KB/s); the heaviest frames (~320 B) the eyes moving, the
 points still ~60 (the head turns more than it moves: 35 frames of 886
 with a point moved).
 
+## Video copies' palette (split video, rolled back)
+
+Measured first (call3, 200 frames, q30 and q50, the copies' (shift, luma offset) from the coder's own log): 63 copies a frame at q30, 164 at q50; distinct triples 6.9 and 30.4 a frame; the zero copy (0, 0, 0) 80% and 61% of them; an LRU palette of 16 entries hits 95% and 80% of copies, of 64 entries 98% and 90%. Non-zero copies (about 39% at q50) hit about 48% with 16 entries and 75% with 64.
+
+Prototype: a palette of 16 (shift, luma offset) pairs per channel band, most recent first, learnt on both sides from the copies coded, kept across frames and emptied on keyframes; a copy's flag "in the palette" then its index, otherwise the old coding; index and flag models at the end of bsm3Models. Pictures identical to HEAD on all 120 delta frames at q30 and q50 (encoder and decoder hashes equal). Bytes, call3 60 frames: q30 6679 -> 6850 (+2.6%), q50 15503 -> 16511 (+6.5%). The flag on every copy costs more than the indices save: the zero copy is already cheap in the old coding, and the non-zero ones hit too rarely. Not timed. Rolled back (the palette needed a mutex: bands are coded in parallel).
+
+Left for later, untried: a palette for non-zero copies only, with the flag's context by the neighbour's copy.
+
 ## Split video: ranked shifts and half-pixel copies (2026-11-22, rolled back)
 
 Two independent experiments in BabeCam. RankMotion reordered only the used
@@ -4323,13 +4331,24 @@ but increased encoding time on every moving scene at q30; on whole-pixel
 motion it also increased traffic. Both BabeCam switches and the `H` delta
 were removed. Split video again writes and reads only `K` and `D` frames.
 
-## Video copies' palette (split video, rolled back)
+## Pyr: a lossless recursive pixel dictionary (2026-11-22, experiment)
 
-Measured first (call3, 200 frames, q30 and q50, the copies' (shift, luma offset) from the coder's own log): 63 copies a frame at q30, 164 at q50; distinct triples 6.9 and 30.4 a frame; the zero copy (0, 0, 0) 80% and 61% of them; an LRU palette of 16 entries hits 95% and 80% of copies, of 64 entries 98% and 90%. Non-zero copies (about 39% at q50) hit about 48% with 16 entries and 75% with 64.
+Separate BabeCam mode, not a change to Exp, Pts or the Babe bitstream. First frame raw YCbCr 4:4:4. Recurrent aligned pairs become rules for the next frame; rules can themselves pair up, alternating horizontal and vertical joins through 8×8. At most 64 announcements per frame and 4096 immutable rules per stream; no eviction or motion prediction. Frames must arrive in order. The control uses the same packets, learning and raw fallback but stops at 2×1.
 
-Prototype: a palette of 16 (shift, luma offset) pairs per channel band, most recent first, learnt on both sides from the copies coded, kept across frames and emptied on keyframes; a copy's flag "in the palette" then its index, otherwise the old coding; index and flag models at the end of bsm3Models. Pictures identical to HEAD on all 120 delta frames at q30 and q50 (encoder and decoder hashes equal). Bytes, call3 60 frames: q30 6679 -> 6850 (+2.6%), q50 15503 -> 16511 (+6.5%). The flag on every copy costs more than the indices save: the zero copy is already cheap in the old coding, and the non-zero ones hit too rarely. Not timed. Rolled back (the palette needed a mutex: bands are coded in parallel).
+First 16 frames, fresh dictionaries, all headers and definitions included. `terminal.png` is a 320×240 viewport scrolled down one pixel per frame (not a screen recording); call3 is a local 480×320 recording. All decoded Y, Cb and Cr samples exact. Times below in ms/frame, best/median of eight rounds per mode, fastest of five sequence runs per round, ABAB BABA AABB BBAA, after warm-up. Load averages before/after: 3.42/4.95/5.18 and 3.30/4.90/5.16.
 
-Left for later, untried: a palette for non-zero copies only, with the flag's context by the neighbour's copy.
+| Input | Mode | Total bytes | Of which definitions | References above 2×1 | Encode best/median | Decode best/median |
+|---|---|---:|---:|---:|---:|---:|
+| Scrolling terminal | Flat | 1,413,311 | 5,544 | 0 | 0.390/0.402 | 0.157/0.161 |
+| Scrolling terminal | Recursive | 499,958 | 6,058 | 52,841 | 0.578/0.584 | 0.095/0.100 |
+| call3 | Flat | 3,648,306 | 6,720 | 0 | 1.200/1.219 | 0.313/0.318 |
+| call3 | Recursive | 2,119,649 | 6,612 | 79,320 | 1.475/1.493 | 0.201/0.206 |
+
+Recursion reduced total bytes on these clips and decoding took less time, at a cost in encoding time. This compares dictionary depth, not Pyr against Exp/Pts. Longer streams, scene changes and a full dictionary were not measured.
+
+### Pyr: still and uniform backgrounds
+
+The original codec sent a reference for every 8×8 tile even on a static background. An exactly uniform frame now takes 18 bytes (15-byte header and one YCbCr triple), and an exact repeat of any picture sends no packet. Only packets advance the sequence. Sparse changes can use a list of pixel skips and replacement triples; dense changes keep the original dictionary/raw path. Short forms postpone dictionary announcements. Equality is over all three active planes, excluding row padding; no threshold hides sensor noise. The functional check exercises these wire sizes, changes in chroma alone and resuming the dictionary. The earlier timing and size table predates this change.
 
 ## Split video: the level palettes as the reference's (header mode 2)
 

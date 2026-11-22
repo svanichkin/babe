@@ -37,6 +37,7 @@ func codecs() []codec {
 		&blockVideo{},
 		&expVideo{}, // Babe exp: coloured shapes (exp.go)
 		&ptsVideo{}, // Babe pts: points carrying their areas (pts.go)
+		&pyrVideo{}, // lossless video with a recursive block dictionary
 		newBabe("Block (фото)", false, false), // the block mode's own quality, no text cells below
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
