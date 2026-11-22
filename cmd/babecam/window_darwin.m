@@ -23,6 +23,7 @@ static atomic_int network = 0;
 static atomic_int filter = 0;
 static atomic_int glyphsOn = 0;
 static atomic_int grainOn = 0;
+static atomic_int outlineOn = 0;
 static atomic_int glyphQuality = 50;
 
 @interface BabeDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -120,6 +121,11 @@ static void showQuality(int q) {
     grain.frame = NSMakeRect(410,112,200,22);
     grain.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:grain];
+    // Babe exp: the shapes outlined (display only).
+    NSButton *outline = [NSButton checkboxWithTitle:@"Обводка форм (exp)" target:self action:@selector(outlineToggled:)];
+    outline.frame = NSMakeRect(600,112,200,22);
+    outline.autoresizingMask = NSViewMaxYMargin;
+    [root addSubview:outline];
 
     qualityLabel = [NSTextField labelWithString:@"Качество: 20"];
     qualityLabel.frame = NSMakeRect(300,48,110,22);
@@ -187,6 +193,9 @@ static void showQuality(int q) {
     scaleLabel.stringValue = [NSString stringWithFormat:@"Масштаб: %d%%",v];
     [[NSUserDefaults standardUserDefaults] setInteger:v forKey:@"scale"];
 }
+- (void)outlineToggled:(NSButton *)sender {
+    atomic_store(&outlineOn,sender.state == NSControlStateValueOn ? 1 : 0);
+}
 - (void)grainToggled:(NSButton *)sender {
     atomic_store(&grainOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
@@ -206,6 +215,7 @@ int uiQuality(void) { return atomic_load(&quality); }
 int uiCodec(void) { return atomic_load(&codec); }
 int uiNetwork(void) { return atomic_load(&network); }
 int uiGrain(void) { return atomic_load(&grainOn); }
+int uiOutline(void) { return atomic_load(&outlineOn); }
 int uiScale(void) { return atomic_load(&scalePct); }
 int uiFilter(void) { return atomic_load(&filter); }
 void uiAddFilter(const char *name) {

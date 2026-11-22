@@ -23,6 +23,7 @@ int uiQuality(void);
 int uiCodec(void);
 int uiNetwork(void);
 int uiGrain(void);
+int uiOutline(void);
 int uiScale(void);
 int uiFilter(void);
 void uiAddFilter(const char*);
@@ -201,6 +202,12 @@ func capture(ctx context.Context, p *processor) {
 			ssim, mse, measured := p.measure(im)
 			filterChoice = int(C.uiFilter())
 			im = filtered(im) // display only: measured before
+			if o, ok := p.codecs[p.cur].(interface{ outlined() *image.RGBA }); ok && C.uiOutline() != 0 {
+				if oi := o.outlined(); oi != nil {
+					im = oi
+					label += " · обводка"
+				}
+			}
 			if filterChoice > 0 && filterChoice < len(postFilters) {
 				label += " · " + postFilters[filterChoice].label
 			}

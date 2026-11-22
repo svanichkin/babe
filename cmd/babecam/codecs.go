@@ -35,6 +35,7 @@ func codecs() []codec {
 		&sayCodec{video: true},
 		&sayCodec{},
 		&blockVideo{},
+		&expVideo{}, // Babe exp: coloured shapes (exp.go)
 		newBabe("Block (фото)", false, false), // the block mode's own quality, no text cells below
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
