@@ -122,11 +122,12 @@ data collection are heavy: asked for before they run.
 
 ## Babe pts
 
-18. **Points placed smartly**, not on a grid (where the picture has
-    detail, larger areas where it is flat).
+18. **Points placed smartly.** A quarter tree by detail gave nothing on
+    a call; by features or by motion (groups) still to try.
 19. **Groups:** points moving alike as one, a shift and a palette shared.
 20. **q100:** lossless views (now half the points a new view a frame).
-21. **Speed:** the shifts' search is exhaustive (±8 px, every point).
+21. **The ceiling of ~33-34 dB** from q20 up (not JPEG's): the
+    tolerances, the moves' errors.
 
 ## Tidying
 
