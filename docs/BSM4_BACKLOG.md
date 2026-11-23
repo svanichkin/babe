@@ -72,14 +72,13 @@ data collection are heavy: asked for before they run.
     shared by a region, not a shift a tile: the neighbour's shift lost
     quality); the user's one tile for luma and colour together, as text's
     cells.
-14. **The chat mode above q60** (2026-11-23, the experiments). With the
-    colour by the palette or its differences and one Cb, Cr for a small
-    block's two tones chat is below the plain up to q70 on both calls,
-    at q80 +0.6% on call1 (-12% on call3) with a better colour; the cut
-    (BlockVideoChatBelow) now 83. Next: above q80 (q85-q100) measured,
-    the plain mode dropped if chat wins there too; Y and Cb, Cr coded apart; the palette's index cheaper. The
-    plain mode (if it stays at the top): its values by the block above
-    and left, their streams' models carried from atlas to atlas.
+14. **The chat mode at the top** (2026-11-23, the experiments). Chat
+    goes up to q82 (BlockVideoChatBelow 83); above it smaller but its
+    colour held at 44-46 dB by Cb and Cr in 5 bits (q95 -5.8 dB against
+    the plain). Left: its colour's step by q (finer at the top, 16 may
+    do at the bottom); Y and Cb, Cr coded apart. The plain mode (q83
+    up): its values by the block above and left, their streams' models
+    carried from atlas to atlas.
 30. **Cold tiles sent less often (the user's idea, 2026-11-23).** Every
     tile past the limit goes in the frame it changed in: background
     noise and slow light as urgent as the mouth. A tile changed in the
