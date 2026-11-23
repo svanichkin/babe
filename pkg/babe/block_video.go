@@ -199,15 +199,16 @@ type BlockVideoEncoder struct {
 	subAge      []uint16 // ages before choosing the 16x16 tiles
 	tiles       tileMap
 	moved       []bool // this frame's tiles that changed
-	// copied: the tiles last updated by a copy. Their source is the camera
-	// pixels the copy came from (saveCopied), not this frame's, so a copy
-	// that missed shows as a change in the frames after and is replaced (a
-	// copy then only within the limit, else the tile coded): a copy stands
-	// only until the exact tile comes.
-	copied []bool
-	near   []bool
-	atlas  *image.YCbCr
-	flate  videoFlate
+	// debt: the tiles last updated by a copy that missed by more than the
+	// limit (taken as better than holding). Such a tile is coded once it
+	// stands still (not moved): a loose copy stands only until the exact
+	// tile comes, and while the tile moves copies follow it cheaply. A copy
+	// within the limit is as exact as the video goes (half the limit put the
+	// camera's noise in debt: call3 q10 43 -> 100 B a frame).
+	debt  []bool
+	near  []bool
+	atlas *image.YCbCr
+	flate videoFlate
 }
 
 // NewBlockVideoEncoder codes with enc (the block mode: its ladder off).
@@ -274,7 +275,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 		v.tiles.restart() // the maps before: none after a keyframe
 		v.age = make([]uint16, d.tilesW*d.tilesH)
-		v.copied = make([]bool, d.tilesW*d.tilesH)
+		v.debt = make([]bool, d.tilesW*d.tilesH)
 		v.source.y = grow(v.source.y, w*h)
 		v.source.cb = grow(v.source.cb, w*h)
 		v.source.cr = grow(v.source.cr, w*h)
@@ -336,6 +337,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			}
 			v.tiles.mode[i] = tileKeep
 			switch {
+			case !v.moved[i] && v.debt[i]:
+				// Still now, but shown as a copy that missed: the exact tile.
+				v.debt[i] = false
 			case !v.moved[i]:
 				if v.age[i] < 1<<15 {
 					v.age[i]++
@@ -364,7 +368,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 						break
 					}
 				}
-				if !ok && !v.copied[i] {
+				if !ok {
 					// A decoded reference can miss a match because of quantization.
 					// Search camera references, then check the actual copy error.
 					held := d.tileMean(frame, tx, ty, 0, 0)
@@ -419,12 +423,14 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				}
 				if ok {
 					v.tiles.mode[i], v.tiles.shift[i], v.tiles.off[i], v.tiles.ref[i] = tileCopy, [2]int8{int8(dx), int8(dy)}, int8(off), byte(ref)
+					v.debt[i] = d.tileMeanOff(&d.refs[ref], frame, tx, ty, dx, dy, off) > l
 					copies++
 					v.age[i] = 0
 					continue
 				}
 			}
 			v.tiles.mode[i] = tileCode
+			v.debt[i] = false
 			coded++
 			v.age[i] = 0
 		}
@@ -499,29 +505,14 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if mode != tileKeep {
 			x, y := (i%tw)*blockTile, (i/tw)*blockTile
 			if s, ok := subtiles[i]; ok {
-				v.copied[i] = false
 				for j := range 4 {
-					sx, sy := x+(j%2)*8, y+(j/2)*8
-					switch s[j].mode {
-					case tileCopy:
-						x1, y1 := min(w, sx+8), min(h, sy+8)
-						if !v.saveCopied(sx, sy, x1, y1, int(s[j].shift[0]), int(s[j].shift[1]), int(s[j].off), int(s[j].ref)) {
-							v.saveSource(frame, sx, sy, x1, y1)
-						}
-						v.copied[i] = true
-					case tileCode:
-						v.saveSource(frame, sx, sy, min(w, sx+8), min(h, sy+8))
+					if s[j].mode != tileKeep {
+						sx, sy := x+(j%2)*8, y+(j/2)*8
+						v.saveSource(frame, sx, sy, sx+8, sy+8)
 					}
 				}
-			} else if mode == tileCopy {
-				x1, y1 := min(w, x+blockTile), min(h, y+blockTile)
-				if !v.saveCopied(x, y, x1, y1, int(v.tiles.shift[i][0]), int(v.tiles.shift[i][1]), int(v.tiles.off[i]), int(v.tiles.ref[i])) {
-					v.saveSource(frame, x, y, x1, y1)
-				}
-				v.copied[i] = true
 			} else {
 				v.saveSource(frame, x, y, min(w, x+blockTile), min(h, y+blockTile))
-				v.copied[i] = false
 			}
 		}
 	}
@@ -551,31 +542,6 @@ func (v *BlockVideoEncoder) saveSource(frame *image.YCbCr, x0, y0, x1, y1 int) {
 			v.source.y[i], v.source.cb[i], v.source.cr[i] = frame.Y[frame.YOffset(x, y)], frame.Cb[ci], frame.Cr[ci]
 		}
 	}
-}
-
-// saveCopied makes a copied area's source the camera pixels its copy came
-// from: the kept frame's source, shifted and its luma moved as the copy
-// (the frame shown but for the coding's quantizing). A copy that missed
-// then shows as a change in the frames after, the coding's own error does
-// not. False when that frame's source is not kept.
-func (v *BlockVideoEncoder) saveCopied(x0, y0, x1, y1, dx, dy, off, ref int) bool {
-	if ref >= len(v.sourceRefs) {
-		return false
-	}
-	p, w, n := &v.sourceRefs[ref], v.dec.w, x1-x0
-	for y := y0; y < y1; y++ {
-		i0 := y*w + x0
-		sy, scb, scr := v.source.y[i0:i0+n], v.source.cb[i0:i0+n], v.source.cr[i0:i0+n]
-		subRow(sy, p.y, w, x0, y, dx, dy)
-		subRow(scb, p.cb, w, x0, y, dx, dy)
-		subRow(scr, p.cr, w, x0, y, dx, dy)
-		if off != 0 {
-			for k, c := range sy {
-				sy[k] = videoClamp(int(c) + off)
-			}
-		}
-	}
-	return true
 }
 
 // videoPlanes is a frame shown in Y Cb Cr.
