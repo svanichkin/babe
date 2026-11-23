@@ -57,12 +57,6 @@ data collection are heavy: asked for before they run.
 
 ## Video
 
-12. **Block video's low end: q0 and q10 alike** (2026-11-23). The halo
-    behind a moving head and the colour off at q0 (2026-11-22) are not
-    seen any more on call1 and call2's crops (the chat mode's colours,
-    the refresh after a motion). The ladder gives q0-q10 the same block
-    q0 (hold 50 / 35 / 25): call1 q0 140 B a frame 25.45 dB, q10 151 B
-    25.68 dB; the bottom could be spread.
 14. **The chat mode at the top** (2026-11-23, the experiments). Chat
     goes up to q82 (BlockVideoChatBelow 83); above it smaller but its
     colour held at 44-46 dB by Cb and Cr in 5 bits (q95 -5.8 dB against
