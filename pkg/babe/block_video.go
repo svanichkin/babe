@@ -100,6 +100,10 @@ var BlockVideoHold = 25
 // maps' bytes, the atlases' bytes.
 var BlockVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 
+// BlockVideoQuiet: with no tile moving, only every this many frames are
+// decided (the others send nothing); 0 or 1: each.
+var BlockVideoQuiet = 3
+
 // BlockTileLog (nil: off; for tests) is told each tile a change frame
 // sends: its index, a copy or coded, the frames it has stood still, moving
 // now, its difference from the camera before (as the limit's), the limit,
@@ -270,6 +274,9 @@ type BlockVideoEncoder struct {
 	refreshOff bool
 	// NoRefresh: no refresh after a motion (BabeCam's comparison).
 	NoRefresh bool
+
+	// quiet: the frames since one with a tile moving (BlockVideoQuiet).
+	quiet int
 	// debt: the tiles last updated by a copy that missed by more than the
 	// limit (taken as better than holding). Such a tile is coded once it
 	// stands still (not moved): a loose copy stands only until the exact
@@ -410,6 +417,15 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 	}
 	v.keepCamera(det)
+	// A quiet frame (no tile moving) decides only every BlockVideoQuiet-th:
+	// the noise's small changes of still tiles gathered into one packet.
+	if BlockVideoQuiet > 1 {
+		if slices.Contains(v.moving, true) {
+			v.quiet = 0
+		} else if v.quiet++; v.quiet%BlockVideoQuiet != 0 {
+			return nil, nil
+		}
+	}
 	for i := range v.moved {
 		l := limit
 		if v.age[i] >= blockVideoAge {
