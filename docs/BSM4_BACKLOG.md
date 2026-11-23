@@ -64,25 +64,6 @@ data collection are heavy: asked for before they run.
     finer at the top (16 at the bottom tried: no bytes, colour lost). The plain mode (the
     ladder's q85 up): its values by the block above and left, their
     streams' models carried from atlas to atlas.
-9. **A dictionary of blocks learnt from the stream (the user's idea).**
-   The first frames go as pixels; both sides count which pixels come
-   joined in which order and build the same pyramid of joins from what
-   was sent (a 2D LZ78/LZW, the shapes growing), so no dictionary is
-   sent, only indices; after each change of the statistics the palette of
-   the most used blocks is refined and its blocks grown in shape and
-   size; the decoder draws the frame from them. Strong on screens, UI,
-   text, pixel art (repeated patterns, hard edges). To solve: a camera's
-   noise (no two blocks the same: match within a threshold, or code the
-   difference from the neighbours or the frame before); tiling (shapes
-   that leave holes: grow only by joining neighbours across or down, or
-   by a quadtree); search (the largest block that fits: a trie or a hash,
-   the dictionary bounded, the least used evicted). A first step done
-   (2026-11-22): the adaptive palette of cells and groups
-   (block_palette.go, block_palette_ack.go). Pyr (internal/pyr) is this
-   idea as a lossless video: see ## Pyr. For block video counted
-   (2026-11-23): a past shown tile within the limit for at most 1-2% of
-   the bytes at q10, nothing above: not for block.
-
 ## Say
 
 11. **Text's "cell as the left" flag (third_party/saycodec frames.go,
