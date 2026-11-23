@@ -182,6 +182,7 @@ type SplitVideoEncoder struct {
 	// its last refresh; the copy-only mask of a refresh.
 	camY        []byte
 	still       []uint16
+	run         []uint16 // the frames in a row moving
 	rough       []bool
 	mask        []bool
 	lastRefresh bool
@@ -202,6 +203,10 @@ var (
 	SplitVideoStill        = 3
 )
 
+// SplitVideoMoveRun: a tile is refreshed after it has moved this many
+// frames in a row.
+var SplitVideoMoveRun = 3
+
 // SplitVideoMoveMean: a tile moves when one of its 8 x 8s' luma differs
 // from the camera's frame before by more than this a pixel on average.
 var SplitVideoMoveMean = 4
@@ -213,7 +218,7 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	tw, th := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
 	if len(v.still) != tw*th || len(v.camY) != w*h {
-		v.still, v.rough, v.mask = make([]uint16, tw*th), make([]bool, tw*th), make([]bool, tw*th)
+		v.still, v.run, v.rough, v.mask = make([]uint16, tw*th), make([]uint16, tw*th), make([]bool, tw*th), make([]bool, tw*th)
 		v.camY = make([]byte, w*h)
 		for y := 0; y < h; y++ {
 			copy(v.camY[y*w:(y+1)*w], frame.Y[frame.YOffset(0, y):])
@@ -239,9 +244,18 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 			}
 		}
 		if moving {
-			v.still[t], v.rough[t], any = 0, true, true
-		} else if v.still[t] < 1<<15 {
-			v.still[t]++
+			v.still[t], any = 0, true
+			if v.run[t] < 1<<15 {
+				v.run[t]++
+			}
+			// Rough once it has moved SplitVideoMoveRun frames in a row (a
+			// small stir of a still person refreshes nothing).
+			v.rough[t] = v.rough[t] || int(v.run[t]) >= SplitVideoMoveRun
+		} else {
+			v.run[t] = 0
+			if v.still[t] < 1<<15 {
+				v.still[t]++
+			}
 		}
 	}
 	for y := 0; y < h; y++ {
