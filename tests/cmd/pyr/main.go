@@ -53,17 +53,24 @@ func check() {
 		e, d := pyr.Encoder{Flat: flat}, pyr.Decoder{}
 		for _, rect := range []image.Rectangle{image.Rect(1, 2, 24, 21), image.Rect(4, 4, 20, 20), image.Rect(3, 2, 4, 3)} {
 			im := f.SubImage(rect).(*image.YCbCr)
-			for i := range 10 {
-				// Moving stripe across the top, not an exact repeat or sparse patch.
+			for i := range 20 {
+				// Moving stripe across the top, not an exact repeat or sparse patch;
+				// the colour alternating every frame, so that every tile differs
+				// from the picture before (modeTiles codes only those) yet repeats.
 				for x := range rect.Dx() {
 					im.Y[x] = byte(i + x)
+				}
+				for y := range rect.Dy() {
+					for x := range rect.Dx() {
+						im.Cb[y*im.CStride+x] = byte(90 + (rect.Min.X+x)%2 + i%2)
+					}
 				}
 				p, err := e.Encode(im)
 				must(err)
 				if i == 0 && (!(e.Stats.Raw || e.Stats.Solid) || e.Stats.Rules != 0) {
 					panic("did not start from raw pixels")
 				}
-				if i == 9 && rect.Dx() > 1 {
+				if i == 19 && rect.Dx() > 1 {
 					if flat && e.Stats.Refs[0] == 0 {
 						panic("no pair references")
 					}
