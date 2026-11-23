@@ -1769,10 +1769,11 @@ const copyOffsetMax = 32
 var BlockVideoCopyTolerance = 5
 
 // BlockVideoChatBelow: with Chat, the video's qualities below this go as
-// the chat mode (EncodeLadder). On the call: q0 190 B a frame against 233,
-// RGB +1.2 dB; q20 255 B against 296; q40 421 B against 464; q60 the same;
-// q80 +34% (small blocks, many colours).
-var BlockVideoChatBelow = 60
+// the chat mode (EncodeLadder), the ladder's q78-q82 step the last. Chat
+// against the plain (2026-11-23, 300 frames): call1 q50 -26%, q60 -21%,
+// q70 -6%, q80 +0.6%; call3 -21%, -30%, -22%, -12%; its colour's PSNR
+// above the plain's at each. Above q80 not measured.
+var BlockVideoChatBelow = 83
 
 // BlockVideoSubtilesBelow: the video's qualities below this split changed
 // tiles into 8x8 subtiles (EncodeLadder). Above, the subtiles' map costs
