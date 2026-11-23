@@ -1274,11 +1274,16 @@ func (d *BlockVideoDecoder) tileMeanWhole(p *videoPlanes, frame *image.YCbCr, tx
 	x0, y0 := tx*blockTile, ty*blockTile
 	x1, y1 := min(d.w, x0+blockTile), min(d.h, y0+blockTile)
 	n, s := x1-x0, 0
-	if off == 0 && n%16 == 0 && n <= 64 {
-		// Whole rows of 16: the SIMD sums (sadRows).
+	if n%16 == 0 && n <= 64 {
+		// Whole rows of 16: the SIMD sums (sadRows; the luma moved by off
+		// sadOffRows).
 		o, r := y0*d.w+x0, (y0+dy)*d.w+x0+dx
-		s = sadRows(frame.Y[o:], p.y[r:], d.w, n, y1-y0) + sadRows(frame.Cb[o:], p.cb[r:], d.w, n, y1-y0) +
-			sadRows(frame.Cr[o:], p.cr[r:], d.w, n, y1-y0)
+		if off == 0 {
+			s = sadRows(frame.Y[o:], p.y[r:], d.w, n, y1-y0)
+		} else {
+			s = sadOffRows(frame.Y[o:], p.y[r:], d.w, n, y1-y0, off)
+		}
+		s += sadRows(frame.Cb[o:], p.cb[r:], d.w, n, y1-y0) + sadRows(frame.Cr[o:], p.cr[r:], d.w, n, y1-y0)
 		return s * blockTile * blockTile / ((x1 - x0) * (y1 - y0))
 	}
 	for y := y0; y < y1; y++ {
@@ -1303,8 +1308,13 @@ func (d *BlockVideoDecoder) tileMeanWhole(p *videoPlanes, frame *image.YCbCr, tx
 func (d *BlockVideoDecoder) lumaOffset(p *videoPlanes, frame *image.YCbCr, tx, ty, dx, dy int) int {
 	x0, y0 := tx*blockTile, ty*blockTile
 	x1, y1 := min(d.w, x0+blockTile), min(d.h, y0+blockTile)
-	s := 0
-	for y := y0; y < y1; y++ {
+	s, end := 0, y1
+	if n := x1 - x0; dx&3 == 0 && dy&3 == 0 && n%16 == 0 && n <= 64 && frame.YStride == d.w && frame.Rect.Min == (image.Point{}) {
+		// A whole-pixel shift, whole rows of 16: the SIMD sums.
+		s = sumRows(frame.Y[y0*d.w+x0:], d.w, n, y1-y0) - sumRows(p.y[(y0+dy>>2)*d.w+x0+dx>>2:], d.w, n, y1-y0)
+		end = y0 // the rows done
+	}
+	for y := y0; y < end; y++ {
 		if dx&3 == 0 && dy&3 == 0 {
 			// A whole-pixel shift: the rows directly.
 			fy := frame.Y[frame.YOffset(x0, y):][:x1-x0]

@@ -151,6 +151,31 @@ func blockSAD(src, ref []byte, W, H, bx, by, bw, bh, dx, dy, rowStep int) int {
 	return s
 }
 
+func sadOffRowsGo(a, b []byte, stride, w, rows, off int) int {
+	s := 0
+	for r := range rows {
+		ra, rb := a[r*stride:r*stride+w], b[r*stride:r*stride+w]
+		for i, v := range ra {
+			d := int(v) - max(0, min(255, int(rb[i])+off))
+			if d < 0 {
+				d = -d
+			}
+			s += d
+		}
+	}
+	return s
+}
+
+func sumRowsGo(a []byte, stride, w, rows int) int {
+	s := 0
+	for r := range rows {
+		for _, v := range a[r*stride : r*stride+w] {
+			s += int(v)
+		}
+	}
+	return s
+}
+
 func sadRowsGo(a, b []byte, stride, w, rows int) int {
 	s := 0
 	for r := range rows {

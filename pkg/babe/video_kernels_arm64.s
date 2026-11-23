@@ -141,3 +141,110 @@ sumchunk:
 	BNE	sumrow
 sumdone:
 	RET
+
+// func sadOffNEON(a, b *byte, stride, n16, rows, off int) uint32
+// The sum of |a - (b + off)| (b + off clamped to 0-255, off within
+// -255..255) over rows rows of n16*16 bytes, stride apart; n16*rows at most
+// 256. The clamped add as min/max: b + min(off, 255 - b), or
+// max(b, -off) + off.
+TEXT ·sadOffNEON(SB), NOSPLIT, $0-52
+	MOVD	a+0(FP), R0
+	MOVD	b+8(FP), R1
+	MOVD	stride+16(FP), R2
+	MOVD	n16+24(FP), R3
+	MOVD	rows+32(FP), R4
+	MOVD	off+40(FP), R10
+	VEOR	V20.B16, V20.B16, V20.B16
+	VEOR	V21.B16, V21.B16, V21.B16
+	MOVD	$255, R11
+	VDUP	R11, V6.B16 // all ones
+	CBZ	R4, sodone
+	CBZ	R3, sodone
+	TBNZ	$63, R10, soneg
+	VDUP	R10, V5.B16
+sorow:
+	MOVD	R0, R5
+	MOVD	R1, R6
+	MOVD	R3, R7
+sochunk:
+	VLD1.P	16(R5), [V0.B16]
+	VLD1.P	16(R6), [V1.B16]
+	VEOR	V6.B16, V1.B16, V4.B16 // 255 - b
+	VUMIN	V5.B16, V4.B16, V4.B16
+	VADD	V4.B16, V1.B16, V1.B16
+	VUMAX	V0.B16, V1.B16, V2.B16
+	VUMIN	V0.B16, V1.B16, V3.B16
+	VSUB	V3.B16, V2.B16, V2.B16
+	VUADDW	V2.B8, V20.H8, V20.H8
+	VUADDW2	V2.B16, V21.H8, V21.H8
+	SUBS	$1, R7, R7
+	BNE	sochunk
+	ADD	R2, R0, R0
+	ADD	R2, R1, R1
+	SUBS	$1, R4, R4
+	BNE	sorow
+	B	sodone
+soneg:
+	NEG	R10, R10
+	VDUP	R10, V5.B16
+sonrow:
+	MOVD	R0, R5
+	MOVD	R1, R6
+	MOVD	R3, R7
+sonchunk:
+	VLD1.P	16(R5), [V0.B16]
+	VLD1.P	16(R6), [V1.B16]
+	VUMAX	V5.B16, V1.B16, V1.B16
+	VSUB	V5.B16, V1.B16, V1.B16
+	VUMAX	V0.B16, V1.B16, V2.B16
+	VUMIN	V0.B16, V1.B16, V3.B16
+	VSUB	V3.B16, V2.B16, V2.B16
+	VUADDW	V2.B8, V20.H8, V20.H8
+	VUADDW2	V2.B16, V21.H8, V21.H8
+	SUBS	$1, R7, R7
+	BNE	sonchunk
+	ADD	R2, R0, R0
+	ADD	R2, R1, R1
+	SUBS	$1, R4, R4
+	BNE	sonrow
+sodone:
+	VUADDLV	V20.H8, V22
+	VUADDLV	V21.H8, V23
+	VMOV	V22.S[0], R8
+	VMOV	V23.S[0], R9
+	ADD	R9, R8, R8
+	MOVW	R8, ret+48(FP)
+	RET
+
+// func sumNEON(a *byte, stride, n16, rows int) uint32
+// The sum of the bytes of rows rows of n16*16 bytes, stride apart; n16*rows
+// at most 256.
+TEXT ·sumNEON(SB), NOSPLIT, $0-36
+	MOVD	a+0(FP), R0
+	MOVD	stride+8(FP), R2
+	MOVD	n16+16(FP), R3
+	MOVD	rows+24(FP), R4
+	VEOR	V20.B16, V20.B16, V20.B16
+	VEOR	V21.B16, V21.B16, V21.B16
+	CBZ	R4, sumdone
+	CBZ	R3, sumdone
+sumrow:
+	MOVD	R0, R5
+	MOVD	R3, R7
+sumchunk:
+	VLD1.P	16(R5), [V0.B16]
+	VUADDW	V0.B8, V20.H8, V20.H8
+	VUADDW2	V0.B16, V21.H8, V21.H8
+	SUBS	$1, R7, R7
+	BNE	sumchunk
+	ADD	R2, R0, R0
+	SUBS	$1, R4, R4
+	BNE	sumrow
+sumdone:
+	VUADDLV	V20.H8, V22
+	VUADDLV	V21.H8, V23
+	VMOV	V22.S[0], R8
+	VMOV	V23.S[0], R9
+	ADD	R9, R8, R8
+	MOVW	R8, ret+32(FP)
+	RET
