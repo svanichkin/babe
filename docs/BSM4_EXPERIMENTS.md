@@ -4514,3 +4514,7 @@ The chat mode's colour part was mostly palette indices (call1 q70 948 of 1392 B 
 ## Block video: the chat mode up to q82
 
 With the colour by the palette or its differences and one Cb, Cr for a small block's two tones, BlockVideoChatBelow 60 -> 83 (the ladder's q78-q82 step the last in chat). call1 300 frames, bytes a frame plain -> chat: q65 1629 -> 1491 (-8.5%), q70 1758 -> 1648 (-6.3%), q80 2757 -> 2774 (+0.6%), the luma's PSNR within 0.06 dB, the colour's +0.5 to +0.6 dB; call3 -12% to -22%. Crops (call1 frames 120 and 240 at q65 / q70 / q80) shown: by the user's eye fine. Above q80 not measured. Kept.
+
+## Block video: the chat mode above q80 (analysis)
+
+At b706f9d, chat at every q against the plain (tests/tmp/chatq), 300 frames, load 5 (bytes and PSNR do not depend on it), bytes / the luma's PSNR / the colour's: call1 q85 -12.9% / -0.06 / -0.66 dB, q90 -17.1% / -0.27 / -0.91, q95 -14.3% / -1.43 / -5.80, q100 -23.9% / -1.76 / -9.79; call3 q85 -19.7% / -0.09 / -0.50, q90 -24.2% / -0.42 / -1.32, q95 -32.1% / -1.60 / -5.60, q100 -39.0% / -2.17 / -9.10. Smaller for a worse picture: chat's Cb and Cr in 5 bits (a step of 8) hold its colour's PSNR at 44-46 dB where the plain mode reaches 50-56, and a tone's one Y its luma. The cut stays at 83; chat above it would need its colour's step by q.
