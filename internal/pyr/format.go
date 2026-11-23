@@ -20,7 +20,30 @@ const (
 	modeRaw
 	modeSolid   // three bytes: Y, Cb, Cr
 	modeChanges // relative to previous packet: (uvarint unchanged count, Y, Cb, Cr)*
+	// modeTiles: relative to the previous picture, 8x8 tiles in raster
+	// order: (uvarint unchanged tiles, kind)* with the rest unchanged; kind
+	// 0 a tile coded as in modeBlocks, else a copy of the previous picture
+	// shifted (copyIndex), exact.
+	modeTiles
 )
+
+// copyReach bounds a copied tile's shift (pixels, each way).
+const copyReach = 3
+
+// copyIndex is a shift's kind byte (1..(2 copyReach+1)^2), copyShift its
+// inverse.
+func copyIndex(dx, dy int) byte {
+	return byte(1 + (dx+copyReach)*(2*copyReach+1) + dy + copyReach)
+}
+
+func copyShift(k byte) (int, int, bool) {
+	n := 2*copyReach + 1
+	if k == 0 || int(k) > n*n {
+		return 0, 0, false
+	}
+	i := int(k) - 1
+	return i/n - copyReach, i%n - copyReach, true
+}
 
 var le = binary.LittleEndian
 

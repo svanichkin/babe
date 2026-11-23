@@ -30,7 +30,7 @@ func (d *Decoder) Decode(packet []byte) (*image.YCbCr, error) {
 	n := int(le.Uint16(packet[12:]))
 	mode := packet[14]
 	p := packet[header:]
-	if !dimensions(w, h) || mode > modeChanges || (mode >= modeSolid && n != 0) {
+	if !dimensions(w, h) || mode > modeTiles || ((mode == modeSolid || mode == modeChanges) && n != 0) {
 		return nil, fmt.Errorf("pyr: invalid frame")
 	}
 	blocks := d.blocks
@@ -68,7 +68,8 @@ func (d *Decoder) Decode(packet []byte) (*image.YCbCr, error) {
 		p = p[size:]
 	}
 	if (mode == modeRaw && len(p) != 3*w*h) || (mode == modeBlocks && len(p) < (w*h+63)/64) ||
-		(mode == modeSolid && len(p) != 3) || (mode == modeChanges && (seq == 0 || len(p) < 4 || len(p) > maxChangesBytes)) {
+		(mode == modeSolid && len(p) != 3) || (mode == modeChanges && (seq == 0 || len(p) < 4 || len(p) > maxChangesBytes)) ||
+		(mode == modeTiles && (seq == 0 || d.prev == nil || len(p) < 2)) {
 		return nil, fmt.Errorf("pyr: invalid payload length")
 	}
 	im := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio444)
@@ -89,6 +90,29 @@ func (d *Decoder) Decode(packet []byte) (*image.YCbCr, error) {
 			im.Y[i], im.Cb[i], im.Cr[i] = p[n], p[n+1], p[n+2]
 			next = i + 1
 			p = p[n+3:]
+		}
+	case modeTiles:
+		copyFrame(im, d.prev)
+		tw, th := (w+7)/8, (h+7)/8
+		t := 0
+		for len(p) > 0 {
+			run, k := binary.Uvarint(p)
+			if k <= 0 || run >= uint64(tw*th-t) || len(p) == k {
+				return nil, fmt.Errorf("pyr: invalid tile run")
+			}
+			t += int(run)
+			kind := p[k]
+			p = p[k+1:]
+			x, y := (t%tw)*8, (t/tw)*8
+			if kind == 0 {
+				var err error
+				if p, err = decodeTile(im, x, y, blocks, p); err != nil {
+					return nil, err
+				}
+			} else if !copyTile(im, d.prev, x, y, kind) {
+				return nil, fmt.Errorf("pyr: invalid tile copy")
+			}
+			t++
 		}
 	case modeRaw:
 		copy(im.Y, p[:w*h])
@@ -111,6 +135,31 @@ func (d *Decoder) Decode(packet []byte) (*image.YCbCr, error) {
 	d.w, d.h, d.next, d.blocks = w, h, seq+1, blocks
 	d.prev = im
 	return im, nil
+}
+
+// copyTile puts the tile at (x, y) from prev shifted by kind's shift: false
+// when the kind is no shift or a source pixel is off the picture.
+func copyTile(im, prev *image.YCbCr, x, y int, kind byte) bool {
+	dx, dy, ok := copyShift(kind)
+	if !ok {
+		return false
+	}
+	w, h := im.Rect.Dx(), im.Rect.Dy()
+	for yy := y; yy < min(h, y+8); yy++ {
+		sy := yy + dy
+		if sy < 0 || sy >= h {
+			return false
+		}
+		for xx := x; xx < min(w, x+8); xx++ {
+			sx := xx + dx
+			if sx < 0 || sx >= w {
+				return false
+			}
+			i, j := yy*w+xx, sy*w+sx
+			im.Y[i], im.Cb[i], im.Cr[i] = prev.Y[j], prev.Cb[j], prev.Cr[j]
+		}
+	}
+	return true
 }
 
 func decodeTile(im *image.YCbCr, x, y int, blocks []block, p []byte) ([]byte, error) {

@@ -1,6 +1,7 @@
 package pyr
 
 import (
+	"encoding/binary"
 	"fmt"
 	"image"
 	"sort"
@@ -13,6 +14,8 @@ type Stats struct {
 	Raw                                        bool
 	Solid, Repeat                              bool
 	ChangedPixels                              int
+	// modeTiles: the tiles unchanged, copied (shifted) and coded.
+	KeptTiles, CopiedTiles, CodedTiles int
 }
 
 // Encoder's zero value learns through level six. Flat restricts a new
@@ -123,6 +126,8 @@ func (e *Encoder) Encode(im *image.YCbCr) ([]byte, error) {
 		out[14] = modeChanges
 		s.ChangedPixels = changed
 		out = append(out, patch...)
+	} else if e.prev != nil {
+		out, s = e.tilesPacket(out, im)
 	} else {
 		out, s = e.blocksPacket(out, im)
 	}
@@ -168,6 +173,153 @@ func (e *Encoder) blocksPacket(out []byte, im *image.YCbCr) ([]byte, Stats) {
 	}
 	e.selectRules()
 	return out, s
+}
+
+// announce installs the pending rules and writes their definitions.
+func (e *Encoder) announce(out []byte) ([]byte, Stats) {
+	le.PutUint16(out[12:], uint16(len(e.pending)))
+	for _, r := range e.pending {
+		e.ids[key(r.a, r.b)] = firstID + uint32(len(e.rules))
+		e.rules = append(e.rules, r)
+		out = putRule(out, r)
+	}
+	s := Stats{Rules: len(e.rules), NewRules: len(e.pending), DefinitionBytes: len(out) - header}
+	e.pending = e.pending[:0]
+	return out, s
+}
+
+// tilesPacket codes the 8x8 tiles that differ from the previous picture:
+// copies of it shifted when exact, else as blocksPacket's tiles (literals
+// when there is no dictionary yet); raw when that is no smaller.
+func (e *Encoder) tilesPacket(out []byte, im *image.YCbCr) ([]byte, Stats) {
+	w, h := e.w, e.h
+	out[14] = modeTiles
+	out, s := e.announce(out)
+	start := len(out)
+	depth := levels
+	if e.Flat {
+		depth = 1
+	}
+	run := 0
+	for y := 0; y < h; y += 8 {
+		for x := 0; x < w; x += 8 {
+			if sameTile(e.prev, im, x, y, 0, 0) {
+				run++
+				s.KeptTiles++
+				continue
+			}
+			out = binary.AppendUvarint(out, uint64(run))
+			run = 0
+			if k := e.findCopy(im, x, y); k != 0 {
+				out = append(out, k)
+				s.CopiedTiles++
+				continue
+			}
+			out = append(out, 0)
+			s.CodedTiles++
+			out = e.tile(out, im, x, y, depth, &s)
+			if len(e.rules) == 0 {
+				out = literalTile(out, im, x, y, &s)
+			}
+		}
+	}
+	if len(out)-start >= 3*w*h {
+		out[14] = modeRaw
+		out = rawPlanes(out[:start], im)
+		s.Raw, s.Literals, s.Refs = true, w*h, [levels]int{}
+		s.KeptTiles, s.CopiedTiles, s.CodedTiles = 0, 0, 0
+	}
+	e.selectRules()
+	return out, s
+}
+
+// findCopy is the kind of the nearest shift (by |dx|+|dy|) at which the
+// previous picture holds the tile at (x, y) exactly, 0: none.
+func (e *Encoder) findCopy(im *image.YCbCr, x, y int) byte {
+	for d := 1; d <= 2*copyReach; d++ {
+		for dx := -copyReach; dx <= copyReach; dx++ {
+			dy := d - abs(dx)
+			if dy > copyReach || dy < 0 {
+				continue
+			}
+			for _, sy := range [2]int{dy, -dy} {
+				if sameTile(e.prev, im, x, y, dx, sy) {
+					return copyIndex(dx, sy)
+				}
+				if dy == 0 {
+					break
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// sameTile is whether the tile at (x, y) of im is prev's shifted by (dx,
+// dy): every pixel inside the picture, its source inside too, the same.
+// prev is tightly packed (copyFrame).
+func sameTile(prev, im *image.YCbCr, x, y, dx, dy int) bool {
+	w, h := im.Rect.Dx(), im.Rect.Dy()
+	for yy := y; yy < min(h, y+8); yy++ {
+		sy := yy + dy
+		if sy < 0 || sy >= h {
+			return false
+		}
+		for xx := x; xx < min(w, x+8); xx++ {
+			sx := xx + dx
+			if sx < 0 || sx >= w {
+				return false
+			}
+			i, c, j := yy*im.YStride+xx, yy*im.CStride+xx, sy*w+sx
+			if im.Y[i] != prev.Y[j] || im.Cb[c] != prev.Cb[j] || im.Cr[c] != prev.Cr[j] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// literalTile writes the tile at (x, y) as one run of literal triples
+// (Morton order, the pixels inside the picture).
+func literalTile(out []byte, im *image.YCbCr, x, y int, s *Stats) []byte {
+	w, h := im.Rect.Dx(), im.Rect.Dy()
+	tag := len(out)
+	out = append(out, 0)
+	n := 0
+	for _, p := range order {
+		xx, yy := x+p.x, y+p.y
+		if xx >= w || yy >= h {
+			continue
+		}
+		c := yy*im.CStride + xx
+		out = append(out, im.Y[yy*im.YStride+xx], im.Cb[c], im.Cr[c])
+		n++
+	}
+	out[tag] = byte(n - 1)
+	s.Literals += n
+	return out
+}
+
+// rawPlanes appends the picture's planes as they are.
+func rawPlanes(out []byte, im *image.YCbCr) []byte {
+	w, h := im.Rect.Dx(), im.Rect.Dy()
+	for plane, data := range [][]byte{im.Y, im.Cb, im.Cr} {
+		stride := im.CStride
+		if plane == 0 {
+			stride = im.YStride
+		}
+		for y := 0; y < h; y++ {
+			out = append(out, data[y*stride:y*stride+w]...)
+		}
+	}
+	return out
 }
 
 func (e *Encoder) tile(out []byte, im *image.YCbCr, x, y, depth int, s *Stats) []byte {
