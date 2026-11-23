@@ -113,6 +113,19 @@ var BlockVideoMoveRun = 3
 // takes (a tile's summed |dY| + |dCb| + |dCr|, as ladderLimit).
 var BlockVideoLimitTest = 0
 
+// BlockVideoStillFloor: the change limit (a pixel's mean |dY| + |dCb| +
+// |dCr|) is at least this for a tile not moving, and motion is told
+// against at least it (at q70-q80 the limit 2-4 let a still beard's noise
+// through as motion and change), up to the ladder's
+// BlockVideoStillFloorTo; above it BlockVideoStillFloorTop, at q100 none
+// (the top exact: there 4 lost 2 dB at the same bytes, 6 lost 1-3 dB
+// from q85 up).
+var (
+	BlockVideoStillFloor    = 6
+	BlockVideoStillFloorTo  = 80
+	BlockVideoStillFloorTop = 4
+)
+
 // BlockCopyLog (nil: off; for tests) is told each copy search's outcome:
 // stage 0 none found, 1 the newest decoded frame, 3 the camera's frames;
 // the reference and the luma offset; the newest decoded frame's best error
@@ -281,11 +294,13 @@ type BlockVideoEncoder struct {
 	// was last coded at the frame's full quality; rough: since then coded
 	// below it or copied; still: the frames it has not moved; refreshes: a
 	// scratch.
-	best      []int
-	rough     []bool
-	still     []uint16
-	run       []uint16 // the frames in a row it has moved (BlockVideoMoveRun)
-	refreshes [][2]int
+	best  []int
+	rough []bool
+	still []uint16
+	run   []uint16 // the frames in a row it has moved (BlockVideoMoveRun)
+	// stillFloor: EncodeLadder's BlockVideoStillFloor (0: none).
+	stillFloor int
+	refreshes  [][2]int
 	// refreshQ, refreshOff: the refresh's block quality and whether none
 	// (EncodeLadder's; Encode alone: at its quality).
 	refreshQ   int
@@ -417,6 +432,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	if BlockVideoLimitTest > 0 {
 		limit = BlockVideoLimitTest
 	}
+	// The limit's floor for still tiles and for telling motion
+	// (BlockVideoStillFloor): the camera's noise on a fine texture.
+	still := v.stillFloor * blockTile * blockTile
 	// Which tiles changed against the camera pixels at their last update:
 	// by their mean; and beside a tile that changed (a
 	// moving head's edge), also by their worst 4x4 square (an edge that
@@ -431,7 +449,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.moving = make([]bool, tw*th)
 	}
 	for i := range v.moving {
-		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > limit*BlockVideoMoving
+		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > max(limit, still)*BlockVideoMoving
 		if v.moving[i] {
 			v.still[i] = 0
 			if v.run[i] < 1<<15 {
@@ -456,6 +474,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	for i := range v.moved {
 		l := limit
+		if !v.moving[i] {
+			l = max(l, still) // a still tile: not again for its noise
+		}
 		if v.age[i] >= blockVideoAge {
 			l /= 2
 		}
@@ -882,6 +903,14 @@ func BlockVideoChangeThreshold(q int) float64 {
 func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, error) {
 	cq, limit, drop := BlockVideoLadder(q)
 	v.Drop = drop
+	switch {
+	case q <= BlockVideoStillFloorTo:
+		v.stillFloor = BlockVideoStillFloor
+	case q < 100:
+		v.stillFloor = BlockVideoStillFloorTop
+	default:
+		v.stillFloor = 0
+	}
 	v.ladderLimit = limit * blockTile * blockTile
 	keep, chat := v.DisableSubtiles, v.Chat
 	v.Chat = chat && cq < BlockVideoChatBelow
@@ -897,7 +926,7 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 		v.refreshQ = min(99, cq+BlockVideoRefreshBoost*(BlockVideoRefreshBelow-q)/BlockVideoRefreshBelow)
 	}
 	defer func() {
-		v.ladderLimit, v.DisableSubtiles, v.Chat = 0, keep, chat
+		v.ladderLimit, v.DisableSubtiles, v.Chat, v.stillFloor = 0, keep, chat, 0
 		v.refreshOff, v.refreshQ = false, 0
 	}()
 	return v.Encode(frame, cq)

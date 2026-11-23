@@ -57,16 +57,12 @@ data collection are heavy: asked for before they run.
 
 ## Video
 
-31. **Block video's flicker at the high qualities** (the user, BabeCam,
-    2026-11-23). At q70 (the new ladder: block q50, the change limit 3 a
-    pixel, drop 0) fine texture standing still (a beard) is sent again
-    and again: its noise passes the low limit (the detection's denoise
-    holds 2 levels only), the traffic is the flicker's. To look at: the
-    tiles re-sent while still and their difference against the limit
-    (BlockTileLog, tests/tmp/coldtiles at q60-q80); the limit by a tile's
-    own noise or texture (a tile that keeps changing by the same small
-    amount held), a stronger denoise for still tiles, or the limit at the
-    top of the ladder raised where the luma does not gain.
+31. **Split video's flicker at the high qualities** (2026-11-23). Block's
+    is done (a floor on the change limit for still tiles). For split a
+    64 x 64 tile not moving within a floor of the reference copied whole
+    (Encoder.CopyOnly): at q30 a gain (call3 floor 4 -11% and +0.26 dB),
+    from q50 the floor 4-8 costs 1-9 dB (split's top is exact): a floor by
+    the quality, small at the top.
 14. **The chat mode at the top** (2026-11-23, the experiments). Chat
     goes up to block q70 (BlockVideoChatBelow 71: the ladder's q80);
     above it smaller but its colour held at 44-46 dB by Cb and Cr in 5
