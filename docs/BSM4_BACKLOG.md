@@ -155,4 +155,6 @@ Tried (docs/BSM4_EXPERIMENTS.md):
    profile the encoder and the decoder in one thread, then SIMD kernels,
    row-wise paths and less searching where it changes nothing, as the
    block video's (3.1 -> 0.67 ms). The photos' top (q92-95) is slow for
-   the same reason: the tree's planning 43-51% of coding there.
+   the same reason: the tree's planning 43-51% of coding there. A network
+   in place of the planning or as its hint (2026-11-23): slower than the
+   search, rolled back (the experiments).
