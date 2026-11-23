@@ -105,9 +105,9 @@ var BlockVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 var BlockVideoQuiet = 3
 
 // BlockCopyLog (nil: off; for tests) is told each copy search's outcome:
-// stage 0 none found, 1 the newest decoded frame, 2 an older one, 3 the
-// camera's frames; the reference; the newest decoded frame's best error
-// (-1: not searched) and the limit.
+// stage 0 none found, 1 the newest decoded frame, 3 the camera's frames;
+// the reference; the newest decoded frame's best error (-1: not searched)
+// and the limit.
 var BlockCopyLog func(stage, ref, e0, limit int)
 
 // BlockTileLog (nil: off; for tests) is told each tile a change frame
@@ -473,31 +473,30 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				}
 				continue
 			default:
-				// The newest frame kept first (it is the frame shown: not
-				// itself unshifted), then the older ones.
+				// The frame shown (not itself unshifted); the older frames
+				// by the camera's below (searched among the decoded ones
+				// too they gave 2% of the copies for a fifth of the time).
 				var dx, dy, off, ref int
 				ok := false
 				e0, stage := -1, 0 // BlockCopyLog's
-				for r := range d.refs {
-					p := &d.refs[r]
-					dx, dy, ok = d.bestCopy(p, frame, tx, ty, l, r == 0)
-					if BlockCopyLog != nil && r == 0 {
+				if len(d.refs) > 0 {
+					p := &d.refs[0]
+					dx, dy, ok = d.bestCopy(p, frame, tx, ty, l, true)
+					if BlockCopyLog != nil {
 						e0 = d.tileMeanOff(p, frame, tx, ty, dx, dy, 0)
 					}
-					off, ref = 0, r
 					if !ok && BlockVideoOffsets {
 						// The exposure changed: the best copy, or the tile
 						// in place, with its luma moved.
 						for _, s := range [][2]int{{dx, dy}, {0, 0}} {
-							if o := d.lumaOffset(p, frame, tx, ty, s[0], s[1]); (o != 0 || r > 0) && d.tileMeanOff(p, frame, tx, ty, s[0], s[1], o) <= l {
+							if o := d.lumaOffset(p, frame, tx, ty, s[0], s[1]); o != 0 && d.tileMeanOff(p, frame, tx, ty, s[0], s[1], o) <= l {
 								dx, dy, off, ok = s[0], s[1], o, true
 								break
 							}
 						}
 					}
 					if ok {
-						stage = 1 + b2i(r > 0)
-						break
+						stage = 1
 					}
 				}
 				if !ok {
