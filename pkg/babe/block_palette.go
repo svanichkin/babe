@@ -702,7 +702,24 @@ func newPalModels() *palModels {
 // the flags' and indices' models, and the masks left's bits by the
 // palRestOrder bits before (a 4 x 4 mask's bit above is four back), their
 // method methodCtxBits when smallest.
-type palCarry struct{ ch [3]palCarryCh }
+type palCarry struct {
+	ch   [3]palCarryCh
+	meta [3][2]metaCarry // each channel's sizes and types streams' models
+}
+
+// metaCarry is a sizes or types stream's models carried (its bits by the
+// palRestOrder bits before, methodCtxBits on those streams when carried).
+type metaCarry struct {
+	m   [1 << palRestOrder]bitModel
+	set bool
+}
+
+func (c *metaCarry) ready() {
+	if !c.set {
+		resetBitModels(c.m[:])
+		c.set = true
+	}
+}
 
 type palCarryCh struct {
 	m    palModels

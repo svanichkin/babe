@@ -80,9 +80,14 @@ data collection are heavy: asked for before they run.
     the plain mode dropped if chat wins there too; Y and Cb, Cr coded apart; the palette's index cheaper. The
     plain mode (if it stays at the top): its values by the block above
     and left, their streams' models carried from atlas to atlas.
-30. **Block video's sizes and types streams** go raw (an atlas 8-26 B at
-    the low qualities; at q70 on call1 the plain mode's sizes and types
-    225 B of 1758 a frame): their models carried as the masks'.
+30. **Cold tiles sent less often (the user's idea, 2026-11-23).** Every
+    tile past the limit goes in the frame it changed in: background
+    noise and slow light as urgent as the mouth. A tile changed in the
+    last few frames is hot (sent at once, as now); a cold one has a
+    higher limit, its small changes gathered and sent at most every Nth
+    frame (3-5 a second), spread over frames; the decoder may fade a cold
+    tile's update in over 2-3 frames. First count on call1 and call3 what
+    share of the sendings are cold tiles' small updates.
 
 13. **The adaptive palette's overhead** (block_palette_ack.go): a frame's
     header (about 5-6 bytes: the number, the epoch, the last taken, the
