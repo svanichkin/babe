@@ -291,8 +291,10 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			out = append([]byte{blockVideoKey}, b...)
 		}
 		if synced {
-			h, _ := v.Enc.Palette.header()
-			out = append(h, out...)
+			var err error
+			if out, err = v.Enc.Palette.wrap(out); err != nil {
+				return nil, err
+			}
 		}
 		if err := d.Decode(out); err != nil {
 			return nil, err
@@ -545,8 +547,10 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	st := &BlockVideoStats
 	st.Frames, st.Tiles, st.Copies, st.Map, st.Atlas = st.Frames+1, st.Tiles+coded, st.Copies+copies, st.Map+len(m), st.Atlas+len(b)
 	if synced {
-		h, _ := v.Enc.Palette.header()
-		out = append(h, out...)
+		var err error
+		if out, err = v.Enc.Palette.wrap(out); err != nil {
+			return nil, err
+		}
 	}
 	if err := d.Decode(out); err != nil {
 		return nil, err
@@ -751,7 +755,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	if len(data) < 1 {
 		return io.ErrUnexpectedEOF
 	}
-	if data[0] == palSyncTag {
+	if data[0]&palHead == palHead {
 		// The palette learnt from acknowledged frames (block_palette_ack.go).
 		if d.Dec.Palette == nil || !d.Dec.Palette.sync.on {
 			return fmt.Errorf("block video: a palette frame without UseAcknowledgedPalette")

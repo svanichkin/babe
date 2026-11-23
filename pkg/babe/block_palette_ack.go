@@ -127,9 +127,43 @@ func (p *AdaptivePalette) advance() {
 	}
 }
 
-// header is the frame number's and the taking's header (the coder's), and
-// the number.
-func (p *AdaptivePalette) header() ([]byte, uint32) {
+// The frame's header: a byte palHead | the inner frame's kind (palKinds)
+// << 4 | flags (palWhole: the number whole, a uvarint, else its low byte;
+// palEpoch: the epoch follows; palSkipped: frames passed over follow), the
+// number, the number less the last taken (a uvarint), the epoch, the count
+// of frames passed over and each as the last taken less it (uvarints),
+// then the inner frame without its kind byte. Was 'P' and every field
+// whole, 5-7 bytes a frame; now 3 at most frames. The number goes whole
+// on keyframes: after a lost frame the receiver waits for one.
+const (
+	palHead    = 0xC0
+	palWhole   = 1
+	palEpoch   = 2
+	palSkipped = 4
+	palAckLow  = 'p' // an acknowledgement of a number's low byte
+)
+
+var palKinds = [4]byte{blockVideoKey, blockVideoChatKey, blockVideoChange, blockVideoSubtiles}
+
+func palKind(b byte) int {
+	for i, k := range palKinds {
+		if k == b {
+			return i
+		}
+	}
+	return -1
+}
+
+// wrap puts the frame number's and the taking's header (the coder's) on
+// inner.
+func (p *AdaptivePalette) wrap(inner []byte) ([]byte, error) {
+	if len(inner) == 0 {
+		return nil, fmt.Errorf("block video: an empty frame")
+	}
+	kind := palKind(inner[0])
+	if kind < 0 {
+		return nil, fmt.Errorf("block video: a frame of kind %q under the palette", inner[0])
+	}
 	s := &p.sync
 	f := s.next
 	s.next++
@@ -137,24 +171,44 @@ func (p *AdaptivePalette) header() ([]byte, uint32) {
 	for len(s.skipped) > 0 && s.resolved-s.skipped[0] >= palSyncWindow {
 		s.skipped = s.skipped[1:]
 	}
-	h := []byte{palSyncTag}
-	h = binary.AppendUvarint(h, uint64(f))
-	h = binary.AppendUvarint(h, uint64(s.epoch))
-	h = binary.AppendUvarint(h, uint64(f-s.resolved))
-	h = binary.AppendUvarint(h, uint64(len(s.skipped)))
-	for _, k := range s.skipped {
-		h = binary.AppendUvarint(h, uint64(s.resolved-k))
+	flags := 0
+	if kind <= 1 {
+		flags |= palWhole
 	}
-	return h, f
+	if s.epoch != 0 {
+		flags |= palEpoch
+	}
+	if len(s.skipped) > 0 {
+		flags |= palSkipped
+	}
+	h := []byte{byte(palHead | kind<<4 | flags)}
+	if flags&palWhole != 0 {
+		h = binary.AppendUvarint(h, uint64(f))
+	} else {
+		h = append(h, byte(f))
+	}
+	h = binary.AppendUvarint(h, uint64(f-s.resolved))
+	if flags&palEpoch != 0 {
+		h = binary.AppendUvarint(h, uint64(s.epoch))
+	}
+	if flags&palSkipped != 0 {
+		h = binary.AppendUvarint(h, uint64(len(s.skipped)))
+		for _, k := range s.skipped {
+			h = binary.AppendUvarint(h, uint64(s.resolved-k))
+		}
+	}
+	return append(h, inner[1:]...), nil
 }
 
-// syncHeader reads a frame's header: its number, epoch, the last taken,
-// those passed over, and the frame inside.
-func syncHeader(data []byte) (f, epoch, resolved uint32, skip map[uint32]bool, inner []byte, err error) {
+// syncHeader reads a frame's header (cur: the receiver's last number, for
+// a number's low byte): its number, epoch (given or not), the last taken,
+// those passed over, and the frame inside (its kind byte back).
+func syncHeader(data []byte, cur uint32) (f, epoch, resolved uint32, epochGiven bool, skip map[uint32]bool, inner []byte, err error) {
 	bad := fmt.Errorf("block video: a bad palette header")
-	if len(data) < 2 || data[0] != palSyncTag {
-		return 0, 0, 0, nil, nil, bad
+	if len(data) < 3 || data[0]&palHead != palHead || data[0]&0x08 != 0 {
+		return 0, 0, 0, false, nil, nil, bad
 	}
+	kind, flags := int(data[0]>>4&3), int(data[0]&7)
 	p := 1
 	uv := func() (uint64, bool) {
 		v, k := binary.Uvarint(data[p:])
@@ -164,37 +218,65 @@ func syncHeader(data []byte) (f, epoch, resolved uint32, skip map[uint32]bool, i
 		p += k
 		return v, true
 	}
-	fv, ok1 := uv()
-	ev, ok2 := uv()
-	rv, ok3 := uv()
-	nv, ok4 := uv()
-	if !ok1 || !ok2 || !ok3 || !ok4 || fv == 0 || fv > 1<<32-1 || rv > fv || nv > palSyncWindow {
-		return 0, 0, 0, nil, nil, bad
-	}
-	f, epoch, resolved = uint32(fv), uint32(ev), uint32(fv-rv)
-	skip = map[uint32]bool{}
-	for range nv {
-		d, ok := uv()
-		if !ok || d > uint64(resolved) {
-			return 0, 0, 0, nil, nil, bad
+	var fv uint64
+	if flags&palWhole != 0 {
+		v, ok := uv()
+		if !ok {
+			return 0, 0, 0, false, nil, nil, bad
 		}
-		skip[resolved-uint32(d)] = true
+		fv = v
+	} else {
+		b := data[p]
+		p++
+		fv = uint64(cur&^0xFF | uint32(b))
+		if fv <= uint64(cur) {
+			fv += 256
+		}
 	}
-	if p >= len(data) {
-		return 0, 0, 0, nil, nil, bad
+	rv, ok := uv()
+	if !ok || fv == 0 || fv > 1<<32-1 || rv > fv {
+		return 0, 0, 0, false, nil, nil, bad
 	}
-	return f, epoch, resolved, skip, data[p:], nil
+	f, resolved = uint32(fv), uint32(fv-rv)
+	if flags&palEpoch != 0 {
+		ev, ok := uv()
+		if !ok || ev > 1<<32-1 {
+			return 0, 0, 0, false, nil, nil, bad
+		}
+		epoch, epochGiven = uint32(ev), true
+	}
+	skip = map[uint32]bool{}
+	if flags&palSkipped != 0 {
+		nv, ok := uv()
+		if !ok || nv > palSyncWindow {
+			return 0, 0, 0, false, nil, nil, bad
+		}
+		for range nv {
+			d, ok := uv()
+			if !ok || d > uint64(resolved) {
+				return 0, 0, 0, false, nil, nil, bad
+			}
+			skip[resolved-uint32(d)] = true
+		}
+	}
+	if p > len(data) {
+		return 0, 0, 0, false, nil, nil, bad
+	}
+	return f, epoch, resolved, epochGiven, skip, append([]byte{palKinds[kind]}, data[p:]...), nil
 }
 
 // receive readies the receiver's palette for frame data (its header): a
 // new epoch starts it again, the frames taken before are taken; it returns
 // the frame inside.
 func (p *AdaptivePalette) receive(data []byte) ([]byte, error) {
-	f, epoch, resolved, skip, inner, err := syncHeader(data)
+	s := &p.sync
+	f, epoch, resolved, epochGiven, skip, inner, err := syncHeader(data, s.cur)
 	if err != nil {
 		return nil, err
 	}
-	s := &p.sync
+	if !epochGiven {
+		epoch = 0
+	}
 	if epoch != s.epoch {
 		p.Reset()
 		s.notes, s.epoch, s.resolved = map[uint32]*[3][pkKinds][]pkey{}, epoch, resolved
@@ -232,32 +314,68 @@ func (v *BlockVideoEncoder) ResetPalette() {
 	s.notes, s.acked, s.skipped = map[uint32]*[3][pkKinds][]pkey{}, map[uint32]bool{}, nil
 }
 
+// paletteNumber is the number field of a frame's header or an
+// acknowledgement: whole, or (low) its low byte.
+func paletteNumber(frame []byte) (n uint64, low bool, ok bool) {
+	switch {
+	case len(frame) >= 2 && frame[0]&palHead == palHead:
+		if frame[0]&palWhole == 0 {
+			return uint64(frame[1]), true, true
+		}
+		v, k := binary.Uvarint(frame[1:])
+		return v, false, k > 0
+	case len(frame) >= 2 && frame[0] == palSyncTag:
+		v, k := binary.Uvarint(frame[1:])
+		return v, false, k > 0
+	case len(frame) == 2 && frame[0] == palAckLow:
+		return uint64(frame[1]), true, true
+	}
+	return 0, false, false
+}
+
 // PaletteFrameAcknowledgement is what the receiver sends back for frame
-// (its number), nil for a frame without the palette.
+// (its number: 'P' and it whole, or palAckLow and its low byte), nil for a
+// frame without the palette.
 func PaletteFrameAcknowledgement(frame []byte) ([]byte, error) {
-	if len(frame) == 0 || frame[0] != palSyncTag {
+	if len(frame) == 0 || frame[0]&palHead != palHead {
 		return nil, nil
 	}
-	f, k := binary.Uvarint(frame[1:])
-	if k <= 0 {
+	n, low, ok := paletteNumber(frame)
+	if !ok {
 		return nil, fmt.Errorf("block video: a bad palette header")
 	}
-	return binary.AppendUvarint([]byte{palSyncTag}, f), nil
+	if low {
+		return []byte{palAckLow, byte(n)}, nil
+	}
+	return binary.AppendUvarint([]byte{palSyncTag}, n), nil
 }
 
 // AcknowledgePaletteFrame tells the coder the receiver has the frame (the
-// frame itself or its PaletteFrameAcknowledgement).
+// frame itself or its PaletteFrameAcknowledgement). A number's low byte is
+// the frame awaiting it (they are few: palSyncWait).
 func (v *BlockVideoEncoder) AcknowledgePaletteFrame(frame []byte) error {
 	p := v.Enc.Palette
-	if p == nil || !p.sync.on || len(frame) == 0 || frame[0] != palSyncTag {
+	if p == nil || !p.sync.on {
 		return nil
 	}
-	f, k := binary.Uvarint(frame[1:])
-	if k <= 0 || f == 0 {
+	n, low, ok := paletteNumber(frame)
+	if !ok {
+		if len(frame) > 0 && (frame[0]&palHead == palHead || frame[0] == palSyncTag || frame[0] == palAckLow) {
+			return fmt.Errorf("block video: a bad palette acknowledgement")
+		}
+		return nil
+	}
+	s := &p.sync
+	f := uint32(n)
+	if low {
+		last := s.next - 1
+		f = last - uint32(byte(last)-byte(n))
+	}
+	if f == 0 {
 		return fmt.Errorf("block video: a bad palette acknowledgement")
 	}
-	if uint32(f) > p.sync.resolved && uint32(f) < p.sync.next {
-		p.sync.acked[uint32(f)] = true
+	if f > s.resolved && f < s.next {
+		s.acked[f] = true
 	}
 	return nil
 }
@@ -265,9 +383,8 @@ func (v *BlockVideoEncoder) AcknowledgePaletteFrame(frame []byte) error {
 // BlockVideoKeyframe reports whether a block video frame is a keyframe
 // (behind the palette's header too).
 func BlockVideoKeyframe(frame []byte) bool {
-	if len(frame) > 0 && frame[0] == palSyncTag {
-		_, _, _, _, inner, err := syncHeader(frame)
-		return err == nil && (inner[0] == blockVideoKey || inner[0] == blockVideoChatKey)
+	if len(frame) > 0 && frame[0]&palHead == palHead {
+		return frame[0]>>4&3 <= 1
 	}
 	return len(frame) > 0 && (frame[0] == blockVideoKey || frame[0] == blockVideoChatKey)
 }
