@@ -139,6 +139,7 @@ type payloadStream struct {
 	method   byte
 	err      error
 	next     *palCarryCh // the palette stream's models after it (kept when it is taken)
+	meta     *metaCarry  // a sizes or types stream's models after it (likewise)
 }
 
 type payloadPacker struct {
@@ -209,6 +210,18 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 		job := &streams[i]
 		job.method = methodRaw
 		job.dst = job.src
+		if p.carry != nil && i%5 < 2 {
+			// Block video's sizes and types: by models carried from
+			// picture to picture when that is smaller (methodCtxBits on
+			// these streams then), else as a still picture's.
+			defer func() {
+				mc := p.carry.meta[i/5][i%5]
+				mc.ready()
+				if c := encodeRestBits(job.src, &mc.m); len(c) < len(job.dst) {
+					job.dst, job.method, job.meta = c, methodCtxBits, &mc
+				}
+			}()
+		}
 		if len(job.src) <= 5 {
 			return
 		}
@@ -266,7 +279,7 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 				job.dst, job.method = c, methodCtxMask
 			}
 		}
-		if p.ctx {
+		if p.ctx && (p.carry == nil || i%5 >= 2) {
 			var c []byte
 			m := byte(methodCtxBits)
 			if i%5 < 3 {
@@ -290,6 +303,9 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 		}
 		if p.carry != nil && streams[i].method == methodPalette && streams[i].next != nil {
 			p.carry.ch[i/5] = *streams[i].next // the models as the decoder will have them
+		}
+		if p.carry != nil && streams[i].method == methodCtxBits && streams[i].meta != nil {
+			p.carry.meta[i/5][i%5] = *streams[i].meta
 		}
 	}
 	if cap(dst) < size {
@@ -447,6 +463,12 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 		case methodByteRange, methodContrastRange:
 			job.err = decodeByteRangeInto(job.dst, job.src)
 		case methodCtxBits:
+			if carry != nil && i%5 < 2 {
+				mc := &carry.meta[i/5][i%5]
+				mc.ready()
+				job.err = decodeRestBits(job.dst, job.src, &mc.m)
+				break
+			}
 			job.err = decodeCtxBits(job.dst, job.src)
 		case methodCtxDelta:
 			job.err = decodeCtxDelta(job.dst, job.src)
