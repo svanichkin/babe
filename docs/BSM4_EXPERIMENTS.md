@@ -4646,3 +4646,14 @@ As block's: a 64 x 64 tile not moving whose pixels differ from the reference by 
 ## BabeCam: the comparison for split video too
 
 The "Сравнение" menu (a cut dragged on the picture) now sets split video beside itself without its refresh after a motion (splitVideo.noRefresh -> SplitVideoEncoder.NoRefresh), as block video's. Kept (the user).
+
+## Split video: the copies' shifts searched further, predicted, capped (all rolled back)
+
+The user saw parts of a turning head lag in split (it proved to be the machine's load). Checked first (tests/tmp/splitlag, call1, call2 and BabeCam's camera dump, q15 and q30): SkipUnchanged never skips a frame there (the camera's noise above its threshold), and neither it nor the refresh after a motion makes a frame worse than without both by over 1 dB.
+
+The search (bsm4MotionRange 8): of the copied area 1.4-2.0% took a shift of 7-8 pixels (the edge), none further. tests/tmp/mvrange, 300 frames, load 4-10, against 8:
+- within 12: 9+ pixels on 1.1-1.6% of the copied area; bytes call1 q15 / q30 -1.8% / -2.2%, call2 -3.4% / -3.2%, PSNR within 0.02 dB; the frame (16 rounds ABAB BABA AABB BBAA, the best of 5) call1 q15 2.746 -> 2.859 ms (+4%), CPU +10%; call2 q30 2.525 -> 2.636 (+4%), CPU +9%. Within 16 no more found.
+- within 8 and the frame before's shifts as predictors (this tile's and its neighbours', refined 2 pixels around, up to 24): 9+ pixels on 0.2-0.6%; bytes call1 q15 / q30 / q50 +0.6% / -0.8% / -0.3%, call2 -3.1% / -2.9% / -1.0%, call3 -0.3% / -0.5% / 0%, PSNR within 0.07 dB (call3 q30 +0.41); the frame call1 q15 2.372 -> 2.397 ms (+1.0%), call2 q30 2.472 -> 2.509 (+1.5%), CPU +2-4%.
+- the predictors alone (none and the frame before's, each refined 3 pixels): 9+ pixels on 0.3-0.7%; bytes call1 -0.4% / +0.5% / +0.7%, call2 -2.0% / -4.1% / -1.6%, call3 +0.6% / +4.7% / -0.2%; the frame call1 q15 2.369 -> 2.402 ms (+1.4%), call2 q30 2.521 -> 2.527 (+0.2%), CPU +2.5% (the refining as dear as the search it replaced); a motion's start found 3 pixels a frame at most.
+- a copy's luma error capped at 1 / 2 / 4 times a leaf's split variance (tests/tmp/capcheck): bytes and pictures the same as none on all three calls (split's copies within a leaf's tolerance already).
+In BabeCam (the comparison's other side the search within 8 alone) no difference seen. All rolled back (the user): the search within 8 stays.
