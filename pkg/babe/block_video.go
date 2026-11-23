@@ -106,9 +106,9 @@ var BlockVideoQuiet = 3
 
 // BlockCopyLog (nil: off; for tests) is told each copy search's outcome:
 // stage 0 none found, 1 the newest decoded frame, 3 the camera's frames;
-// the reference; the newest decoded frame's best error (-1: not searched)
-// and the limit.
-var BlockCopyLog func(stage, ref, e0, limit int)
+// the reference and the luma offset; the newest decoded frame's best error
+// (-1: not searched) and the limit.
+var BlockCopyLog func(stage, ref, off, e0, limit int)
 
 // BlockTileLog (nil: off; for tests) is told each tile a change frame
 // sends: its index, a copy or coded, the frames it has stood still, moving
@@ -556,7 +556,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 					if ok && stage == 0 {
 						stage = 3 // from the camera's references
 					}
-					BlockCopyLog(stage, ref, e0, l)
+					BlockCopyLog(stage, ref, off, e0, l)
 				}
 				if ok {
 					v.tiles.mode[i], v.tiles.shift[i], v.tiles.off[i], v.tiles.ref[i] = tileCopy, [2]int8{int8(dx), int8(dy)}, int8(off), byte(ref)

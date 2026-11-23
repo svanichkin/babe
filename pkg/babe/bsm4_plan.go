@@ -606,6 +606,10 @@ func (c *bsm3Coder) buildCopyStats(tx, ty int) {
 	if !c.copyTile {
 		return
 	}
+	if k := ty/bsm3Tile*((c.ch.w+bsm3Tile-1)/bsm3Tile) + tx/bsm3Tile; k < len(c.ch.copyOnly) && c.ch.copyOnly[k] {
+		c.tileStatic = true // copied whole (Encoder.CopyOnly)
+		return
+	}
 	defer func() {
 		// A tile whose copy costs less than bsm4StaticBits bits of rate is
 		// copied whole (any coded leaf costs more): neither searched for
