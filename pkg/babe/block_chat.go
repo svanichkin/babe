@@ -93,6 +93,7 @@ type chatModels struct {
 	inPal   [2]bitModel
 	hi, lo  [256]bitModel
 	diff    [2][3]signedModel // a colour's components against the one before of its role (first, second)
+	sharedY signedModel       // a shared block's second Y (its Cb, Cr the first's)
 	lastHit int
 }
 
@@ -112,6 +113,8 @@ func newChatModels() *chatModels {
 	resetBitModels(m.inPal[:])
 	resetBitModels(m.hi[:])
 	resetBitModels(m.lo[:])
+	m.sharedY.zero, m.sharedY.sign = bitModel{prob: 1 << 15}, bitModel{prob: 1 << 15}
+	resetBitModels(m.sharedY.unary[:])
 	for r := range m.diff {
 		for c := range m.diff[r] {
 			s := &m.diff[r][c]
@@ -177,6 +180,25 @@ func (s *signedModel) decode(d *ctxDecoder) int {
 		return -(a + 1)
 	}
 	return a + 1
+}
+
+// BlockChatShared: a two-tone block of the chat mode with a side up to
+// this has one Cb, Cr for its two tones (the whole block's), its second
+// colour only a Y (0: none).
+var BlockChatShared = 4
+
+// chatRoles are the colours' roles of blocks (side, two-tone): 0 a
+// block's first, 1 its second, 2 a shared block's second.
+func chatRoles(n int, block func(int) (int, bool)) []byte {
+	var roles []byte
+	for i := 0; i < n; i++ {
+		side, two := block(i)
+		roles = append(roles, 0)
+		if two {
+			roles = append(roles, 1+byte(b2u(side <= BlockChatShared)))
+		}
+	}
+	return roles
 }
 
 // chatBlock is a block of a chat picture: its corner, side, two-tone.
@@ -266,19 +288,29 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 		m = newChatModels()
 	}
 	w := chatWidth(t)
-	same := 0
 	prev := [2]chatColour{{128, 16, 16}, {128, 16, 16}}
 	st := max(1, int(step))
 	for i, c := range cols {
 		r := roles[i]
+		if r == 2 {
+			// A shared block's second: its Y alone, against the block
+			// above's second (else the last second's).
+			pr := prev[1]
+			if above[i] >= 0 {
+				pr = cols[above[i]]
+			}
+			prev[1] = c
+			statKind(statChatY)
+			m.sharedY.encode(e, (int(c.y)-int(pr.y))/st)
+			continue
+		}
 		prevOf := prev[r]
 		prev[r] = c
 		s := i > 0 && c == cols[i-1]
 		if i > 0 {
 			statKind(statChatSame)
-			e.encode(&m.same[same], b2u(s))
+			e.encode(&m.same[b2u(i > 1 && cols[i-1] == cols[i-2])], b2u(s))
 		}
-		same = int(b2u(s))
 		if s {
 			continue
 		}
@@ -350,6 +382,22 @@ func decodeChatColours(src []byte, roles []byte, step byte, t *palTab, m *chatMo
 	st := max(1, int(step))
 	for i := range cols {
 		r := roles[i]
+		if r == 2 {
+			if i == 0 {
+				return nil, fmt.Errorf("block video: a shared colour first")
+			}
+			pr := prev[1]
+			if above[i] >= 0 && above[i] < int32(i) {
+				pr = cols[above[i]]
+			}
+			y := int(pr.y) + m.sharedY.decode(d)*st
+			if y < 0 || y > 255 {
+				return nil, fmt.Errorf("block video: a bad colour")
+			}
+			cols[i] = chatColour{byte(y), cols[i-1].cb, cols[i-1].cr}
+			prev[1] = cols[i]
+			continue
+		}
 		prevOf := prev[r]
 		if i > 0 && d.decode(&m.same[int(b2u(i > 1 && cols[i-1] == cols[i-2]))]) == 1 {
 			cols[i] = cols[i-1]
@@ -441,7 +489,13 @@ func chatColours(img *image.YCbCr, cells []CellAt, quartered bool, step int) []c
 			cols = append(cols, mean(s0, n0))
 			continue
 		}
-		cols = append(cols, mean(s1, n1), mean(s0, n0))
+		f, b := mean(s1, n1), mean(s0, n0)
+		if c.Side <= BlockChatShared {
+			// One Cb, Cr for both tones: the whole block's.
+			all := mean([3]int{s0[0] + s1[0], s0[1] + s1[1], s0[2] + s1[2]}, n0+n1)
+			f.cb, f.cr, b.cb, b.cr = all.cb, all.cr, all.cb, all.cr
+		}
+		cols = append(cols, f, b)
 	}
 	return cols
 }
@@ -472,13 +526,7 @@ func (st *chatState) chatLuma(cs *channelStreams, l palLayout) error {
 	if err != nil {
 		return err
 	}
-	var roles []byte
-	for _, b := range blocks {
-		roles = append(roles, 0)
-		if b.two {
-			roles = append(roles, 1)
-		}
-	}
+	roles := chatRoles(len(blocks), func(i int) (int, bool) { return int(blocks[i].side), blocks[i].two })
 	var t *palTab
 	if st.ap != nil {
 		t = &st.ap.tab[0][pkColour]
@@ -573,13 +621,8 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 	if e.Palette != nil {
 		t = &e.Palette.tab[0][pkColour]
 	}
-	var roles []byte
-	for _, c := range e.ch[chY].cells {
-		roles = append(roles, 0)
-		if c.Mask != 0 {
-			roles = append(roles, 1)
-		}
-	}
+	cells := e.ch[chY].cells
+	roles := chatRoles(len(cells), func(i int) (int, bool) { return cells[i].Side, cells[i].Mask != 0 })
 	if v.chatModels == nil {
 		v.chatModels = newChatModels()
 	}
