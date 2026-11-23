@@ -62,6 +62,16 @@ const (
 // tile).
 var BlockVideoEdges = 10
 
+// BlockVideoGain: a changed tile with no copy is coded only when the
+// picture shown is now further from the camera's than just after the
+// tile's last sending by this many tenths (0: always).
+var BlockVideoGain = 15
+
+// BlockVideoMoving: a tile changed since the camera's frame before by over
+// this many tenths of the limit is moving now, and BlockVideoGain does not
+// hold it.
+var BlockVideoMoving = 5
+
 // BlockVideoHold is the change frames' hold in tenths of the luma step.
 // On the call at block q26 (BabeCam's Block q50, a picture alone 4409
 // B a frame): 10 took 3424 B a frame, 25 778 B, 40 487 B (with copies).
@@ -123,7 +133,10 @@ func blockShiftBits() int { return bits.Len(uint(2 * shiftReach())) }
 // -> 424 / 212, q50 3348 / 975 -> 2185 / 745, the quality 0.1-0.6 dB higher
 // (the mean takes some noise); 2 -> 4 q12 and q26 within 1%, q50 2185 / 745
 // -> 2040 / 735, the coding 15-25% longer.
-var BlockVideoSub = 2
+// With BlockVideoGain a tile stands as copies longer, copied again and
+// again: half pixels then blurred it more each time (the user: "muddy
+// blocks, not ours"); whole pixels move the decoder's own.
+var BlockVideoSub = 1
 
 // subAt is plane (w wide) at x + hx/4, y + hy/4 (hx, hy in quarter pixels),
 // times 16 when round is false.
@@ -199,6 +212,13 @@ type BlockVideoEncoder struct {
 	subAge      []uint16 // ages before choosing the 16x16 tiles
 	tiles       tileMap
 	moved       []bool // this frame's tiles that changed
+	// after: each tile's difference from the camera's just after it was
+	// last sent (the shown against the frame, BlockVideoGain's).
+	after []int
+	// camera: the camera's frame before (keepCamera); moving: this frame's
+	// tiles changed since it (BlockVideoMoving).
+	camera videoPlanes
+	moving []bool
 	// debt: the tiles last updated by a copy that missed by more than the
 	// limit (taken as better than holding). Such a tile is coded once it
 	// stands still (not moved): a loose copy stands only until the exact
@@ -276,6 +296,11 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.tiles.restart() // the maps before: none after a keyframe
 		v.age = make([]uint16, d.tilesW*d.tilesH)
 		v.debt = make([]bool, d.tilesW*d.tilesH)
+		v.after = make([]int, d.tilesW*d.tilesH)
+		for i := range v.after {
+			v.after[i] = d.tileMean(frame, i%d.tilesW, i/d.tilesW, 0, 0)
+		}
+		v.keepCamera(frame)
 		v.source.y = grow(v.source.y, w*h)
 		v.source.cb = grow(v.source.cb, w*h)
 		v.source.cr = grow(v.source.cr, w*h)
@@ -305,6 +330,16 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	if len(v.moved) != tw*th {
 		v.moved = make([]bool, tw*th)
 	}
+	// The tiles moving now: changed since the camera's frame before by over
+	// BlockVideoMoving of the limit (BlockVideoGain spares them: a moving
+	// tile is coded at once, the quality comes back fast).
+	if len(v.moving) != tw*th {
+		v.moving = make([]bool, tw*th)
+	}
+	for i := range v.moving {
+		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, frame, i%tw, i/tw, 0, 0, 0)*10 > limit*BlockVideoMoving
+	}
+	v.keepCamera(frame)
 	for i := range v.moved {
 		l := limit
 		if v.age[i] >= blockVideoAge {
@@ -429,6 +464,17 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 					continue
 				}
 			}
+			// Coded again it would come about as near as it came after its
+			// last sending (v.after: the coding's own error for this tile
+			// at this quality): only when it is now further by
+			// BlockVideoGain (as a codec's mode chosen by cost: a drift that
+			// crossed the limit does not buy a tile that is no nearer).
+			if BlockVideoGain > 0 && !v.moving[i] && d.tileMean(frame, tx, ty, 0, 0)*10 < v.after[i]*BlockVideoGain {
+				if v.age[i] < 1<<15 {
+					v.age[i]++
+				}
+				continue
+			}
 			v.tiles.mode[i] = tileCode
 			v.debt[i] = false
 			coded++
@@ -503,6 +549,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	for i, mode := range v.tiles.mode {
 		if mode != tileKeep {
+			v.after[i] = d.tileMean(frame, i%tw, i/tw, 0, 0)
 			x, y := (i%tw)*blockTile, (i/tw)*blockTile
 			if s, ok := subtiles[i]; ok {
 				for j := range 4 {
@@ -534,6 +581,18 @@ func (v *BlockVideoEncoder) pushSourceRef() {
 }
 
 // saveSource remembers the camera pixels corresponding to updated tiles.
+// keepCamera keeps the camera's frame as the frame before for the next.
+func (v *BlockVideoEncoder) keepCamera(frame *image.YCbCr) {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	v.camera.y, v.camera.cb, v.camera.cr = grow(v.camera.y, w*h), grow(v.camera.cb, w*h), grow(v.camera.cr, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i, ci := y*w+x, frame.COffset(frame.Rect.Min.X+x, frame.Rect.Min.Y+y)
+			v.camera.y[i], v.camera.cb[i], v.camera.cr[i] = frame.Y[frame.YOffset(frame.Rect.Min.X+x, frame.Rect.Min.Y+y)], frame.Cb[ci], frame.Cr[ci]
+		}
+	}
+}
+
 func (v *BlockVideoEncoder) saveSource(frame *image.YCbCr, x0, y0, x1, y1 int) {
 	w := frame.Rect.Dx()
 	for y := y0; y < y1; y++ {
