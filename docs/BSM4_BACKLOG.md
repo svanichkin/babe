@@ -79,15 +79,6 @@ data collection are heavy: asked for before they run.
     do at the bottom); Y and Cb, Cr coded apart. The plain mode (q83
     up): its values by the block above and left, their streams' models
     carried from atlas to atlas.
-30. **Cold tiles' frames batched (the user's idea, 2026-11-23).** On the
-    still call3 the frames sending cold tiles only (not moving, still 10
-    frames; nearly all copies) are 84% / 49% / 27% of the bytes at q10 /
-    q30 / q50: what costs there is the packet a frame (the palette's
-    header, the kind, the map's flush), not the tiles. Such frames'
-    copies gathered and sent together every 3 frames, the decisions
-    unchanged. Holding a still tile shown within the limit instead lost
-    0.2-0.5 dB for no bytes (the experiments).
-
 13. **The adaptive palette's overhead** (block_palette_ack.go): a frame's
     header (about 5-6 bytes: the number, the epoch, the last taken, the
     frames passed over) and each channel's palette fields (about 7 bytes)
