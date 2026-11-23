@@ -4618,3 +4618,19 @@ SplitVideoEncoder built its source frame (SkipUnchanged's) and checked a frame s
 ## Split video: the source frame's copies by rows
 
 A profile of split at q15 (call1, call3, load 3.5): the stillness check now 0.5% (no SIMD needed); the source frame's copies (each copied pixel the old source's, shifted) about 4.5% on call3, on the main goroutine, a pixel at a time by its index (i % w, i / w). Now by rows, no division a pixel. Bytes and pictures as HEAD 21175ac frame for frame (call1, call3, q15 and q40, 300 frames). A temporary switch, 100 frames, 16 rounds ABAB BABA AABB BBAA, the best of 5 a round, best / median, load 8: call1 q15 wall 2.746 / 2.819 -> 2.660 / 2.703 ms a frame (-3.1% / -4.1%), CPU 7.57 -> 7.20; call3 q15 3.605 / 3.727 -> 3.467 / 3.525 (-3.8% / -5.4%), CPU 8.34 -> 8.32. Kept (the user).
+
+## Split video's refresh: its time
+
+tests/tmp/srefreshtime (NoRefresh against the refresh, in one process), 150 frames, 16 rounds ABAB BABA AABB BBAA, the best of 5 a round, load 7-10, wall / CPU ms a frame: call1 q0 2.396 -> 2.355 / 5.74 -> 5.67, q15 2.679 -> 2.658 / 7.55 -> 7.52, q30 2.717 -> 2.714 / 7.70 -> 7.84; call3 q0 3.153 -> 3.195 / 6.42 -> 6.27, q15 3.871 -> 3.738 / 8.42 -> 8.54, q30 3.888 -> 4.015 / 9.53 -> 9.59. Within the noise both ways: the refresh costs no time.
+
+## Block video: the two tile comparisons at one read (not taken)
+
+A kernel summing a tile against two planes at one read of the frame (sad2Rows: NEON, SSE2, Go): the moving and the changed comparisons in one pass, the second taken from it (even on a quiet frame skipped). Bytes and pictures as HEAD fb88208 on call1 and call3 (q10-q70), arm64 and amd64. Encoding (200 frames, 16 rounds ABAB BABA AABB BBAA, the best of 5, load 7-8, best / median): call1 q30 1.047 / 1.060 -> 1.039 / 1.049 ms a frame, q50 1.694 / 1.712 -> 1.675 / 1.698; call3 q30 0.662 / 0.678 -> 0.658 / 0.664, q60 1.035 / 1.049 -> 1.019 / 1.049. About -1%, the noise's: not taken (the user).
+
+## Block video: the chat colour at twice the step at the bottom (not taken)
+
+Cb and Cr at step 16 (the colour part's step byte's top bit, the prediction rounded alike on both sides) below block q20 / q40. 300 frames, load 7-8, bytes / luma / colour PSNR, now -> below 40: call1 q0 100.9 / 24.58 / 36.90 -> 98.7 / 24.57 / 34.95, q10 150.5 / 28.30 / 38.33 -> 154.6 / 28.15 / 35.80, q20 264.3 / 30.14 / 39.44 -> 294.3 / 30.23 / 36.62, q40 706.7 / 33.12 / 40.76 -> 712.7 / 33.01 / 37.12; call2 q0 92.3 -> 88.7 (colour 38.17 -> 35.39), q20 211.6 -> 244.8 (40.29 -> 37.04); call3 q0 8.5 -> 7.9 (41.91 -> 39.77), q40 121.9 -> 116.7 (44.09 -> 41.00). Bytes -4% to +16%, the colour -2 to -3.6 dB: nearly every colour goes by the palette, its index as dear at any step. Not taken (the user).
+
+## Block video: a dictionary of past tiles (count)
+
+tests/tmp/dictcount (BlockTileLog): the tiles block codes anew that had been shown before within the change limit, anywhere, out of the copies' reach (older than the 4 references or further than 7 pixels). Against the camera's past pixels call1 q10 / q30 / q50 21% / 9% / 4%, call2 40% / 13% / 4%, call3 q30 / q50 48% / 43%; against what the receiver showed (all a dictionary could hold) call1 16% / 2.2% / 0.3%, call2 29% / 1.4% / 0.3%, call3 0% / 0.1%. The atlas 20-37 B a coded tile: at most call1 q10 about 1.5 B a frame of 150 (1%), call2 q10 about 2 B of 126; nothing above q10. The shown tiles differ from the camera's by more than the limit: a dictionary for block video is not worth building (the user).
