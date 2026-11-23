@@ -100,6 +100,12 @@ var BlockVideoHold = 25
 // maps' bytes, the atlases' bytes.
 var BlockVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 
+// BlockTileLog (nil: off; for tests) is told each tile a change frame
+// sends: its index, a copy or coded, the frames it has stood still, moving
+// now, its difference from the camera before (as the limit's), the limit,
+// sent by a refresh.
+var BlockTileLog func(i int, copied bool, still int, moving bool, diff, limit int, refresh bool)
+
 // BlockPartStats (nil: off; for tests) adds up the block pictures' parts:
 // each channel's five streams as packed (sizes, types, masks, first and
 // second values), and the chat mode's luma picture and colour part.
@@ -573,6 +579,13 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			v.age[r[0]] = 0
 			coded++
 			refresh = true
+		}
+	}
+	if BlockTileLog != nil {
+		for i, mode := range v.tiles.mode {
+			if mode != tileKeep {
+				BlockTileLog(i, mode == tileCopy, int(v.still[i]), v.moving[i], d.tileMean(det, i%tw, i/tw, 0, 0), limit, refresh)
+			}
 		}
 	}
 	if coded+copies == 0 {
