@@ -104,6 +104,11 @@ var BlockVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 // decided (the others send nothing); 0 or 1: each.
 var BlockVideoQuiet = 3
 
+// BlockVideoMoveRun: a tile left coarse by a motion is refreshed only when
+// it has moved this many frames in a row (a small stir refreshes nothing;
+// as split video's SplitVideoMoveRun).
+var BlockVideoMoveRun = 3
+
 // BlockCopyLog (nil: off; for tests) is told each copy search's outcome:
 // stage 0 none found, 1 the newest decoded frame, 3 the camera's frames;
 // the reference and the luma offset; the newest decoded frame's best error
@@ -273,6 +278,7 @@ type BlockVideoEncoder struct {
 	best      []int
 	rough     []bool
 	still     []uint16
+	run       []uint16 // the frames in a row it has moved (BlockVideoMoveRun)
 	refreshes [][2]int
 	// refreshQ, refreshOff: the refresh's block quality and whether none
 	// (EncodeLadder's; Encode alone: at its quality).
@@ -374,6 +380,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.best = make([]int, d.tilesW*d.tilesH)
 		v.rough = make([]bool, d.tilesW*d.tilesH)
 		v.still = make([]uint16, d.tilesW*d.tilesH)
+		v.run = make([]uint16, d.tilesW*d.tilesH)
 		for i := range v.after {
 			v.after[i] = d.tileMean(frame, i%d.tilesW, i/d.tilesW, 0, 0)
 			v.best[i] = d.tileMean(det, i%d.tilesW, i/d.tilesW, 0, 0)
@@ -418,8 +425,14 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > limit*BlockVideoMoving
 		if v.moving[i] {
 			v.still[i] = 0
-		} else if v.still[i] < 1<<15 {
-			v.still[i]++
+			if v.run[i] < 1<<15 {
+				v.run[i]++
+			}
+		} else {
+			v.run[i] = 0
+			if v.still[i] < 1<<15 {
+				v.still[i]++
+			}
 		}
 	}
 	v.keepCamera(det)
@@ -697,7 +710,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			v.after[i] = d.tileMean(frame, i%tw, i/tw, 0, 0)
 			if mode == tileCode && (refresh || v.Drop == 0) {
 				v.best[i], v.rough[i] = d.tileMean(det, i%tw, i/tw, 0, 0), false
-			} else if v.moving[i] {
+			} else if v.moving[i] && int(v.run[i]) >= BlockVideoMoveRun {
 				v.rough[i] = true // left coarse by a motion: refreshed once it stops
 			}
 			x, y := (i%tw)*blockTile, (i/tw)*blockTile
