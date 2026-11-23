@@ -138,14 +138,16 @@ type payloadStream struct {
 	size     int
 	method   byte
 	err      error
+	next     *palCarryCh // the palette stream's models after it (kept when it is taken)
 }
 
 type payloadPacker struct {
 	buffers  [15][]byte
 	contrast [3][]byte
-	ctx      bool // also try the context-coded methods (Encoder.BlockCtx)
-	mask     bool // also try the context-coded masks (Encoder.BlockMask)
-	compact  bool // BRC2 (compactPayload) instead of BRC1
+	ctx      bool      // also try the context-coded methods (Encoder.BlockCtx)
+	mask     bool      // also try the context-coded masks (Encoder.BlockMask)
+	compact  bool      // BRC2 (compactPayload) instead of BRC1
+	carry    *palCarry // block video's palette models carried (nil: none)
 }
 
 // Limit entropy workers to avoid oversubscribing the image conversion workers.
@@ -250,8 +252,12 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 		}
 		if h.palette && i%5 == 2 {
 			// The palette's stream by its own models (block_palette.go).
-			if c := encodePalStream(job.src); c != nil && len(c) < len(job.dst) {
-				job.dst, job.method = c, methodPalette
+			var carry *palCarryCh
+			if p.carry != nil {
+				carry = &p.carry.ch[i/5]
+			}
+			if c, next := encodePalStream(job.src, carry); c != nil && len(c) < len(job.dst) {
+				job.dst, job.method, job.next = c, methodPalette, next
 			}
 		}
 		if p.mask && i%5 == 2 && h.macro >= 4 && !h.palette {
@@ -279,6 +285,9 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 			return nil, streams[i].err
 		}
 		size += len(streams[i].dst)
+		if p.carry != nil && streams[i].method == methodPalette && streams[i].next != nil {
+			p.carry.ch[i/5] = *streams[i].next // the models as the decoder will have them
+		}
 	}
 	if cap(dst) < size {
 		dst = make([]byte, 0, size)
@@ -303,12 +312,13 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 }
 
 func decompressPayload(data, dst []byte, parallel bool) ([]byte, error) {
-	return decompressPayloadExt(data, dst, parallel, false)
+	return decompressPayloadExt(data, dst, parallel, false, nil)
 }
 
 // decompressPayloadExt is decompressPayload; ext: the values may be given
 // apart (the chat mode), their streams empty.
-func decompressPayloadExt(data, dst []byte, parallel, ext bool) ([]byte, error) {
+// carry: block video's palette models carried (nil: none).
+func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry) ([]byte, error) {
 	noSum := false
 	if len(data) >= 4 && string(data[:4]) == compactMagic {
 		var err error
@@ -440,7 +450,11 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool) ([]byte, error) 
 		case methodCtxRange:
 			job.err = decodeCtxRangeInto(job.dst, job.src)
 		case methodPalette:
-			job.err = decodePalStream(job.dst, job.src)
+			var c *palCarryCh
+			if carry != nil {
+				c = &carry.ch[i/5]
+			}
+			job.err = decodePalStream(job.dst, job.src, c)
 		default:
 			job.err = fmt.Errorf("unsupported compression method %d", job.method)
 		}

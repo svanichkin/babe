@@ -270,7 +270,10 @@ type BlockVideoEncoder struct {
 
 // NewBlockVideoEncoder codes with enc (the block mode: its ladder off).
 func NewBlockVideoEncoder(enc *Encoder) *BlockVideoEncoder {
-	return &BlockVideoEncoder{Enc: enc, dec: BlockVideoDecoder{Dec: NewDecoder()}}
+	enc.palCarry = &palCarry{}
+	v := &BlockVideoEncoder{Enc: enc, dec: BlockVideoDecoder{Dec: NewDecoder()}}
+	v.dec.Dec.palCarry = &palCarry{}
+	return v
 }
 
 // UseAdaptivePalette codes the masks by a palette learnt from the stream
@@ -312,7 +315,8 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			v.Enc.Palette.Reset()
 		}
 		var out []byte
-		v.chatModels = nil // a keyframe: the chat colours' models anew (the receiver's too)
+		v.chatModels = nil           // a keyframe: the chat colours' models anew (the receiver's too)
+		v.Enc.palCarry = &palCarry{} // and the palette streams' models
 		if v.Chat {
 			luma, colour, err := v.encodeChat(frame, q)
 			if err != nil {
@@ -837,6 +841,7 @@ type BlockVideoDecoder struct {
 
 // NewBlockVideoDecoder decodes with dec.
 func NewBlockVideoDecoder(dec *Decoder) *BlockVideoDecoder {
+	dec.palCarry = &palCarry{}
 	return &BlockVideoDecoder{Dec: dec}
 }
 
@@ -874,7 +879,8 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		if d.Dec.Palette != nil && !d.Dec.Palette.sync.on {
 			d.Dec.Palette.Reset()
 		}
-		d.Dec.chatModels = nil // a keyframe: the chat colours' models anew
+		d.Dec.chatModels = nil       // a keyframe: the chat colours' models anew
+		d.Dec.palCarry = &palCarry{} // and the palette streams' models
 		pic := data[1:]
 		var im *image.RGBA
 		var err error
