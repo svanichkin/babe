@@ -29,6 +29,19 @@ static atomic_int oneFpsOn = 0;
 static atomic_int outlineOn = 0;
 static atomic_int glyphQuality = 50;
 
+// GraphView is the traffic graph over the picture's bottom (uiGraph): a
+// column a second, the bytes a second (blue) and the mean frame times
+// graphFrameX (orange) on one scale (the largest shown: a new largest
+// redraws it all), each
+// second's quality its column's tint (red q0 to green q100), written where
+// it changes.
+@interface GraphView : NSView
+@property (strong) NSData *traffic, *frameB, *quality;
+@end
+static GraphView *graph;
+// graphFrameX: the mean frame drawn this many times larger, to be seen.
+static const double graphFrameX = 15;
+
 @interface BabeDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(strong) NSWindow *window;
 @end
@@ -81,6 +94,10 @@ static void showQuality(int q) {
     view.wantsLayer = YES;
     view.layer.backgroundColor = NSColor.blackColor.CGColor;
     [root addSubview:view];
+    graph = [[GraphView alloc] initWithFrame:NSMakeRect(0,0,view.frame.size.width,84)];
+    graph.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
+    graph.hidden = YES;
+    [view addSubview:graph];
     metrics = [NSTextField labelWithString:pendingError ?: @"Ожидание камеры…"];
     metrics.frame = NSMakeRect(20,140,760,58);
     metrics.maximumNumberOfLines = 3;
@@ -272,6 +289,77 @@ void uiAddCodec(const char *name) {
 static NSString *bytesText(double b) {
     return b < 1024 ? [NSString stringWithFormat:@"%.0f Б",b] : [NSString stringWithFormat:@"%.1f КиБ",b/1024];
 }
+@implementation GraphView
+- (BOOL)isOpaque { return NO; }
+- (NSView *)hitTest:(NSPoint)p { return nil; } // clicks pass through to the picture
+- (void)drawRect:(NSRect)dirty {
+    NSRect b = self.bounds;
+    [[NSColor colorWithWhite:0 alpha:0.55] setFill];
+    NSRectFillUsingOperation(b, NSCompositingOperationSourceOver);
+    int n = (int)(self.traffic.length / sizeof(double));
+    if (n == 0) return;
+    const double *tr = self.traffic.bytes, *fr = self.frameB.bytes;
+    const int *qs = self.quality.bytes;
+    const CGFloat bw = 4, top = 16;
+    int shown = MIN(n, (int)(b.size.width / bw));
+    int first = n - shown;
+    double mx = 1;
+    for (int i = first; i < n; i++) mx = MAX(mx, MAX(tr[i], fr[i]*graphFrameX));
+    CGFloat ph = b.size.height - top;
+    CGFloat x0 = b.size.width - shown*bw;
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightMedium];
+    NSDictionary *white = @{NSFontAttributeName:font, NSForegroundColorAttributeName:NSColor.whiteColor};
+    NSColor *blue = [NSColor colorWithRed:0.3 green:0.65 blue:1 alpha:1];
+    NSColor *orange = [NSColor colorWithRed:1 green:0.6 blue:0.15 alpha:1];
+    for (int i = first; i < n; i++) {
+        CGFloat x = x0 + (i-first)*bw;
+        int q = MIN(MAX(qs[i],0),100);
+        [[NSColor colorWithHue:0.33*q/100.0 saturation:0.8 brightness:0.6 alpha:0.5] setFill];
+        NSRectFillUsingOperation(NSMakeRect(x, 0, bw, ph), NSCompositingOperationSourceOver);
+        [blue setFill];
+        NSRectFill(NSMakeRect(x, 0, bw-1, ph*tr[i]/mx));
+        if (fr[i] > 0) {
+            [orange setFill];
+            NSRectFill(NSMakeRect(x, 0, bw-1, MAX(1, ph*fr[i]*graphFrameX/mx)));
+        }
+    }
+    // The quality's marks over the columns: a line where it changes, its
+    // value on a dark box (not hidden by the bars).
+    for (int i = first; i < n; i++) {
+        if (i != first && qs[i-1] == qs[i]) continue;
+        CGFloat x = x0 + (i-first)*bw;
+        [[NSColor colorWithWhite:1 alpha:0.7] setFill];
+        NSRectFill(NSMakeRect(x, 0, 1, ph));
+        NSString *s = [NSString stringWithFormat:@"q%d", qs[i]];
+        NSSize sz = [s sizeWithAttributes:white];
+        [[NSColor colorWithWhite:0 alpha:0.75] setFill];
+        NSRectFillUsingOperation(NSMakeRect(x+1, ph-15, sz.width+4, sz.height+1), NSCompositingOperationSourceOver);
+        [s drawAtPoint:NSMakePoint(x+3, ph-14) withAttributes:white];
+    }
+    NSMutableAttributedString *t = [NSMutableAttributedString new];
+    [t appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"трафик %@/с", bytesText(tr[n-1])] attributes:@{NSFontAttributeName:font, NSForegroundColorAttributeName:blue}]];
+    [t appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"   кадр %@ (×%.0f)", bytesText(fr[n-1]), graphFrameX] attributes:@{NSFontAttributeName:font, NSForegroundColorAttributeName:orange}]];
+    [t appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"   шкала до %@/с", bytesText(mx)] attributes:white]];
+    [t drawAtPoint:NSMakePoint(4, b.size.height - 14)];
+}
+@end
+
+// uiGraph shows the graph's seconds (the oldest first): the bytes a second,
+// the mean frame, the quality.
+void uiGraph(const double *traffic, const double *frameB, const int *q, int n) {
+    NSData *t = [NSData dataWithBytes:traffic length:n*sizeof(double)];
+    NSData *f = [NSData dataWithBytes:frameB length:n*sizeof(double)];
+    NSData *qq = [NSData dataWithBytes:q length:n*sizeof(int)];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!graph) return;
+        graph.traffic = t;
+        graph.frameB = f;
+        graph.quality = qq;
+        graph.hidden = n == 0;
+        graph.needsDisplay = YES;
+    });
+}
+
 static atomic_int publishing = 0;
 // uiPublish shows a frame: copied here, drawn on the main thread without
 // waiting for it. While the window has not drawn the frame before, this one

@@ -227,6 +227,7 @@ type meter struct {
 	ssimSum, mseSum    float64
 	fps, frameB, rateB float64
 	ssim, psnr         float64
+	tick               bool // a second closed: fps, frameB, rateB new (the graph's)
 }
 
 // add counts a frame of n bytes; q: whether ssim and mse were measured.
@@ -251,6 +252,7 @@ func (m *meter) add(now time.Time, n int, ssim, mse float64, q bool) {
 		}
 		m.frames, m.bytes, m.measured, m.ssimSum, m.mseSum = 0, 0, 0, 0, 0
 		m.start = now
+		m.tick = true
 	}
 }
 

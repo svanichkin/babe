@@ -35,6 +35,7 @@ void uiPublish(const uint8_t*,int,int,int,double,double,double,double,double,dou
 void uiPublishYCC(const uint8_t*,const uint8_t*,const uint8_t*,int,int,int,int,double,double,double,double,double,double,int,const char*,const char*);
 void uiError(const char*);
 void uiPanel(const char*);
+void uiGraph(const double*,const double*,const int*,int);
 */
 import "C"
 import (
@@ -166,6 +167,7 @@ func capture(ctx context.Context, p *processor) {
 						ssim, mse, measured := p.measureY(ycc.Y, ycc.YStride, w, h)
 						now := time.Now()
 						m.add(now, size, ssim, mse, measured)
+						trafficGraph.tick(&m, q)
 						cpu.update(now, p.childPIDs())
 						name := C.CString(p.codecName())
 						net := C.CString(p.netStatus())
@@ -216,6 +218,7 @@ func capture(ctx context.Context, p *processor) {
 			}
 			now := time.Now()
 			m.add(now, size, ssim, mse, measured)
+			trafficGraph.tick(&m, q)
 			cpu.update(now, p.childPIDs())
 			name := C.CString(label)
 			net := C.CString(p.netStatus())
@@ -235,3 +238,31 @@ func capture(ctx context.Context, p *processor) {
 }
 
 func showError(s string) { p := C.CString(s); defer C.free(unsafe.Pointer(p)); C.uiError(p) }
+
+// graphSeconds are the seconds the traffic graph keeps.
+const graphSeconds = 600
+
+// graphHist is the traffic graph's seconds (the oldest first): the bytes
+// a second, the mean frame, the quality.
+type graphHist struct {
+	traffic, frame []float64
+	q              []C.int
+}
+
+var trafficGraph graphHist
+
+// tick adds the meter's second when it has just closed one, and shows the
+// graph.
+func (g *graphHist) tick(m *meter, q int) {
+	if !m.tick {
+		return
+	}
+	m.tick = false
+	g.traffic = append(g.traffic, m.rateB)
+	g.frame = append(g.frame, m.frameB)
+	g.q = append(g.q, C.int(q))
+	if n := len(g.traffic); n > graphSeconds {
+		g.traffic, g.frame, g.q = g.traffic[n-graphSeconds:], g.frame[n-graphSeconds:], g.q[n-graphSeconds:]
+	}
+	C.uiGraph((*C.double)(unsafe.Pointer(&g.traffic[0])), (*C.double)(unsafe.Pointer(&g.frame[0])), &g.q[0], C.int(len(g.traffic)))
+}
