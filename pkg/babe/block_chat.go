@@ -88,6 +88,7 @@ func cellHas(c CellAt, m uint64, x, y int) bool {
 
 // chatModels are the colours' models.
 type chatModels struct {
+	near    [2][2]bitModel // as the block above's, as the one left's (by role)
 	same    [2]bitModel
 	inPal   [2]bitModel
 	hi, lo  [256]bitModel
@@ -104,6 +105,9 @@ type signedModel struct {
 
 func newChatModels() *chatModels {
 	m := &chatModels{}
+	for k := range m.near {
+		resetBitModels(m.near[k][:])
+	}
 	resetBitModels(m.same[:])
 	resetBitModels(m.inPal[:])
 	resetBitModels(m.hi[:])
@@ -158,6 +162,75 @@ func (s *signedModel) decode(d *ctxDecoder) int {
 	return a + 1
 }
 
+// chatBlock is a block of a chat picture: its corner, side, two-tone.
+type chatBlock struct {
+	x, y, s int
+	two     bool
+}
+
+// chatNear is, for each colour of blocks (in order; a two-tone block's
+// two), the colour of the block above it and of the block left of it (of
+// the same role; a solid one's only) as the index of an earlier colour, -1
+// none: both sides from the layout alone. A map of 2 x 2 cells holds each
+// block's index as it is passed.
+func chatNear(blocks []chatBlock) (above, left []int32) {
+	const g = 2
+	mx, my := 0, 0
+	for _, b := range blocks {
+		mx, my = max(mx, b.x+b.s), max(my, b.y+b.s)
+	}
+	gw, gh := (mx+g-1)/g, (my+g-1)/g
+	owner := make([]int32, gw*gh)
+	for i := range owner {
+		owner[i] = -1
+	}
+	first := make([]int32, len(blocks))
+	n := int32(0)
+	for i, b := range blocks {
+		first[i] = n
+		n++
+		if b.two {
+			n++
+		}
+	}
+	above, left = make([]int32, n), make([]int32, n)
+	at := func(x, y, role int) int32 {
+		if x < 0 || y < 0 {
+			return -1
+		}
+		o := owner[(y/g)*gw+x/g]
+		if o < 0 {
+			return -1
+		}
+		if blocks[o].two {
+			return first[o] + int32(role)
+		}
+		return first[o]
+	}
+	for i, b := range blocks {
+		for r := 0; r < 1+b2i(b.two); r++ {
+			k := first[i] + int32(r)
+			above[k], left[k] = at(b.x, b.y-1, r), at(b.x-1, b.y, r)
+		}
+		for y := b.y / g; y < (b.y+b.s+g-1)/g; y++ {
+			for x := b.x / g; x < (b.x+b.s+g-1)/g; x++ {
+				owner[y*gw+x] = int32(i)
+			}
+		}
+	}
+	return above, left
+}
+
+// chatIn is whether c is among cs.
+func chatIn(cs []chatColour, c chatColour) bool {
+	for _, x := range cs {
+		if x == c {
+			return true
+		}
+	}
+	return false
+}
+
 // chatWidth is a palette's index width.
 func chatWidth(t *palTab) int {
 	if t == nil || len(t.keys) < 2 {
@@ -168,8 +241,9 @@ func chatWidth(t *palTab) int {
 
 // encodeChatColours codes the colours (cols) of a picture by the palette t
 // (nil: none).
-// m: the models (carried from picture to picture by video; nil: new).
-func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m *chatModels) []byte {
+// m: the models (carried from picture to picture by video; nil: new);
+// above, left: each colour's neighbours' (chatNear).
+func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m *chatModels, above, left []int32) []byte {
 	e := newCtxEncoder(make([]byte, 0, len(cols)))
 	if m == nil {
 		m = newChatModels()
@@ -190,6 +264,31 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 		if s {
 			continue
 		}
+		// As the block above's or the one left's (each when there and not
+		// one tried already).
+		hit := false
+		var tried [3]chatColour
+		nt := 0
+		if i > 0 {
+			tried[0], nt = cols[i-1], 1
+		}
+		for k, j := range [2]int32{above[i], left[i]} {
+			if j < 0 || chatIn(tried[:nt], cols[j]) {
+				continue
+			}
+			hit = c == cols[j]
+			e.encode(&m.near[k][r], b2u(hit))
+			if hit {
+				break
+			}
+			tried[nt], nt = cols[j], nt+1
+		}
+		if hit {
+			continue
+		}
+		if above[i] >= 0 {
+			prevOf = cols[above[i]] // the difference from the block above's
+		}
 		if t != nil && len(t.keys) > 0 {
 			idx, ok := t.idx[c.key(step)]
 			e.encode(&m.inPal[m.lastHit], b2u(ok))
@@ -208,7 +307,7 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 }
 
 // decodeChatColours decodes n colours coded by encodeChatColours.
-func decodeChatColours(src []byte, roles []byte, step byte, t *palTab, m *chatModels) ([]chatColour, error) {
+func decodeChatColours(src []byte, roles []byte, step byte, t *palTab, m *chatModels, above, left []int32) ([]chatColour, error) {
 	d := newCtxDecoder(src)
 	if m == nil {
 		m = newChatModels()
@@ -225,6 +324,29 @@ func decodeChatColours(src []byte, roles []byte, step byte, t *palTab, m *chatMo
 			cols[i] = cols[i-1]
 			prev[r] = cols[i]
 			continue
+		}
+		hit := false
+		var tried [3]chatColour
+		nt := 0
+		if i > 0 {
+			tried[0], nt = cols[i-1], 1
+		}
+		for k, j := range [2]int32{above[i], left[i]} {
+			if j < 0 || j >= int32(i) || chatIn(tried[:nt], cols[j]) {
+				continue
+			}
+			if d.decode(&m.near[k][r]) == 1 {
+				cols[i], hit = cols[j], true
+				break
+			}
+			tried[nt], nt = cols[j], nt+1
+		}
+		if hit {
+			prev[r] = cols[i]
+			continue
+		}
+		if above[i] >= 0 && above[i] < int32(i) {
+			prevOf = cols[above[i]]
 		}
 		if t != nil && len(t.keys) > 0 {
 			ok := d.decode(&m.inPal[m.lastHit])
@@ -330,7 +452,12 @@ func (st *chatState) chatLuma(cs *channelStreams, l palLayout) error {
 	if st.ap != nil {
 		t = &st.ap.tab[0][pkColour]
 	}
-	if st.cols, err = decodeChatColours(st.part[1+k:1+k+int(n)], roles, step, t, st.models); err != nil {
+	cb := make([]chatBlock, len(blocks))
+	for i, b := range blocks {
+		cb[i] = chatBlock{int(b.x), int(b.y), int(b.side), b.two}
+	}
+	above, left := chatNear(cb)
+	if st.cols, err = decodeChatColours(st.part[1+k:1+k+int(n)], roles, step, t, st.models, above, left); err != nil {
 		return err
 	}
 	var fg, bg []byte
@@ -425,7 +552,12 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 	if v.chatModels == nil {
 		v.chatModels = newChatModels()
 	}
-	coded := encodeChatColours(cols, roles, step, t, v.chatModels)
+	cb := make([]chatBlock, len(e.ch[chY].cells))
+	for i, c := range e.ch[chY].cells {
+		cb[i] = chatBlock{c.X, c.Y, c.Side, c.Mask != 0}
+	}
+	above, left := chatNear(cb)
+	coded := encodeChatColours(cols, roles, step, t, v.chatModels, above, left)
 	part := binary.AppendUvarint([]byte{step}, uint64(len(coded)))
 	return b, append(part, coded...), nil
 }
