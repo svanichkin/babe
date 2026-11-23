@@ -26,6 +26,8 @@ static atomic_int filter = 0;
 static atomic_int glyphsOn = 0;
 static atomic_int grainOn = 0;
 static atomic_int oneFpsOn = 0;
+static atomic_int compareMode = 0;   // 0 off, 1 a vertical cut, 2 a horizontal one
+static atomic_int compareFrac = 500; // the cut, thousandths of the picture
 static atomic_int outlineOn = 0;
 static atomic_int glyphQuality = 50;
 
@@ -39,6 +41,13 @@ static atomic_int glyphQuality = 50;
 @property (strong) NSData *traffic, *frameB, *quality;
 @end
 static GraphView *graph;
+
+// CompareView is the comparison's cut over the picture (uiCompare): its
+// line and the two sides' names, dragged by the mouse; it takes the
+// mouse only while comparing.
+@interface CompareView : NSView
+@end
+static CompareView *compareView;
 // graphFrameX: the mean frame drawn this many times larger, to be seen.
 static const double graphFrameX = 15;
 
@@ -93,7 +102,13 @@ static void showQuality(int q) {
     view.imageScaling = NSImageScaleProportionallyDown; // 1:1 at most, smaller with the window
     view.wantsLayer = YES;
     view.layer.backgroundColor = NSColor.blackColor.CGColor;
+    // The controls over the picture (black around it) in the dark look:
+    // light text and edges, not dark on black (unseen).
+    view.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     [root addSubview:view];
+    compareView = [[CompareView alloc] initWithFrame:view.bounds];
+    compareView.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
+    [view addSubview:compareView];
     graph = [[GraphView alloc] initWithFrame:NSMakeRect(0,0,view.frame.size.width,84)];
     graph.autoresizingMask = NSViewWidthSizable|NSViewMaxYMargin;
     graph.hidden = YES;
@@ -164,6 +179,14 @@ static void showQuality(int q) {
     oneFps.frame = NSMakeRect(8,view.frame.size.height-30,200,22);
     oneFps.autoresizingMask = NSViewMinYMargin;
     [view addSubview:oneFps];
+    // Block video against itself without the refresh after a motion, cut
+    // across or down (the cut dragged on the picture).
+    NSPopUpButton *cmp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(8,view.frame.size.height-58,260,24) pullsDown:NO];
+    [cmp addItemsWithTitles:@[@"Сравнение: выкл", @"Сравнение: разрез по вертикали", @"Сравнение: разрез по горизонтали"]];
+    cmp.target = self;
+    cmp.action = @selector(compareChanged:);
+    cmp.autoresizingMask = NSViewMinYMargin;
+    [view addSubview:cmp];
     // Babe exp: the shapes outlined (display only).
     NSButton *outline = [NSButton checkboxWithTitle:@"Обводка форм (exp)" target:self action:@selector(outlineToggled:)];
     outline.frame = NSMakeRect(600,112,200,22);
@@ -246,6 +269,10 @@ static void showQuality(int q) {
 - (void)outlineToggled:(NSButton *)sender {
     atomic_store(&outlineOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
+- (void)compareChanged:(NSPopUpButton *)sender {
+    atomic_store(&compareMode,(int)sender.indexOfSelectedItem);
+    compareView.needsDisplay = YES;
+}
 - (void)oneFpsToggled:(NSButton *)sender {
     atomic_store(&oneFpsOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
@@ -269,6 +296,8 @@ int uiCodec(void) { return atomic_load(&codec); }
 int uiNetwork(void) { return atomic_load(&network); }
 int uiGrain(void) { return atomic_load(&grainOn); }
 int uiOneFps(void) { return atomic_load(&oneFpsOn); }
+int uiCompare(void) { return atomic_load(&compareMode); }
+int uiCompareFrac(void) { return atomic_load(&compareFrac); }
 int uiOutline(void) { return atomic_load(&outlineOn); }
 int uiScale(void) { return atomic_load(&scalePct); }
 int uiFilter(void) { return atomic_load(&filter); }
@@ -289,6 +318,62 @@ void uiAddCodec(const char *name) {
 static NSString *bytesText(double b) {
     return b < 1024 ? [NSString stringWithFormat:@"%.0f Б",b] : [NSString stringWithFormat:@"%.1f КиБ",b/1024];
 }
+@implementation CompareView
+- (BOOL)isOpaque { return NO; }
+// The picture's rectangle in the view (proportionally down, centred).
+- (NSRect)pictureRect {
+    NSRect b = self.bounds;
+    NSSize s = view.image ? view.image.size : b.size;
+    if (s.width <= 0 || s.height <= 0) return b;
+    CGFloat k = MIN(1, MIN(b.size.width/s.width, b.size.height/s.height));
+    CGFloat w = s.width*k, h = s.height*k;
+    return NSMakeRect((b.size.width-w)/2, (b.size.height-h)/2, w, h);
+}
+- (NSView *)hitTest:(NSPoint)p {
+    return atomic_load(&compareMode) ? [super hitTest:p] : nil;
+}
+- (void)dragTo:(NSEvent *)e {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    NSRect r = [self pictureRect];
+    double f = atomic_load(&compareMode) == 1 ? (p.x - r.origin.x)/r.size.width : 1 - (p.y - r.origin.y)/r.size.height;
+    atomic_store(&compareFrac, (int)(1000*MIN(MAX(f, 0.02), 0.98)));
+    self.needsDisplay = YES;
+}
+- (void)mouseDown:(NSEvent *)e { [self dragTo:e]; }
+- (void)mouseDragged:(NSEvent *)e { [self dragTo:e]; }
+- (void)drawRect:(NSRect)dirty {
+    int mode = atomic_load(&compareMode);
+    if (!mode) return;
+    NSRect r = [self pictureRect];
+    double f = atomic_load(&compareFrac)/1000.0;
+    NSFont *font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+    NSDictionary *at = @{NSFontAttributeName:font, NSForegroundColorAttributeName:NSColor.whiteColor};
+    NSString *a = @"сейчас", *b = @"без дообновления";
+    NSSize sa = [a sizeWithAttributes:at], sb = [b sizeWithAttributes:at];
+    NSPoint pa, pb;
+    [[NSColor colorWithWhite:1 alpha:0.9] setFill];
+    if (mode == 1) {
+        CGFloat x = r.origin.x + f*r.size.width;
+        NSRectFill(NSMakeRect(x-1, r.origin.y, 2, r.size.height));
+        pa = NSMakePoint(x-sa.width-10, NSMaxY(r)-22);
+        pb = NSMakePoint(x+8, NSMaxY(r)-22);
+    } else {
+        CGFloat y = NSMaxY(r) - f*r.size.height;
+        NSRectFill(NSMakeRect(r.origin.x, y-1, r.size.width, 2));
+        pa = NSMakePoint(NSMaxX(r)-sa.width-12, y+6);
+        pb = NSMakePoint(NSMaxX(r)-sb.width-12, y-22);
+    }
+    for (int i = 0; i < 2; i++) {
+        NSString *s = i ? b : a;
+        NSSize sz = i ? sb : sa;
+        NSPoint p = i ? pb : pa;
+        [[NSColor colorWithWhite:0 alpha:0.7] setFill];
+        NSRectFillUsingOperation(NSMakeRect(p.x-4, p.y-2, sz.width+8, sz.height+4), NSCompositingOperationSourceOver);
+        [s drawAtPoint:p withAttributes:at];
+    }
+}
+@end
+
 @implementation GraphView
 - (BOOL)isOpaque { return NO; }
 - (NSView *)hitTest:(NSPoint)p { return nil; } // clicks pass through to the picture

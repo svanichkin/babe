@@ -24,6 +24,8 @@ int uiCodec(void);
 int uiNetwork(void);
 int uiGrain(void);
 int uiOneFps(void);
+int uiCompare(void);
+int uiCompareFrac(void);
 int uiOutline(void);
 int uiScale(void);
 int uiFilter(void);
@@ -205,6 +207,21 @@ func capture(ctx context.Context, p *processor) {
 				label += fmt.Sprintf(" → глифы text %d", gq)
 			}
 			ssim, mse, measured := p.measure(im)
+			// The comparison (display only, measured before): block video
+			// without the refresh after a motion on the other side of a cut.
+			if mode := int(C.uiCompare()); mode != 0 {
+				if bv, ok := p.codecs[p.cur].(*blockVideo); ok && p.frame != nil {
+					if comparing.for_ != bv {
+						comparing = compareSide{for_: bv, c: &blockVideo{noRefresh: true}}
+					}
+					if b, _, err := comparing.c.run(p.frame, nil, q); err == nil && b != nil && b.Rect == im.Rect {
+						im = comparing.compose(im, b, mode, int(C.uiCompareFrac()))
+						label += " · сравнение"
+					}
+				}
+			} else {
+				comparing = compareSide{}
+			}
 			filterChoice = int(C.uiFilter())
 			im = filtered(im) // display only: measured before
 			if o, ok := p.codecs[p.cur].(interface{ outlined() *image.RGBA }); ok && C.uiOutline() != 0 {
@@ -265,4 +282,38 @@ func (g *graphHist) tick(m *meter, q int) {
 		g.traffic, g.frame, g.q = g.traffic[n-graphSeconds:], g.frame[n-graphSeconds:], g.q[n-graphSeconds:]
 	}
 	C.uiGraph((*C.double)(unsafe.Pointer(&g.traffic[0])), (*C.double)(unsafe.Pointer(&g.frame[0])), &g.q[0], C.int(len(g.traffic)))
+}
+
+// compareSide is the comparison's other side: a block video without the
+// refresh after a motion, coding the same camera frames (for: the codec
+// it is set beside; a new one for another).
+type compareSide struct {
+	for_ *blockVideo
+	c    *blockVideo
+	out  *image.RGBA
+}
+
+var comparing compareSide
+
+// compose is a on one side of the cut and b on the other (mode 1: a
+// vertical cut, a left; 2: a horizontal cut, a above), the cut at frac
+// thousandths of the picture.
+func (s *compareSide) compose(a, b *image.RGBA, mode, frac int) *image.RGBA {
+	if s.out == nil || s.out.Rect != a.Rect {
+		s.out = image.NewRGBA(a.Rect)
+	}
+	w, h := a.Rect.Dx(), a.Rect.Dy()
+	cx, cy := w*frac/1000, h*frac/1000
+	for y := 0; y < h; y++ {
+		row := s.out.Pix[y*s.out.Stride : y*s.out.Stride+4*w]
+		src := a.Pix[y*a.Stride:]
+		if mode == 2 && y >= cy {
+			src = b.Pix[y*b.Stride:]
+		}
+		copy(row, src[:4*w])
+		if mode == 1 {
+			copy(row[4*cx:], b.Pix[y*b.Stride+4*cx:y*b.Stride+4*w])
+		}
+	}
+	return s.out
 }

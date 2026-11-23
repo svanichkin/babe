@@ -232,6 +232,8 @@ type blockVideo struct {
 	q     int
 	src   []byte      // the luma of the frame the picture shown was made of
 	shown *image.RGBA // the decoder's picture, copied
+	// noRefresh: no refresh after a motion (the comparison's other side).
+	noRefresh bool
 }
 
 // name: the menu's before the first frame, then with the quality.
@@ -261,6 +263,7 @@ func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		c.enc.UseAcknowledgedPalette()
 		c.dec.UseAcknowledgedPalette()
 		c.enc.Chat = true // the chat mode below q60 (pkg/babe/block_chat.go)
+		c.enc.NoRefresh = c.noRefresh
 	}
 	c.q, c.src = q, frame.Y
 	if netChoice > 0 {
