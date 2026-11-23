@@ -23,7 +23,9 @@ type Decoder struct {
 	// chatModels: block video's chat colours' models, carried from picture
 	// to picture (a keyframe starts them anew: BlockVideoDecoder).
 	chatModels *chatModels
-	say        textScratch // Say's buffers (-ctext)
+	// palCarry: block video's palette streams' models, carried likewise.
+	palCarry *palCarry
+	say      textScratch // Say's buffers (-ctext)
 
 	// Palette, when set, is the cells' palette learnt from the stream
 	// (block_palette.go): used by the payloads coded with one, learning
@@ -876,7 +878,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	if len(compData) >= 4 && (string(compData[:4]) == bsm3Magic || string(compData[:4]) == bsm4Magic) {
 		return d.decodeBSM3(compData)
 	}
-	payload, err := decompressPayloadExt(compData, d.payload[:0], d.Parallel, d.chat != nil)
+	payload, err := decompressPayloadExt(compData, d.payload[:0], d.Parallel, d.chat != nil, d.palCarry)
 	if err != nil {
 		return nil, fmt.Errorf("decode payload: %w", err)
 	}

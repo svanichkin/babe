@@ -219,6 +219,9 @@ type Encoder struct {
 	// layer of their own ahead of the tree (more cells at higher
 	// qualities); the search plans and codes only the rest.
 	Hybrid bool
+	// palCarry: block video's palette streams' models carried from picture
+	// to picture (BlockVideoEncoder's; nil: none).
+	palCarry *palCarry
 	// NoScreen keeps the blend from turning the hybrid's screen layer (text
 	// cells, no copies of the reference in them) on: a camera's video.
 	NoScreen bool
@@ -1067,6 +1070,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		}
 	}
 	e.packer.compact = true // BRC2
+	e.packer.carry = e.palCarry
 	comp, err := e.packer.compress(raw, e.comp[:0], e.Parallel)
 	if err != nil {
 		return nil, err

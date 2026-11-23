@@ -696,6 +696,60 @@ func newPalModels() *palModels {
 	return m
 }
 
+// palCarry is block video's palette streams' models carried from picture
+// to picture, a channel each (anew at keyframes on both sides; none: new
+// every picture, the masks left by bytes only, as for a still picture):
+// the flags' and indices' models, and the masks left's bits by the
+// palRestOrder bits before (a 4 x 4 mask's bit above is four back), their
+// method methodCtxBits when smallest.
+type palCarry struct{ ch [3]palCarryCh }
+
+type palCarryCh struct {
+	m    palModels
+	rest [1 << palRestOrder]bitModel
+	set  bool
+}
+
+const palRestOrder = 8
+
+// ready makes c's models new when they are not yet.
+func (c *palCarryCh) ready() {
+	if !c.set {
+		c.m = *newPalModels()
+		resetBitModels(c.rest[:])
+		c.set = true
+	}
+}
+
+// encodeRestBits codes rest's bits by the models (updated).
+func encodeRestBits(rest []byte, models *[1 << palRestOrder]bitModel) []byte {
+	e := newCtxEncoder(make([]byte, 0, len(rest)/2+8))
+	var h uint32
+	for _, b := range rest {
+		for i := 7; i >= 0; i-- {
+			bit := uint32(b>>i) & 1
+			e.encode(&models[h], bit)
+			h = (h<<1 | bit) & (1<<palRestOrder - 1)
+		}
+	}
+	return e.finishShort()
+}
+
+func decodeRestBits(dst, src []byte, models *[1 << palRestOrder]bitModel) error {
+	d := newCtxDecoder(src)
+	var h uint32
+	for j := range dst {
+		var b byte
+		for range 8 {
+			bit := d.decode(&models[h])
+			b = b<<1 | byte(bit)
+			h = (h<<1 | bit) & (1<<palRestOrder - 1)
+		}
+		dst[j] = b
+	}
+	return d.err()
+}
+
 // encodeTree codes the low n bits of v (first the highest) by the bit tree t.
 func encodeTree(e *ctxEncoder, t *[256]bitModel, v uint16, n int) {
 	node := 1
@@ -743,12 +797,22 @@ func decodeIdx(d *ctxDecoder, m *palModels, s int, w int) uint16 {
 
 // encodePalStream is src (a rewritten pattern stream) by methodPalette, or
 // nil when it is no such stream.
-func encodePalStream(src []byte) []byte {
+// carry (video): the models carried, used on a copy returned (the caller
+// keeps it when it takes the stream); nil: new models.
+func encodePalStream(src []byte, carry *palCarryCh) ([]byte, *palCarryCh) {
 	q, ng, gf, gw, gi, nc, cf, cw, ci, rest, ok := palPartsW(src)
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	m := newPalModels()
+	var next *palCarryCh
+	var m *palModels
+	if carry != nil {
+		c := *carry
+		c.ready()
+		next, m = &c, &c.m
+	} else {
+		m = newPalModels()
+	}
 	e := newCtxEncoder(make([]byte, 0, (ng+nc)/8+len(gi)+len(ci)+16))
 	for s, x := range [2]struct {
 		n     int
@@ -772,17 +836,26 @@ func encodePalStream(src []byte) []byte {
 	out = binary.AppendUvarint(out, uint64(len(part)))
 	out = append(out, part...)
 	if len(rest) == 0 {
-		return out
+		return out, next
 	}
-	if r := encodeByteRangeCounts(nil, rest, nil); len(r) < len(rest) {
-		return append(append(out, methodByteRange), r...)
+	best, method := rest, byte(methodRaw)
+	if r := encodeByteRangeCounts(nil, rest, nil); len(r) < len(best) {
+		best, method = r, methodByteRange
 	}
-	return append(append(out, methodRaw), rest...)
+	if next != nil {
+		models := next.rest
+		if r := encodeRestBits(rest, &models); len(r) < len(best) {
+			best, method = r, methodCtxBits
+			next.rest = models
+		}
+	}
+	return append(append(out, method), best...), next
 }
 
 // decodePalStream decodes encodePalStream's src into dst (its length the
 // stream's).
-func decodePalStream(dst, src []byte) error {
+// carry (video): the models carried, updated as the coder's.
+func decodePalStream(dst, src []byte, carry *palCarryCh) error {
 	if len(src) < 1 || len(dst) < 1 {
 		return errCtxStream
 	}
@@ -807,7 +880,13 @@ func decodePalStream(dst, src []byte) error {
 		return errCtxStream
 	}
 	part, masks := src[p:p+l], src[p+l:]
-	m := newPalModels()
+	var m *palModels
+	if carry != nil {
+		carry.ready()
+		m = &carry.m
+	} else {
+		m = newPalModels()
+	}
 	d := newCtxDecoder(part)
 	out := dst[:0]
 	out = append(out, src[0])
@@ -856,6 +935,11 @@ func decodePalStream(dst, src []byte) error {
 		return nil
 	case methodByteRange:
 		return decodeByteRangeInto(rest, masks[1:])
+	case methodCtxBits:
+		if carry == nil {
+			return errCtxStream
+		}
+		return decodeRestBits(rest, masks[1:], &carry.rest)
 	}
 	return errCtxStream
 }
