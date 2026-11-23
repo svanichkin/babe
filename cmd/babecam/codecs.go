@@ -210,6 +210,10 @@ func newSplitCoders() (*babe.Encoder, *babe.Decoder) {
 	e.Mode = babe.ModeSplit
 	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
+	// A camera's video: no screen layer of text cells (it switched itself on
+	// for long stretches of a call, no copies under it: call1 at q15 761 ->
+	// 88 KiB, q40 1101 -> 317 KiB, PSNR -0.1 to -0.3 dB).
+	e.NoScreen = true
 	splitSwitches.apply(e, d)
 	return e, d
 }

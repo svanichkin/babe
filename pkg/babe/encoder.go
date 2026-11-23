@@ -219,6 +219,9 @@ type Encoder struct {
 	// layer of their own ahead of the tree (more cells at higher
 	// qualities); the search plans and codes only the rest.
 	Hybrid bool
+	// NoScreen keeps the blend from turning the hybrid's screen layer (text
+	// cells, no copies of the reference in them) on: a camera's video.
+	NoScreen bool
 	// MinSide (2, 4, 8, 16 or 32) keeps BSM4 luma blocks from splitting into a
 	// side below it: the smallest blocks are leaves, textured where that
 	// pays (experimental; 0: down to single pixels).
