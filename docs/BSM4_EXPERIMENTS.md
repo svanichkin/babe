@@ -4436,3 +4436,7 @@ c11a5d1 made a copied tile's source the camera pixels it came from, so a copy wi
 ## BabeCam: the traffic graph
 
 A strip over the picture's bottom (GraphView, uiGraph): a column a second, the bytes a second (blue) and the mean frame times 15 (orange) on one scale (the largest shown), each second's quality its column's tint (red q0 to green q100) with a line and its value on a dark box where it changes; 600 seconds kept.
+
+## Split and block video on the still call (call3): whole traffic and still frames (analysis)
+
+tests/tmp/vtotal and tests/tmp/vquiet, call3 (the person hardly moves), all 886 frames, both as BabeCam runs them, at 4dcef05; load 250-280 from other work (sizes do not mind). Whole video: split q15 25056 B (28.3 B a frame, 35.73 dB), split q40 86101 B (97.2, 39.69 dB), block q30 113379 B (128.0, 33.75 dB), block q80 1084376 B (1223.9, 43.12 dB). Frames binned by the share of 16 x 16 tiles whose mean |dY| from the camera's frame before is over 4: 579 frames still (0%), 162 under 0.5%, 124 at 0.5-2%, 20 at 2-10%. Mean bytes a still frame: split q15 / q25 / q40 19.9 / 29.7 / 62.0; block q10 / q30 / q50 / q80 72.0 / 109.5 / 181.6 / 933.5. The longest still run (frames 300-329): split q15 483 B, q40 936 B; block q10 1459 B, q30 2088 B, q80 23243 B (775 B a frame). Block's change limit falls with q (about 18 a pixel, |dY|+|dCb|+|dCr|, at q10, 15 at q30, 5.6 at q80): at high q under the camera's noise, so still tiles are sent every frame. Next: a floor for the limit from the noise measured in the frame.
