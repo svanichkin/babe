@@ -219,6 +219,7 @@ type BlockVideoEncoder struct {
 	// tiles changed since it (BlockVideoMoving).
 	camera videoPlanes
 	moving []bool
+	det    *image.YCbCr // the change decisions' frame (detection)
 	// debt: the tiles last updated by a copy that missed by more than the
 	// limit (taken as better than holding). Such a tile is coded once it
 	// stands still (not moved): a loose copy stands only until the exact
@@ -260,6 +261,9 @@ func (v *BlockVideoEncoder) Shown() *image.RGBA { return v.dec.shown }
 func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	d := &v.dec
+	// The change decisions' camera frame: denoised (BlockVideoDenoise); the
+	// coding, the copies and the cost rule keep the camera's own.
+	det := v.detection(frame)
 	synced := v.Enc.Palette != nil && v.Enc.Palette.sync.on
 	if synced {
 		// The frames the receiver acknowledged learnt from, in order
@@ -300,11 +304,11 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		for i := range v.after {
 			v.after[i] = d.tileMean(frame, i%d.tilesW, i/d.tilesW, 0, 0)
 		}
-		v.keepCamera(frame)
+		v.keepCamera(det)
 		v.source.y = grow(v.source.y, w*h)
 		v.source.cb = grow(v.source.cb, w*h)
 		v.source.cr = grow(v.source.cr, w*h)
-		v.saveSource(frame, 0, 0, w, h)
+		v.saveSource(det, 0, 0, w, h)
 		v.sourceRefs = v.sourceRefs[:0]
 		v.pushSourceRef()
 		return out, nil
@@ -337,15 +341,15 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.moving = make([]bool, tw*th)
 	}
 	for i := range v.moving {
-		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, frame, i%tw, i/tw, 0, 0, 0)*10 > limit*BlockVideoMoving
+		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > limit*BlockVideoMoving
 	}
-	v.keepCamera(frame)
+	v.keepCamera(det)
 	for i := range v.moved {
 		l := limit
 		if v.age[i] >= blockVideoAge {
 			l /= 2
 		}
-		v.moved[i] = d.tileMeanOff(&v.source, frame, i%tw, i/tw, 0, 0, 0) > l
+		v.moved[i] = d.tileMeanOff(&v.source, det, i%tw, i/tw, 0, 0, 0) > l
 	}
 	if BlockVideoEdges > 0 {
 		sq := limit * 16 / (blockTile * blockTile) * BlockVideoEdges / 10 // a 4x4 square's
@@ -357,7 +361,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			}
 			x, y := i%tw, i/tw
 			if (x > 0 && near[i-1]) || (x+1 < tw && near[i+1]) || (y > 0 && near[i-tw]) || (y+1 < th && near[i+tw]) {
-				v.moved[i] = d.worstSquare(frame, &v.source, x, y) > sq
+				v.moved[i] = d.worstSquare(det, &v.source, x, y) > sq
 			}
 		}
 	}
@@ -555,11 +559,11 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				for j := range 4 {
 					if s[j].mode != tileKeep {
 						sx, sy := x+(j%2)*8, y+(j/2)*8
-						v.saveSource(frame, sx, sy, sx+8, sy+8)
+						v.saveSource(det, sx, sy, sx+8, sy+8)
 					}
 				}
 			} else {
-				v.saveSource(frame, x, y, min(w, x+blockTile), min(h, y+blockTile))
+				v.saveSource(det, x, y, min(w, x+blockTile), min(h, y+blockTile))
 			}
 		}
 	}
@@ -581,6 +585,50 @@ func (v *BlockVideoEncoder) pushSourceRef() {
 }
 
 // saveSource remembers the camera pixels corresponding to updated tiles.
+// BlockVideoDenoise: the camera's frame the change decisions see (a tile
+// changed, moving, its edges) is denoised in time: a sample within this
+// many levels of the one held keeps that one, one further is taken (as
+// x264's --nr, holding, not creeping). The coding, the copies and the cost
+// rule keep the camera's frame. 0: none.
+var BlockVideoDenoise = 2
+
+// detection is the camera's frame for the change decisions (4:4:4 and
+// 4:2:0 denoised, BlockVideoDenoise; any other as it is): v.det, owned.
+func (v *BlockVideoEncoder) detection(f *image.YCbCr) *image.YCbCr {
+	r, t := f.SubsampleRatio, BlockVideoDenoise
+	if t <= 0 || r != image.YCbCrSubsampleRatio444 && r != image.YCbCrSubsampleRatio420 {
+		return f
+	}
+	w, h := f.Rect.Dx(), f.Rect.Dy()
+	cw, ch := w, h
+	if r == image.YCbCrSubsampleRatio420 {
+		cw, ch = (w+1)/2, (h+1)/2
+	}
+	fresh := v.det == nil || v.det.Rect.Dx() != w || v.det.Rect.Dy() != h || v.det.SubsampleRatio != r
+	if fresh {
+		v.det = image.NewYCbCr(image.Rect(0, 0, w, h), r)
+	}
+	plane := func(dst []byte, dstStride int, src []byte, srcStride, srcOff, pw, ph int) {
+		for y := 0; y < ph; y++ {
+			d, s := dst[y*dstStride:y*dstStride+pw], src[srcOff+y*srcStride:srcOff+y*srcStride+pw]
+			if fresh {
+				copy(d, s)
+				continue
+			}
+			for x, c := range s {
+				if diff := int(c) - int(d[x]); diff < -t || diff > t {
+					d[x] = c
+				}
+			}
+		}
+	}
+	plane(v.det.Y, v.det.YStride, f.Y, f.YStride, f.YOffset(f.Rect.Min.X, f.Rect.Min.Y), w, h)
+	co := f.COffset(f.Rect.Min.X, f.Rect.Min.Y)
+	plane(v.det.Cb, v.det.CStride, f.Cb, f.CStride, co, cw, ch)
+	plane(v.det.Cr, v.det.CStride, f.Cr, f.CStride, co, cw, ch)
+	return v.det
+}
+
 // keepCamera keeps the camera's frame as the frame before for the next.
 func (v *BlockVideoEncoder) keepCamera(frame *image.YCbCr) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
