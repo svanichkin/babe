@@ -161,7 +161,7 @@ func (e *Encoder) applyBlend(q int) func() {
 			e.FilmGrain, e.grainScale, e.blendGrain = true, f, true
 		}
 	}
-	if !e.Hybrid && q >= blendScreenQS {
+	if !e.Hybrid && !e.NoScreen && q >= blendScreenQS {
 		// Below blendTop only on screen content (the encoder tells).
 		e.Hybrid, e.blendScreen = true, true
 		e.hybridHF = [4]float64{1.5, 0, 1, blendTop}
