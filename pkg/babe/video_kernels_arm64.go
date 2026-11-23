@@ -6,6 +6,12 @@ package babe
 func sadNEON(a, b *byte, stride, n16, rows int) uint32
 
 //go:noescape
+func sadOffNEON(a, b *byte, stride, n16, rows, off int) uint32
+
+//go:noescape
+func sumNEON(a *byte, stride, n16, rows int) uint32
+
+//go:noescape
 func satSqDiffNEON(src, ref *byte, W int, sat *uint32, rows int)
 
 //go:noescape
@@ -20,6 +26,27 @@ func sadRows(a, b []byte, stride, w, rows int) int {
 	last := (rows-1)*stride + w - 1
 	_, _ = a[last], b[last]
 	return int(sadNEON(&a[0], &b[0], stride, w/16, rows))
+}
+
+// sadOffRows is the sum of |a - (b + off)| (b + off clamped to 0-255)
+// over rows rows of w bytes (a multiple of 16, at most 64), stride apart.
+func sadOffRows(a, b []byte, stride, w, rows, off int) int {
+	if rows <= 0 {
+		return 0
+	}
+	last := (rows-1)*stride + w - 1
+	_, _ = a[last], b[last]
+	return int(sadOffNEON(&a[0], &b[0], stride, w/16, rows, max(-255, min(255, off))))
+}
+
+// sumRows is the sum of the bytes of rows rows of w bytes (a multiple of
+// 16, at most 64), stride apart.
+func sumRows(a []byte, stride, w, rows int) int {
+	if rows <= 0 {
+		return 0
+	}
+	_ = a[(rows-1)*stride+w-1]
+	return int(sumNEON(&a[0], stride, w/16, rows))
 }
 
 // satSqDiff fills rows 1..rows of a tile's table (see copyTable): 64 pixels

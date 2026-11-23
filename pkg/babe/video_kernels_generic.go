@@ -9,3 +9,9 @@ func satSqDiff(src, ref []byte, W int, sat *[65 * 65]uint32, rows int) {
 }
 
 func satSum(p []byte, W int, sat *[65 * 65]uint32, rows int) { satSumGo(p, W, sat, rows) }
+
+func sadOffRows(a, b []byte, stride, w, rows, off int) int {
+	return sadOffRowsGo(a, b, stride, w, rows, off)
+}
+
+func sumRows(a []byte, stride, w, rows int) int { return sumRowsGo(a, stride, w, rows) }

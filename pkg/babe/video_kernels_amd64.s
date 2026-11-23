@@ -144,3 +144,94 @@ sumchunk:
 	JNZ	sumrow
 sumdone:
 	RET
+
+// func sadOffSSE(a, b *byte, stride, n16, rows, off int) uint32
+// The sum of |a - (b + off)| (b + off clamped to 0-255) over rows rows of
+// n16*16 bytes, stride apart: the clamped add as PADDUSB or PSUBUSB.
+TEXT ·sadOffSSE(SB), NOSPLIT, $0-52
+	MOVQ	a+0(FP), SI
+	MOVQ	b+8(FP), BX
+	MOVQ	stride+16(FP), R10
+	MOVQ	n16+24(FP), DX
+	MOVQ	rows+32(FP), CX
+	MOVQ	off+40(FP), AX
+	PXOR	X2, X2
+	TESTQ	CX, CX
+	JZ	sodone
+	TESTQ	DX, DX
+	JZ	sodone
+	XORQ	R12, R12 // 0: add, 1: subtract
+	TESTQ	AX, AX
+	JNS	sopos
+	NEGQ	AX
+	MOVQ	$1, R12
+sopos:
+	MOVQ	AX, X5
+	PUNPCKLBW	X5, X5 // the byte in every lane (SSE2)
+	PSHUFLW	$0, X5, X5
+	PSHUFL	$0, X5, X5
+sorow:
+	MOVQ	SI, R8
+	MOVQ	BX, R9
+	MOVQ	DX, R11
+sochunk:
+	MOVOU	(R8), X0
+	MOVOU	(R9), X1
+	TESTQ	R12, R12
+	JNZ	sosub
+	PADDUSB	X5, X1
+	JMP	sosad
+sosub:
+	PSUBUSB	X5, X1
+sosad:
+	PSADBW	X1, X0
+	PADDQ	X0, X2
+	ADDQ	$16, R8
+	ADDQ	$16, R9
+	DECQ	R11
+	JNZ	sochunk
+	ADDQ	R10, SI
+	ADDQ	R10, BX
+	DECQ	CX
+	JNZ	sorow
+sodone:
+	MOVOA	X2, X3
+	PSRLO	$8, X3
+	PADDQ	X3, X2
+	MOVQ	X2, AX
+	MOVL	AX, ret+48(FP)
+	RET
+
+// func sumSSE(a *byte, stride, n16, rows int) uint32
+// The sum of the bytes of rows rows of n16*16 bytes, stride apart.
+TEXT ·sumSSE(SB), NOSPLIT, $0-36
+	MOVQ	a+0(FP), SI
+	MOVQ	stride+8(FP), R10
+	MOVQ	n16+16(FP), DX
+	MOVQ	rows+24(FP), CX
+	PXOR	X2, X2
+	PXOR	X1, X1
+	TESTQ	CX, CX
+	JZ	sumdone
+	TESTQ	DX, DX
+	JZ	sumdone
+sumrow:
+	MOVQ	SI, R8
+	MOVQ	DX, R11
+sumchunk:
+	MOVOU	(R8), X0
+	PSADBW	X1, X0
+	PADDQ	X0, X2
+	ADDQ	$16, R8
+	DECQ	R11
+	JNZ	sumchunk
+	ADDQ	R10, SI
+	DECQ	CX
+	JNZ	sumrow
+sumdone:
+	MOVOA	X2, X3
+	PSRLO	$8, X3
+	PADDQ	X3, X2
+	MOVQ	X2, AX
+	MOVL	AX, ret+32(FP)
+	RET

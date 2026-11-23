@@ -13,14 +13,13 @@ numbers) and taken off this list.
    pictures through Core Video and Core Image: done (merged, the user's
    eye). Still to do: the videos (Picture is RGBA), Say's cells, split's exact
    cells (most split frames hand over RGBA for them).
-3. **Block video's tile comparisons in SIMD** (2026-11-23, the
-   experiments' profile). The two whole-frame comparisons a frame (moving:
-   against the camera's frame before; changed: against the camera as last
-   sent) read the frame twice: one NEON kernel summing both at one read
-   (with a Go fallback for amd64 and the rest), 3-8% of the encoding
-   expected; the copies' luma-offset sums (tileMeanWhole with an offset,
-   lumaOffset) are scalar, about 8%. Merging the two passes in Go gains
-   nothing (the quiet frames skip the second).
+3. **Block video's two tile comparisons in one SIMD read** (2026-11-23).
+   The two whole-frame comparisons a frame (moving: against the camera's
+   frame before; changed: against the camera as last sent) read the frame
+   twice; one kernel summing both at one read would spare the second read
+   on frames decided, but the quiet frames (2 of 3 skipped) do not take
+   the second now: on the still call3 more work. (The luma offsets' sums:
+   done, -6% to -18%.)
 
 ## Networks
 
