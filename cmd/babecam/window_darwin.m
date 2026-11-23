@@ -179,7 +179,7 @@ static void showQuality(int q) {
     oneFps.frame = NSMakeRect(8,view.frame.size.height-30,200,22);
     oneFps.autoresizingMask = NSViewMinYMargin;
     [view addSubview:oneFps];
-    // Block video against itself without the refresh after a motion, cut
+    // Block or split video against itself without the refresh after a motion, cut
     // across or down (the cut dragged on the picture).
     NSPopUpButton *cmp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(8,view.frame.size.height-58,260,24) pullsDown:NO];
     [cmp addItemsWithTitles:@[@"Сравнение: выкл", @"Сравнение: разрез по вертикали", @"Сравнение: разрез по горизонтали"]];

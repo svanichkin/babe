@@ -4642,3 +4642,7 @@ At the ladder's q70 the change limit is 3 a pixel and motion is told at half of 
 ## Split video: a floor for still tiles (not taken)
 
 As block's: a 64 x 64 tile not moving whose pixels differ from the reference by at most a floor a pixel on average (|dY| + |dCb| + |dCr|) copied whole (Encoder.CopyOnly). tests/tmp/splitfloor, 300 frames, load 4-10, bytes / PSNR against none: call1 q70 floor 1 / 2 / 3 / 4 / 6 / 8: 0% / -0.5% / -1.7% / -3.5% / -5.7% / -6.3%, -0.56 / -1.10 / -1.92 / -2.94 / -4.98 / -7.07 dB; call1 q90 -1.2% / -8% / -13% / -15% / -16% / -17%, -2.5 / -4.7 / -6.9 / -8.7 / -10.7 / -13.0 dB; call3 q70 -1.7% / -12% / -22% / -28% / -38% / -40%, -1.4 / -2.8 / -4.4 / -6.1 / -7.4 / -8.0 dB; call3 q90 -12% / -34% / -50% / -56% / -59% / -59%, -5.7 / -9.4 / -11.8 / -13.4 / -14.7 / -15.2 dB (at the same bytes floor 2 about -6 dB); call3 q30 floor 3 / 4 -8% / -11%, +0.33 / +0.26 dB; call1 and call2 q15-q50 within 2% and 0.2 dB. Split's top keeps each pixel within about a level, the camera's noise too: any floor copies tiles off by more; a gain only near q30 on the still call. Not taken (the user).
+
+## BabeCam: the comparison for split video too
+
+The "Сравнение" menu (a cut dragged on the picture) now sets split video beside itself without its refresh after a motion (splitVideo.noRefresh -> SplitVideoEncoder.NoRefresh), as block video's. Kept (the user).

@@ -132,6 +132,8 @@ type splitVideo struct {
 	netSc int
 	src   []byte      // the luma of the camera frame shown
 	shown *image.RGBA // last picture, reused when no frame is sent
+	// noRefresh: no refresh after a motion (the comparison's other side).
+	noRefresh bool
 }
 
 func (c *splitVideo) name() string {
@@ -163,6 +165,7 @@ func (c *splitVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		_, d2 := newSplitCoders()
 		c.enc, c.dec = babe.NewSplitVideoEncoder(e, d), babe.NewSplitVideoDecoder(d2)
 		c.enc.SkipUnchanged = true
+		c.enc.NoRefresh = c.noRefresh
 	}
 	b, _, _, _, err := c.enc.Encode(frame, q)
 	if err != nil {

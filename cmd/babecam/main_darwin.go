@@ -207,12 +207,21 @@ func capture(ctx context.Context, p *processor) {
 				label += fmt.Sprintf(" → глифы text %d", gq)
 			}
 			ssim, mse, measured := p.measure(im)
-			// The comparison (display only, measured before): block video
-			// without the refresh after a motion on the other side of a cut.
+			// The comparison (display only, measured before): block or split
+			// video without the refresh after a motion on the other side of
+			// a cut.
 			if mode := int(C.uiCompare()); mode != 0 {
-				if bv, ok := p.codecs[p.cur].(*blockVideo); ok && p.frame != nil {
-					if comparing.for_ != bv {
-						comparing = compareSide{for_: bv, c: &blockVideo{noRefresh: true}}
+				var other codec
+				cur := p.codecs[p.cur]
+				switch cur.(type) {
+				case *blockVideo:
+					other = &blockVideo{noRefresh: true}
+				case *splitVideo:
+					other = &splitVideo{noRefresh: true}
+				}
+				if other != nil && p.frame != nil {
+					if comparing.for_ != cur {
+						comparing = compareSide{for_: cur, c: other}
 					}
 					if b, _, err := comparing.c.run(p.frame, nil, q); err == nil && b != nil && b.Rect == im.Rect {
 						im = comparing.compose(im, b, mode, int(C.uiCompareFrac()))
@@ -284,12 +293,12 @@ func (g *graphHist) tick(m *meter, q int) {
 	C.uiGraph((*C.double)(unsafe.Pointer(&g.traffic[0])), (*C.double)(unsafe.Pointer(&g.frame[0])), &g.q[0], C.int(len(g.traffic)))
 }
 
-// compareSide is the comparison's other side: a block video without the
-// refresh after a motion, coding the same camera frames (for: the codec
-// it is set beside; a new one for another).
+// compareSide is the comparison's other side: a block or split video
+// without the refresh after a motion, coding the same camera frames (for:
+// the codec it is set beside; a new one for another).
 type compareSide struct {
-	for_ *blockVideo
-	c    *blockVideo
+	for_ codec
+	c    codec
 	out  *image.RGBA
 }
 
