@@ -70,13 +70,6 @@ data collection are heavy: asked for before they run.
     do at the bottom); Y and Cb, Cr coded apart. The plain mode (q83
     up): its values by the block above and left, their streams' models
     carried from atlas to atlas.
-13. **The adaptive palette's overhead** (block_palette_ack.go): a frame's
-    header (about 5-6 bytes: the number, the epoch, the last taken, the
-    frames passed over) and each channel's palette fields (about 7 bytes)
-    even when the palette gives nothing: the low qualities +3-5%. The
-    epoch only when it changes, the palette's flag only on channels it
-    helps.
-
 9. **A dictionary of blocks learnt from the stream (the user's idea).**
    The first frames go as pixels; both sides count which pixels come
    joined in which order and build the same pyramid of joins from what

@@ -300,6 +300,10 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 		size += len(streams[i].dst)
 		if BlockPartStats != nil {
 			BlockPartStats.Streams[i/5][i%5] += len(streams[i].dst)
+			if streams[i].method == methodPalette {
+				BlockPartStats.PalHead += palHeadLen(streams[i].dst, p.carry != nil)
+				BlockPartStats.PalStreams++
+			}
 		}
 		if p.carry != nil && streams[i].method == methodPalette && streams[i].next != nil {
 			p.carry.ch[i/5] = *streams[i].next // the models as the decoder will have them

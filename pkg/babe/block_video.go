@@ -123,10 +123,12 @@ var BlockTileLog func(i int, copied bool, still int, moving bool, diff, limit in
 
 // BlockPartStats (nil: off; for tests) adds up the block pictures' parts:
 // each channel's five streams as packed (sizes, types, masks, first and
-// second values), and the chat mode's luma picture and colour part.
+// second values), the chat mode's luma picture and colour part, and the
+// palette method's streams' headers.
 var BlockPartStats *struct {
 	Streams              [3][5]int
 	ChatLuma, ChatColour int
+	PalHead, PalStreams  int // the palette method's streams: their headers' bytes, how many
 }
 
 // A changed tile may be the frame shown's pixels shifted by up to
