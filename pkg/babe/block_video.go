@@ -592,6 +592,32 @@ func (v *BlockVideoEncoder) pushSourceRef() {
 // rule keep the camera's frame. 0: none.
 var BlockVideoDenoise = 2
 
+// holdRow takes each sample of s that is over t from d's into d, eight at
+// a time: the bytes in 16-bit lanes (even, odd), each lane s-d+256, its
+// guard bit telling 256-t <= lane and lane <= 256+t, those within kept.
+func holdRow(d, s []byte, t int) {
+	const lo = 0x00FF00FF00FF00FF
+	const g = 0x8000800080008000
+	k1 := uint64(256-t) * 0x0001000100010001
+	k2 := uint64(256+t) * 0x0001000100010001
+	keep := func(a, b uint64) uint64 { // a, b: 16-bit lanes of bytes
+		z := (a | 0x0100010001000100) - b // s - d + 256, 1..511
+		within := ((z | g) - k1) & ((k2 | g) - z) & g
+		return (within >> 15) * 0xFF
+	}
+	x := 0
+	for ; x+8 <= len(s); x += 8 {
+		a, b := binary.LittleEndian.Uint64(s[x:]), binary.LittleEndian.Uint64(d[x:])
+		m := keep(a&lo, b&lo) | keep(a>>8&lo, b>>8&lo)<<8
+		binary.LittleEndian.PutUint64(d[x:], b&m|a&^m)
+	}
+	for ; x < len(s); x++ {
+		if diff := int(s[x]) - int(d[x]); diff < -t || diff > t {
+			d[x] = s[x]
+		}
+	}
+}
+
 // detection is the camera's frame for the change decisions (4:4:4 and
 // 4:2:0 denoised, BlockVideoDenoise; any other as it is): v.det, owned.
 func (v *BlockVideoEncoder) detection(f *image.YCbCr) *image.YCbCr {
@@ -615,11 +641,7 @@ func (v *BlockVideoEncoder) detection(f *image.YCbCr) *image.YCbCr {
 				copy(d, s)
 				continue
 			}
-			for x, c := range s {
-				if diff := int(c) - int(d[x]); diff < -t || diff > t {
-					d[x] = c
-				}
-			}
+			holdRow(d, s, t)
 		}
 	}
 	plane(v.det.Y, v.det.YStride, f.Y, f.YStride, f.YOffset(f.Rect.Min.X, f.Rect.Min.Y), w, h)
