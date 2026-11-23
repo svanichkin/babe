@@ -13,6 +13,15 @@ numbers) and taken off this list.
    pictures through Core Video and Core Image: done (merged, the user's
    eye). Still to do: the videos (Picture is RGBA), Say's cells, split's exact
    cells (most split frames hand over RGBA for them).
+3. **Block video's tile comparisons in SIMD** (2026-11-23, the
+   experiments' profile). The two whole-frame comparisons a frame (moving:
+   against the camera's frame before; changed: against the camera as last
+   sent) read the frame twice: one NEON kernel summing both at one read
+   (with a Go fallback for amd64 and the rest), 3-8% of the encoding
+   expected; the copies' luma-offset sums (tileMeanWhole with an offset,
+   lumaOffset) are scalar, about 8%. Merging the two passes in Go gains
+   nothing (the quiet frames skip the second).
+
 ## Networks
 
 All on the text network's base (internal/textmap): a quantized
@@ -58,12 +67,12 @@ data collection are heavy: asked for before they run.
 ## Video
 
 14. **The chat mode at the top** (2026-11-23, the experiments). Chat
-    goes up to q82 (BlockVideoChatBelow 83); above it smaller but its
-    colour held at 44-46 dB by Cb and Cr in 5 bits (q95 -5.8 dB against
-    the plain). Left: its colour's step by q (finer at the top, 16 may
-    do at the bottom); Y and Cb, Cr coded apart. The plain mode (q83
-    up): its values by the block above and left, their streams' models
-    carried from atlas to atlas.
+    goes up to block q70 (BlockVideoChatBelow 71: the ladder's q80);
+    above it smaller but its colour held at 44-46 dB by Cb and Cr in 5
+    bits (q95 -5.8 dB against the plain). Left: its colour's step by q
+    (finer at the top, 16 may do at the bottom). The plain mode (the
+    ladder's q85 up): its values by the block above and left, their
+    streams' models carried from atlas to atlas.
 9. **A dictionary of blocks learnt from the stream (the user's idea).**
    The first frames go as pixels; both sides count which pixels come
    joined in which order and build the same pyramid of joins from what
