@@ -725,7 +725,21 @@ type palCarryCh struct {
 	m    palModels
 	rest [1 << palRestOrder]bitModel
 	set  bool
+	// The last stream's quality and index widths (palHeadCompact).
+	q, gw, cw byte
+	head      bool
 }
+
+// A carried palette stream's header (video): a byte of flags, then only
+// what differs from the last stream's: the quality (palGivesQ), the counts
+// always, the widths (palGivesGW, palGivesCW), the coded part's length only
+// when the masks left follow it (palGivesRest).
+const (
+	palGivesQ    = 1
+	palGivesGW   = 2
+	palGivesCW   = 4
+	palGivesRest = 8
+)
 
 const palRestOrder = 8
 
@@ -858,10 +872,44 @@ func encodePalStream(src []byte, carry *palCarryCh) ([]byte, *palCarryCh) {
 		}
 	}
 	part := e.finishShort()
-	out := append([]byte{q}, binary.AppendUvarint(nil, uint64(ng))...)
-	out = binary.AppendUvarint(out, uint64(nc))
-	out = append(out, gw, cw)
-	out = binary.AppendUvarint(out, uint64(len(part)))
+	var out []byte
+	if next != nil {
+		// Video: only what differs from the last stream's.
+		var flags byte
+		if !next.head || next.q != q {
+			flags |= palGivesQ
+		}
+		if !next.head || next.gw != gw {
+			flags |= palGivesGW
+		}
+		if !next.head || next.cw != cw {
+			flags |= palGivesCW
+		}
+		if len(rest) > 0 {
+			flags |= palGivesRest
+		}
+		out = append(out, flags)
+		if flags&palGivesQ != 0 {
+			out = append(out, q)
+		}
+		out = binary.AppendUvarint(out, uint64(ng))
+		out = binary.AppendUvarint(out, uint64(nc))
+		if flags&palGivesGW != 0 {
+			out = append(out, gw)
+		}
+		if flags&palGivesCW != 0 {
+			out = append(out, cw)
+		}
+		if flags&palGivesRest != 0 {
+			out = binary.AppendUvarint(out, uint64(len(part)))
+		}
+		next.q, next.gw, next.cw, next.head = q, gw, cw, true
+	} else {
+		out = append([]byte{q}, binary.AppendUvarint(nil, uint64(ng))...)
+		out = binary.AppendUvarint(out, uint64(nc))
+		out = append(out, gw, cw)
+		out = binary.AppendUvarint(out, uint64(len(part)))
+	}
 	out = append(out, part...)
 	if len(rest) == 0 {
 		return out, next
@@ -880,6 +928,35 @@ func encodePalStream(src []byte, carry *palCarryCh) ([]byte, *palCarryCh) {
 	return append(append(out, method), best...), next
 }
 
+// palHeadLen is the length of a palette stream's fields before its coded
+// part (the quality, the counts, the widths, the part's length; for tests).
+func palHeadLen(b []byte, carried bool) int {
+	if carried && len(b) > 0 {
+		f, n := b[0], 1
+		if f&palGivesQ != 0 {
+			n++
+		}
+		for range 2 {
+			_, k := binary.Uvarint(b[min(n, len(b)):])
+			n += max(k, 0)
+		}
+		n += int(f>>1&1 + f>>2&1)
+		if f&palGivesRest != 0 {
+			_, k := binary.Uvarint(b[min(n, len(b)):])
+			n += max(k, 0)
+		}
+		return n
+	}
+	n := 1
+	for range 2 {
+		_, k := binary.Uvarint(b[min(n, len(b)):])
+		n += max(k, 0)
+	}
+	n += 2
+	_, k := binary.Uvarint(b[min(n, len(b)):])
+	return n + max(k, 0)
+}
+
 // decodePalStream decodes encodePalStream's src into dst (its length the
 // stream's).
 // carry (video): the models carried, updated as the coder's.
@@ -896,18 +973,65 @@ func decodePalStream(dst, src []byte, carry *palCarryCh) error {
 		p += k
 		return int(v), true
 	}
-	ng, ok1 := uv()
-	nc, ok2 := uv()
-	if !ok1 || !ok2 || len(src) < p+2 || src[p] > 16 || src[p+1] > 16 {
-		return errCtxStream
+	byteAt := func() (byte, bool) {
+		if p >= len(src) {
+			return 0, false
+		}
+		p++
+		return src[p-1], true
 	}
-	ws := [2]byte{src[p], src[p+1]}
-	p += 2
-	l, ok3 := uv()
-	if !ok3 || l > len(src)-p {
-		return errCtxStream
+	q := src[0]
+	var ng, nc int
+	var ws [2]byte
+	var part, masks []byte
+	if carry != nil {
+		// Video: the header carried (encodePalStream).
+		flags, ok := src[0], true
+		p = 1
+		if flags&^byte(palGivesQ|palGivesGW|palGivesCW|palGivesRest) != 0 || !carry.head && flags&(palGivesQ|palGivesGW|palGivesCW) != palGivesQ|palGivesGW|palGivesCW {
+			return errCtxStream
+		}
+		q, ws = carry.q, [2]byte{carry.gw, carry.cw}
+		if flags&palGivesQ != 0 {
+			q, ok = byteAt()
+		}
+		var ok1, ok2 bool
+		ng, ok1 = uv()
+		nc, ok2 = uv()
+		ok = ok && ok1 && ok2
+		if flags&palGivesGW != 0 && ok {
+			ws[0], ok = byteAt()
+		}
+		if flags&palGivesCW != 0 && ok {
+			ws[1], ok = byteAt()
+		}
+		if !ok || ws[0] > 16 || ws[1] > 16 {
+			return errCtxStream
+		}
+		part = src[p:]
+		if flags&palGivesRest != 0 {
+			l, ok3 := uv()
+			if !ok3 || l > len(src)-p {
+				return errCtxStream
+			}
+			part, masks = src[p:p+l], src[p+l:]
+		}
+		carry.q, carry.gw, carry.cw, carry.head = q, ws[0], ws[1], true
+	} else {
+		var ok1, ok2 bool
+		ng, ok1 = uv()
+		nc, ok2 = uv()
+		if !ok1 || !ok2 || len(src) < p+2 || src[p] > 16 || src[p+1] > 16 {
+			return errCtxStream
+		}
+		ws = [2]byte{src[p], src[p+1]}
+		p += 2
+		l, ok3 := uv()
+		if !ok3 || l > len(src)-p {
+			return errCtxStream
+		}
+		part, masks = src[p:p+l], src[p+l:]
 	}
-	part, masks := src[p:p+l], src[p+l:]
 	var m *palModels
 	if carry != nil {
 		carry.ready()
@@ -917,7 +1041,7 @@ func decodePalStream(dst, src []byte, carry *palCarryCh) error {
 	}
 	d := newCtxDecoder(part)
 	out := dst[:0]
-	out = append(out, src[0])
+	out = append(out, q)
 	for s, n := range [2]int{ng, nc} {
 		out = binary.AppendUvarint(out, uint64(n))
 		f0 := len(out)
