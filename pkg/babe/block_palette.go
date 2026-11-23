@@ -760,6 +760,17 @@ func encodeTree(e *ctxEncoder, t *[256]bitModel, v uint16, n int) {
 	}
 }
 
+// treeCost is what encodeTree(v, n) costs, in 1/256 bits.
+func treeCost(t *[256]bitModel, v uint16, n int) int {
+	c, node := 0, 1
+	for i := n - 1; i >= 0; i-- {
+		b := uint32(v>>i) & 1
+		c += bitCost(&t[node], b)
+		node = node<<1 | int(b)
+	}
+	return c
+}
+
 func decodeTree(d *ctxDecoder, t *[256]bitModel, n int) uint16 {
 	node := 1
 	for range n {

@@ -37,6 +37,11 @@ const (
 	statPtsIdx
 	statPtsView
 	statPtsCarve
+	statChatSame
+	statChatNear
+	statChatPal
+	statChatY
+	statChatC
 	statKinds
 )
 
@@ -67,6 +72,11 @@ var statNames = [statKinds]string{
 	"pts: views' indices",
 	"pts: new views (JPEG)",
 	"pts: joined points' 8x8s dropped",
+	"chat colours: as the one before",
+	"chat colours: as above or left",
+	"chat colours: the palette (flag, index)",
+	"chat colours: Y differences",
+	"chat colours: Cb, Cr differences",
 }
 
 var (
@@ -84,6 +94,22 @@ func SetStats(on bool) {
 		statsParts = map[string]int{}
 	}
 	statsOn = on
+}
+
+// StatBits is each kind of symbol's bits so far (by its name).
+func StatBits() map[string]float64 {
+	m := map[string]float64{}
+	for k, v := range statsBits {
+		m[statNames[k]] = v
+	}
+	return m
+}
+
+// statKind sets the kind the symbols coded next count as (statistics on).
+func statKind(k int) {
+	if statsOn {
+		statsCat = k
+	}
 }
 
 // statsParts are the glyph layer's parts (inside its section).

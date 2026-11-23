@@ -141,6 +141,23 @@ func (s *signedModel) encode(e *ctxEncoder, v int) {
 	}
 }
 
+// cost is what encode(v) costs, in 1/256 bits.
+func (s *signedModel) cost(v int) int {
+	c := bitCost(&s.zero, b2u(v == 0))
+	if v == 0 {
+		return c
+	}
+	c += bitCost(&s.sign, b2u(v < 0))
+	a := absInt(v) - 1
+	for i := 0; i < 15; i++ {
+		c += bitCost(&s.unary[i], b2u(a == i))
+		if a == i {
+			return c
+		}
+	}
+	return c + 8*256
+}
+
 func (s *signedModel) decode(d *ctxDecoder) int {
 	if d.decode(&s.zero) == 1 {
 		return 0
@@ -258,6 +275,7 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 		prev[r] = c
 		s := i > 0 && c == cols[i-1]
 		if i > 0 {
+			statKind(statChatSame)
 			e.encode(&m.same[same], b2u(s))
 		}
 		same = int(b2u(s))
@@ -277,6 +295,7 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 				continue
 			}
 			hit = c == cols[j]
+			statKind(statChatNear)
 			e.encode(&m.near[k][r], b2u(hit))
 			if hit {
 				break
@@ -291,6 +310,15 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 		}
 		if t != nil && len(t.keys) > 0 {
 			idx, ok := t.idx[c.key(step)]
+			if dy := int(c.y) - int(prevOf.y); ok && dy%st == 0 {
+				// In the palette: its index or the differences, whichever
+				// costs less by the models now (the decoder reads either).
+				pc := bitCost(&m.inPal[m.lastHit], 1) + treeCost(&m.hi, idx>>8, max(0, w-8)) + treeCost(&m.lo, idx&255, min(w, 8))
+				dc := bitCost(&m.inPal[m.lastHit], 0) + m.diff[r][0].cost(dy/st) +
+					m.diff[r][1].cost(int(c.cb)-int(prevOf.cb)) + m.diff[r][2].cost(int(c.cr)-int(prevOf.cr))
+				ok = pc <= dc
+			}
+			statKind(statChatPal)
 			e.encode(&m.inPal[m.lastHit], b2u(ok))
 			m.lastHit = int(b2u(ok))
 			if ok {
@@ -299,10 +327,13 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 				continue
 			}
 		}
+		statKind(statChatY)
 		m.diff[r][0].encode(e, (int(c.y)-int(prevOf.y))/st)
+		statKind(statChatC)
 		m.diff[r][1].encode(e, int(c.cb)-int(prevOf.cb))
 		m.diff[r][2].encode(e, int(c.cr)-int(prevOf.cr))
 	}
+	statKind(statOther)
 	return e.finishShort()
 }
 
@@ -559,6 +590,10 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 	above, left := chatNear(cb)
 	coded := encodeChatColours(cols, roles, step, t, v.chatModels, above, left)
 	part := binary.AppendUvarint([]byte{step}, uint64(len(coded)))
+	if BlockPartStats != nil {
+		BlockPartStats.ChatLuma += len(b)
+		BlockPartStats.ChatColour += len(part) + len(coded)
+	}
 	return b, append(part, coded...), nil
 }
 
