@@ -99,7 +99,8 @@ data collection are heavy: asked for before they run.
    by a quadtree); search (the largest block that fits: a trie or a hash,
    the dictionary bounded, the least used evicted). A first step done
    (2026-11-22): the adaptive palette of cells and groups
-   (block_palette.go, block_palette_ack.go).
+   (block_palette.go, block_palette_ack.go). Pyr (internal/pyr) is this
+   idea as a lossless video: see ## Pyr.
 
 ## Say
 
@@ -131,6 +132,54 @@ data collection are heavy: asked for before they run.
     first.
 22. **The atlas' chroma:** Go's JPEG is 4:2:0, an atlas' 8 x 8s from
     apart share a chroma block (q20 -1 dB, spots on the background?).
+
+## Pyr
+
+Pyr (internal/pyr, BabeCam's "Pyr"): lossless YCbCr 4:4:4 video, a
+dictionary of pixel pairs joined up to 8 x 8 (rules), learnt by votes.
+On the live camera (352 x 288) every frame goes raw (304 KB), the
+dictionary full (4096) and unused.
+
+23. **A dictionary that does not freeze on noise.** A pair becomes a rule
+    after two votes (gain: 2 x 4 bytes over a 7-byte definition), 64 rules
+    a frame, so the camera's noise fills the 4096 in about 64 frames
+    (2 s); then selectRules stops for good: nothing added, nothing evicted,
+    no votes taken. The upper levels (2 x 2 to 8 x 8) are tried only where
+    both halves are rules, so on the camera they stay empty. To do: count
+    first (when the 4096 is reached, how many rules are ever used, the
+    references found by level before the raw fallback: a raw packet zeroes
+    them, so BabeCam's panel shows 0 even when some were found); then evict
+    the rules not used (their slot given to a new one), and promote a pair
+    only when it repeats across frames.
+24. **Prediction from the frame before, its difference range coded.** On
+    call3 93% of the samples equal the frame before's; the difference's
+    order-0 entropy is about 28 KB a frame (the neighbours' MED gave 64 KB,
+    see Tried). A tile's pixels predicted by the same pixel of the frame
+    before (or, chosen a tile, by its neighbours); a zero difference a bit,
+    so the decoding stays fast.
+25. **Entropy coding of the packet.** Literals are 3 bytes, references 2,
+    tags a byte: a range coder (as split's) or klauspost's huff0/zstd
+    (already in go.mod, pure Go).
+26. **No definitions sent.** Lossless: the decoder sees the same pixels and
+    can count the same votes and select the same rules (about 6 KB of
+    definitions over 16 frames today). The votes' and the selection's order
+    must be the coder's exactly.
+27. **The header, 15 bytes to about 3.** "PYR1", a 32-bit number and the
+    size in every packet: a mode byte, the number as a uvarint, the size in
+    the first frame only.
+28. **The first frame** goes raw (300-460 KB): coded by prediction as well.
+29. **"Nearly the same" (lossy, the user's decision).** The camera's noise
+    leaves no exact matches; a match within a threshold would make the
+    dictionary work on the camera, at the cost of exactness.
+
+Tried (docs/BSM4_EXPERIMENTS.md):
+- Kept: unchanged 8 x 8 tiles as runs and exact copies of the frame before
+  shifted up to 3 (modeTiles, 7271df0): the scrolling terminal -53%
+  (recursive), call3 -5.6%.
+- Rolled back: changed tiles predicted from their neighbours (MED as
+  JPEG-LS, the difference range coded, models new every packet): call3
+  -28%, but decoding 0.10 -> 1.03 ms a frame and encoding 0.97 -> 1.93 ms
+  (6f3abe5's notes).
 
 ## Tidying
 
