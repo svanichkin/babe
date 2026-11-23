@@ -379,10 +379,20 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		for c := range source {
 			source[c] = make([]byte, w*h)
 		}
-		for py := 0; py < h; py++ {
-			for px := 0; px < w; px++ {
-				i, ci := py*w+px, frame.COffset(px, py)
-				source[0][i], source[1][i], source[2][i] = frame.Y[frame.YOffset(px, py)], frame.Cb[ci], frame.Cr[ci]
+		if frame.SubsampleRatio == image.YCbCrSubsampleRatio444 {
+			// 4:4:4: the rows copied whole.
+			for py := 0; py < h; py++ {
+				yo, co := frame.YOffset(0, py), frame.COffset(0, py)
+				copy(source[0][py*w:(py+1)*w], frame.Y[yo:yo+w])
+				copy(source[1][py*w:(py+1)*w], frame.Cb[co:co+w])
+				copy(source[2][py*w:(py+1)*w], frame.Cr[co:co+w])
+			}
+		} else {
+			for py := 0; py < h; py++ {
+				for px := 0; px < w; px++ {
+					i, ci := py*w+px, frame.COffset(px, py)
+					source[0][i], source[1][i], source[2][i] = frame.Y[frame.YOffset(px, py)], frame.Cb[ci], frame.Cr[ci]
+				}
 			}
 		}
 		if !key {
@@ -439,11 +449,27 @@ func cameraFrameStill(frame *image.YCbCr, source [3][]byte) bool {
 		return false
 	}
 	const meanLimit, pixelLimit = 3, 24
+	rows := frame.SubsampleRatio == image.YCbCrSubsampleRatio444
 	for by := 0; by < h; by += 8 {
 		for bx := 0; bx < w; bx += 8 {
 			x1, y1 := min(w, bx+8), min(h, by+8)
 			sum := 0
 			for y := by; y < y1; y++ {
+				if rows {
+					// 4:4:4: the rows' slices.
+					n := x1 - bx
+					yo, co, i := frame.YOffset(bx, y), frame.COffset(bx, y), y*w+bx
+					fy, fb, fr := frame.Y[yo:yo+n], frame.Cb[co:co+n], frame.Cr[co:co+n]
+					sy, sb, sr := source[0][i:i+n], source[1][i:i+n], source[2][i:i+n]
+					for x := range fy {
+						d := absInt(int(fy[x])-int(sy[x])) + absInt(int(fb[x])-int(sb[x])) + absInt(int(fr[x])-int(sr[x]))
+						if d > pixelLimit {
+							return false
+						}
+						sum += d
+					}
+					continue
+				}
 				for x := bx; x < x1; x++ {
 					i, ci := y*w+x, frame.COffset(x, y)
 					d := absInt(int(frame.Y[frame.YOffset(x, y)])-int(source[0][i])) +
