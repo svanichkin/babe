@@ -57,21 +57,12 @@ data collection are heavy: asked for before they run.
 
 ## Video
 
-12. **Block video's low end: what it sends** (2026-11-22). By eye the
-    block video at q80 is about as good as split's at q40 for some 15
-    times the bytes; at q0 the background behind a moving head is left
-    a mottled halo and the colour is off (a beige shirt green, the face
-    pink: the chroma's step 32). Next: break its packets down (tile map,
-    subtiles, copies, the atlas's values, masks, chroma) to see what the
-    bytes go to; flat background tiles solid; the ladder's bottom (q0 now
-    177 B a frame at 26.7 dB where it was 16 B at 19 dB). Broken down
-    (2026-11-22, the experiments): at q0 three quarters of a frame are the
-    tile map (copies' shifts), the subtiles' map and the atlas's container.
-    Left: the halo (copies taken when only 10% better than holding: only
-    copies within the limit, flat tiles solid); the copies' map (a motion
-    shared by a region, not a shift a tile: the neighbour's shift lost
-    quality); the user's one tile for luma and colour together, as text's
-    cells.
+12. **Block video's low end: q0 and q10 alike** (2026-11-23). The halo
+    behind a moving head and the colour off at q0 (2026-11-22) are not
+    seen any more on call1 and call2's crops (the chat mode's colours,
+    the refresh after a motion). The ladder gives q0-q10 the same block
+    q0 (hold 50 / 35 / 25): call1 q0 140 B a frame 25.45 dB, q10 151 B
+    25.68 dB; the bottom could be spread.
 14. **The chat mode at the top** (2026-11-23, the experiments). Chat
     goes up to q82 (BlockVideoChatBelow 83); above it smaller but its
     colour held at 44-46 dB by Cb and Cr in 5 bits (q95 -5.8 dB against
