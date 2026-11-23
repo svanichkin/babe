@@ -104,6 +104,12 @@ var BlockVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 // decided (the others send nothing); 0 or 1: each.
 var BlockVideoQuiet = 3
 
+// BlockCopyLog (nil: off; for tests) is told each copy search's outcome:
+// stage 0 none found, 1 the newest decoded frame, 2 an older one, 3 the
+// camera's frames; the reference; the newest decoded frame's best error
+// (-1: not searched) and the limit.
+var BlockCopyLog func(stage, ref, e0, limit int)
+
 // BlockTileLog (nil: off; for tests) is told each tile a change frame
 // sends: its index, a copy or coded, the frames it has stood still, moving
 // now, its difference from the camera before (as the limit's), the limit,
@@ -471,9 +477,13 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				// itself unshifted), then the older ones.
 				var dx, dy, off, ref int
 				ok := false
+				e0, stage := -1, 0 // BlockCopyLog's
 				for r := range d.refs {
 					p := &d.refs[r]
 					dx, dy, ok = d.bestCopy(p, frame, tx, ty, l, r == 0)
+					if BlockCopyLog != nil && r == 0 {
+						e0 = d.tileMeanOff(p, frame, tx, ty, dx, dy, 0)
+					}
 					off, ref = 0, r
 					if !ok && BlockVideoOffsets {
 						// The exposure changed: the best copy, or the tile
@@ -486,6 +496,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 						}
 					}
 					if ok {
+						stage = 1 + b2i(r > 0)
 						break
 					}
 				}
@@ -541,6 +552,12 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 							}
 						}
 					}
+				}
+				if BlockCopyLog != nil {
+					if ok && stage == 0 {
+						stage = 3 // from the camera's references
+					}
+					BlockCopyLog(stage, ref, e0, l)
 				}
 				if ok {
 					v.tiles.mode[i], v.tiles.shift[i], v.tiles.off[i], v.tiles.ref[i] = tileCopy, [2]int8{int8(dx), int8(dy)}, int8(off), byte(ref)
