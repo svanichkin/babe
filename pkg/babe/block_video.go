@@ -219,7 +219,10 @@ type BlockVideoEncoder struct {
 	// tiles changed since it (BlockVideoMoving).
 	camera videoPlanes
 	moving []bool
-	det    *image.YCbCr // the change decisions' frame (detection)
+	// chatModels: the chat colours' models, carried from atlas to atlas
+	// (anew at each keyframe, as the receiver's).
+	chatModels *chatModels
+	det        *image.YCbCr // the change decisions' frame (detection)
 	// debt: the tiles last updated by a copy that missed by more than the
 	// limit (taken as better than holding). Such a tile is coded once it
 	// stands still (not moved): a loose copy stands only until the exact
@@ -276,6 +279,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			v.Enc.Palette.Reset()
 		}
 		var out []byte
+		v.chatModels = nil // a keyframe: the chat colours' models anew (the receiver's too)
 		if v.Chat {
 			luma, colour, err := v.encodeChat(frame, q)
 			if err != nil {
@@ -778,6 +782,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		if d.Dec.Palette != nil && !d.Dec.Palette.sync.on {
 			d.Dec.Palette.Reset()
 		}
+		d.Dec.chatModels = nil // a keyframe: the chat colours' models anew
 		pic := data[1:]
 		var im *image.RGBA
 		var err error

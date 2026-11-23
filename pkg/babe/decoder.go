@@ -20,7 +20,10 @@ type decoderChannelScratch struct {
 // It is not safe for concurrent use. The returned *image.RGBA is reused and will
 // be overwritten on the next Decode call.
 type Decoder struct {
-	say textScratch // Say's buffers (-ctext)
+	// chatModels: block video's chat colours' models, carried from picture
+	// to picture (a keyframe starts them anew: BlockVideoDecoder).
+	chatModels *chatModels
+	say        textScratch // Say's buffers (-ctext)
 
 	// Palette, when set, is the cells' palette learnt from the stream
 	// (block_palette.go): used by the payloads coded with one, learning

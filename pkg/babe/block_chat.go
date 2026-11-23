@@ -168,9 +168,12 @@ func chatWidth(t *palTab) int {
 
 // encodeChatColours codes the colours (cols) of a picture by the palette t
 // (nil: none).
-func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab) []byte {
+// m: the models (carried from picture to picture by video; nil: new).
+func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m *chatModels) []byte {
 	e := newCtxEncoder(make([]byte, 0, len(cols)))
-	m := newChatModels()
+	if m == nil {
+		m = newChatModels()
+	}
 	w := chatWidth(t)
 	same := 0
 	prev := [2]chatColour{{128, 16, 16}, {128, 16, 16}}
@@ -205,9 +208,11 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab) []
 }
 
 // decodeChatColours decodes n colours coded by encodeChatColours.
-func decodeChatColours(src []byte, roles []byte, step byte, t *palTab) ([]chatColour, error) {
+func decodeChatColours(src []byte, roles []byte, step byte, t *palTab, m *chatModels) ([]chatColour, error) {
 	d := newCtxDecoder(src)
-	m := newChatModels()
+	if m == nil {
+		m = newChatModels()
+	}
 	w := chatWidth(t)
 	n := len(roles)
 	cols := make([]chatColour, n)
@@ -291,10 +296,11 @@ func chatColours(img *image.YCbCr, cells []CellAt, quartered bool, step int) []c
 // chatState is the chat mode's picture being decoded: its colour part, the
 // palette, and what the decoding finds: the cells and their colours.
 type chatState struct {
-	part  []byte
-	ap    *AdaptivePalette
-	cells []CellAt
-	cols  []chatColour
+	part   []byte
+	ap     *AdaptivePalette
+	models *chatModels // the colours' models (the decoder's, carried)
+	cells  []CellAt
+	cols   []chatColour
 }
 
 // chatLuma reads the colour part before the luma is drawn: the colours by
@@ -324,7 +330,7 @@ func (st *chatState) chatLuma(cs *channelStreams, l palLayout) error {
 	if st.ap != nil {
 		t = &st.ap.tab[0][pkColour]
 	}
-	if st.cols, err = decodeChatColours(st.part[1+k:1+k+int(n)], roles, step, t); err != nil {
+	if st.cols, err = decodeChatColours(st.part[1+k:1+k+int(n)], roles, step, t, st.models); err != nil {
 		return err
 	}
 	var fg, bg []byte
@@ -416,7 +422,10 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 			roles = append(roles, 1)
 		}
 	}
-	coded := encodeChatColours(cols, roles, step, t)
+	if v.chatModels == nil {
+		v.chatModels = newChatModels()
+	}
+	coded := encodeChatColours(cols, roles, step, t, v.chatModels)
 	part := binary.AppendUvarint([]byte{step}, uint64(len(coded)))
 	return b, append(part, coded...), nil
 }
@@ -433,7 +442,10 @@ func chatParts(data []byte) ([]byte, []byte, error) {
 
 // decodeChat decodes a chat picture's luma payload with its colour part.
 func (d *Decoder) decodeChat(luma, colour []byte) (*image.RGBA, error) {
-	d.chat = &chatState{part: colour, ap: d.Palette}
+	if d.chatModels == nil {
+		d.chatModels = newChatModels()
+	}
+	d.chat = &chatState{part: colour, ap: d.Palette, models: d.chatModels}
 	defer func() { d.chat = nil }()
 	return d.Decode(luma, false)
 }
