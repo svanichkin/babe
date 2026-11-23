@@ -402,14 +402,18 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 				if ch == nil || len(previous[c]) != w*h || len(ch.copied) < w*h || len(ch.copyID) < w*h {
 					continue
 				}
-				for i, copied := range ch.copied[:w*h] {
-					if copied == 0 || ch.copyID[i] == 0 {
-						continue
+				// By rows: no division a pixel.
+				for y := 0; y < h; y++ {
+					row := y * w
+					copied, ids, dst := ch.copied[row:row+w], ch.copyID[row:row+w], source[c][row:row+w]
+					for x, k := range copied {
+						if k == 0 || ids[x] == 0 {
+							continue
+						}
+						mv := ch.sourceMV[ids[x]-1]
+						sx, sy := max(0, min(w-1, x+int(mv[0]))), max(0, min(h-1, y+int(mv[1])))
+						dst[x] = byte(max(0, min(255, int(previous[c][sy*w+sx])+int(mv[2]))))
 					}
-					mv := ch.sourceMV[ch.copyID[i]-1]
-					x, y := i%w, i/w
-					sx, sy := max(0, min(w-1, x+int(mv[0]))), max(0, min(h-1, y+int(mv[1])))
-					source[c][i] = byte(max(0, min(255, int(previous[c][sy*w+sx])+int(mv[2]))))
 				}
 			}
 		}
