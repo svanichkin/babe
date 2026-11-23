@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"math/bits"
+	"slices"
 
 	"github.com/klauspost/compress/flate"
 )
@@ -71,6 +72,24 @@ var BlockVideoGain = 15
 // this many tenths of the limit is moving now, and BlockVideoGain does not
 // hold it.
 var BlockVideoMoving = 5
+
+// BlockVideoRefresh, BlockVideoStill, BlockVideoRefreshGain: a frame with no
+// other tile coded codes again at most BlockVideoRefresh of the rough
+// tiles (coded below the quality or copied) standing still
+// BlockVideoStill frames whose difference from the camera is over
+// BlockVideoRefreshGain tenths of what the full quality gave them.
+var (
+	BlockVideoRefresh     = 4
+	BlockVideoStill       = 3
+	BlockVideoRefreshGain = 13
+	// BlockVideoRefreshBelow, BlockVideoRefreshBoost: EncodeLadder refreshes
+	// below this video quality only (above it the quality is fine as it
+	// is: call3 q50 72 -> 112 B a frame for +0.34 dB), at the block quality
+	// raised by BlockVideoRefreshBoost at q0, falling to none at it (at q0
+	// a refresh at the same quality gave the same coarse tile).
+	BlockVideoRefreshBelow = 50
+	BlockVideoRefreshBoost = 30
+)
 
 // BlockVideoHold is the change frames' hold in tenths of the luma step.
 // On the call at block q26 (BabeCam's Block q50, a picture alone 4409
@@ -223,6 +242,20 @@ type BlockVideoEncoder struct {
 	// (anew at each keyframe, as the receiver's).
 	chatModels *chatModels
 	det        *image.YCbCr // the change decisions' frame (detection)
+	// best: each tile's difference from the camera (denoised) just after it
+	// was last coded at the frame's full quality; rough: since then coded
+	// below it or copied; still: the frames it has not moved; refreshes: a
+	// scratch.
+	best      []int
+	rough     []bool
+	still     []uint16
+	refreshes [][2]int
+	// refreshQ, refreshOff: the refresh's block quality and whether none
+	// (EncodeLadder's; Encode alone: at its quality).
+	refreshQ   int
+	refreshOff bool
+	// NoRefresh: no refresh after a motion (BabeCam's comparison).
+	NoRefresh bool
 	// debt: the tiles last updated by a copy that missed by more than the
 	// limit (taken as better than holding). Such a tile is coded once it
 	// stands still (not moved): a loose copy stands only until the exact
@@ -307,8 +340,12 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.age = make([]uint16, d.tilesW*d.tilesH)
 		v.debt = make([]bool, d.tilesW*d.tilesH)
 		v.after = make([]int, d.tilesW*d.tilesH)
+		v.best = make([]int, d.tilesW*d.tilesH)
+		v.rough = make([]bool, d.tilesW*d.tilesH)
+		v.still = make([]uint16, d.tilesW*d.tilesH)
 		for i := range v.after {
 			v.after[i] = d.tileMean(frame, i%d.tilesW, i/d.tilesW, 0, 0)
+			v.best[i] = d.tileMean(det, i%d.tilesW, i/d.tilesW, 0, 0)
 		}
 		v.keepCamera(det)
 		v.source.y = grow(v.source.y, w*h)
@@ -348,6 +385,11 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	for i := range v.moving {
 		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > limit*BlockVideoMoving
+		if v.moving[i] {
+			v.still[i] = 0
+		} else if v.still[i] < 1<<15 {
+			v.still[i]++
+		}
 	}
 	v.keepCamera(det)
 	for i := range v.moved {
@@ -491,6 +533,36 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			v.age[i] = 0
 		}
 	}
+	// A refresh (no other tile coded this frame), once after a motion: the
+	// rough tiles (copied or coded below the frame's quality while moving)
+	// standing still BlockVideoStill frames and further from the camera than
+	// at the full quality by BlockVideoRefreshGain are coded again at the
+	// full quality, at most BlockVideoRefresh a frame, the worst first; one
+	// near enough is let be. Either way not again until it moves (refreshed
+	// over and over, the still call3 went 26 -> 59 B a frame at q30).
+	refresh := false
+	boost := v.refreshQ > q // a refresh above the quality: every rough tile gains
+	if coded == 0 && BlockVideoRefresh > 0 && !v.refreshOff && !v.NoRefresh {
+		v.refreshes = v.refreshes[:0]
+		for i, m := range v.tiles.mode {
+			if m != tileKeep || !v.rough[i] || int(v.still[i]) < BlockVideoStill {
+				continue
+			}
+			if e := d.tileMean(det, i%tw, i/tw, 0, 0); boost || e*10 > v.best[i]*BlockVideoRefreshGain {
+				v.refreshes = append(v.refreshes, [2]int{i, e})
+			} else {
+				v.rough[i] = false // near enough as it stopped: not refreshed, not looked at again
+			}
+		}
+		slices.SortFunc(v.refreshes, func(a, b [2]int) int { return b[1] - a[1] })
+		for _, r := range v.refreshes[:min(len(v.refreshes), BlockVideoRefresh)] {
+			v.tiles.mode[r[0]] = tileCode
+			v.debt[r[0]] = false
+			v.age[r[0]] = 0
+			coded++
+			refresh = true
+		}
+	}
 	if coded+copies == 0 {
 		return nil, nil
 	}
@@ -520,11 +592,15 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 		var err error
 		var colour []byte
+		aq := max(0, q-v.Drop) // the atlas' quality: the frame's on a refresh, or the ladder's raised one
+		if refresh {
+			aq = max(q, v.refreshQ)
+		}
 		if v.Chat {
-			if b, colour, err = v.encodeChat(v.atlas, max(0, q-v.Drop)); err != nil {
+			if b, colour, err = v.encodeChat(v.atlas, aq); err != nil {
 				return nil, err
 			}
-		} else if b, err = v.Enc.encode(v.atlas, max(0, q-v.Drop), false, v.Enc.BlockChromaQ); err != nil {
+		} else if b, err = v.Enc.encode(v.atlas, aq, false, v.Enc.BlockChromaQ); err != nil {
 			return nil, err
 		}
 		aw, ah := atlasDims(v.tiles.mode, subtiles, tw)
@@ -562,6 +638,11 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	for i, mode := range v.tiles.mode {
 		if mode != tileKeep {
 			v.after[i] = d.tileMean(frame, i%tw, i/tw, 0, 0)
+			if mode == tileCode && (refresh || v.Drop == 0) {
+				v.best[i], v.rough[i] = d.tileMean(det, i%tw, i/tw, 0, 0), false
+			} else if v.moving[i] {
+				v.rough[i] = true // left coarse by a motion: refreshed once it stops
+			}
 			x, y := (i%tw)*blockTile, (i/tw)*blockTile
 			if s, ok := subtiles[i]; ok {
 				for j := range 4 {
@@ -724,7 +805,18 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 	// Subtiles below BlockVideoSubtilesBelow, not with the chat mode (on
 	// the call it is 6% smaller and RGB +0.4 dB at q0 and q10 without them).
 	v.DisableSubtiles = keep || q >= BlockVideoSubtilesBelow || v.Chat
-	defer func() { v.ladderLimit, v.DisableSubtiles, v.Chat = 0, keep, chat }()
+	// The refresh after a motion: none from BlockVideoRefreshBelow up; below
+	// it at the block quality raised by BlockVideoRefreshBoost at q0, the
+	// raise falling to none at BlockVideoRefreshBelow (the lower the
+	// quality, the more a still picture gains by it).
+	v.refreshOff, v.refreshQ = q >= BlockVideoRefreshBelow, cq
+	if !v.refreshOff {
+		v.refreshQ = min(99, cq+BlockVideoRefreshBoost*(BlockVideoRefreshBelow-q)/BlockVideoRefreshBelow)
+	}
+	defer func() {
+		v.ladderLimit, v.DisableSubtiles, v.Chat = 0, keep, chat
+		v.refreshOff, v.refreshQ = false, 0
+	}()
 	return v.Encode(frame, cq)
 }
 
