@@ -75,9 +75,9 @@ data collection are heavy: asked for before they run.
 14. **The chat mode above q60** (2026-11-23, the experiments). With the
     colour by the palette or its differences and one Cb, Cr for a small
     block's two tones chat is below the plain up to q70 on both calls,
-    at q80 +0.6% on call1 (-12% on call3) with a better colour. Next:
-    the cut (BlockVideoChatBelow 60) raised, by eye; above q80 not
-    measured; Y and Cb, Cr coded apart; the palette's index cheaper. The
+    at q80 +0.6% on call1 (-12% on call3) with a better colour; the cut
+    (BlockVideoChatBelow) now 83. Next: above q80 (q85-q100) measured,
+    the plain mode dropped if chat wins there too; Y and Cb, Cr coded apart; the palette's index cheaper. The
     plain mode (if it stays at the top): its values by the block above
     and left, their streams' models carried from atlas to atlas.
 30. **Block video's sizes and types streams** go raw (an atlas 8-26 B at
