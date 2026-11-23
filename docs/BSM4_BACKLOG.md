@@ -13,14 +13,6 @@ numbers) and taken off this list.
    pictures through Core Video and Core Image: done (merged, the user's
    eye). Still to do: the videos (Picture is RGBA), Say's cells, split's exact
    cells (most split frames hand over RGBA for them).
-3. **Block video's two tile comparisons in one SIMD read** (2026-11-23).
-   The two whole-frame comparisons a frame (moving: against the camera's
-   frame before; changed: against the camera as last sent) read the frame
-   twice; one kernel summing both at one read would spare the second read
-   on frames decided, but the quiet frames (2 of 3 skipped) do not take
-   the second now: on the still call3 more work. (The luma offsets' sums:
-   done, -6% to -18%.)
-
 ## Networks
 
 All on the text network's base (internal/textmap): a quantized
@@ -78,8 +70,8 @@ data collection are heavy: asked for before they run.
 14. **The chat mode at the top** (2026-11-23, the experiments). Chat
     goes up to block q70 (BlockVideoChatBelow 71: the ladder's q80);
     above it smaller but its colour held at 44-46 dB by Cb and Cr in 5
-    bits (q95 -5.8 dB against the plain). Left: its colour's step by q
-    (finer at the top, 16 may do at the bottom). The plain mode (the
+    bits (q95 -5.8 dB against the plain). Left: its colour's step by q,
+    finer at the top (16 at the bottom tried: no bytes, colour lost). The plain mode (the
     ladder's q85 up): its values by the block above and left, their
     streams' models carried from atlas to atlas.
 9. **A dictionary of blocks learnt from the stream (the user's idea).**
@@ -97,7 +89,9 @@ data collection are heavy: asked for before they run.
    the dictionary bounded, the least used evicted). A first step done
    (2026-11-22): the adaptive palette of cells and groups
    (block_palette.go, block_palette_ack.go). Pyr (internal/pyr) is this
-   idea as a lossless video: see ## Pyr.
+   idea as a lossless video: see ## Pyr. For block video counted
+   (2026-11-23): a past shown tile within the limit for at most 1-2% of
+   the bytes at q10, nothing above: not for block.
 
 ## Say
 
