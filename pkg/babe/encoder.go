@@ -28,6 +28,10 @@ type Encoder struct {
 	// (SplitVideoEncoder, error-split split only): a block may copy them. Nil:
 	// a picture alone.
 	Ref [3][]byte
+	// CopyOnly (video, with Ref; nil: none) marks the 64 x 64 tiles, by
+	// rows, copied from the reference whole (SplitVideoEncoder's refresh:
+	// the other tiles stay as they are).
+	CopyOnly []bool
 
 	// Parallel enables plane extraction, per-channel encoding and entropy workers.
 	// Set to false to reduce goroutine overhead and allocations.

@@ -131,6 +131,7 @@ type bsm3Channel struct {
 	// alone). A block of an error-split tree may then copy it (a bit before
 	// its split flag); copied marks those pixels.
 	ref      []byte
+	copyOnly []bool // video: the 64 x 64 tiles copied whole (Encoder.CopyOnly)
 	copied   []uint8
 	copyVal  []byte     // what the copies put there (the reference, moved)
 	copyID   []uint32   // the copy each pixel is of (its corner, 1+y*w+x; 0: none)

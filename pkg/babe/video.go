@@ -175,6 +175,79 @@ type SplitVideoEncoder struct {
 	forceKey      bool
 	lastKey       bool
 	lastQ         int
+	// NoRefresh: no refresh after a motion (a comparison).
+	NoRefresh bool
+	// The refresh after a motion (SplitVideoRefreshBelow): the camera's
+	// luma before; each 64 x 64 tile's frames standing still, moved since
+	// its last refresh; the copy-only mask of a refresh.
+	camY        []byte
+	still       []uint16
+	rough       []bool
+	mask        []bool
+	lastRefresh bool
+}
+
+// LastRefresh says whether the frame Encode returned last was a refresh.
+func (v *SplitVideoEncoder) LastRefresh() bool { return v.lastRefresh }
+
+// SplitVideoRefreshBelow, SplitVideoRefreshBoost, SplitVideoStill: below
+// this quality, once a motion stops (no tile moving), the tiles that moved
+// and have stood still SplitVideoStill frames are coded again in one frame
+// at the quality raised by SplitVideoRefreshBoost at q0 (falling to none at
+// SplitVideoRefreshBelow), the other tiles copied whole; once, until they
+// move again (as block video's refresh).
+var (
+	SplitVideoRefreshBelow = 50
+	SplitVideoRefreshBoost = 30
+	SplitVideoStill        = 3
+)
+
+// SplitVideoMoveMean: a tile moves when one of its 8 x 8s' luma differs
+// from the camera's frame before by more than this a pixel on average.
+var SplitVideoMoveMean = 4
+
+// motion marks the tiles moving since the camera's frame before (their
+// still count 0, rough), counts the others' frames still, keeps the frame's
+// luma; whether any tile moves.
+func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	tw, th := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
+	if len(v.still) != tw*th || len(v.camY) != w*h {
+		v.still, v.rough, v.mask = make([]uint16, tw*th), make([]bool, tw*th), make([]bool, tw*th)
+		v.camY = make([]byte, w*h)
+		for y := 0; y < h; y++ {
+			copy(v.camY[y*w:(y+1)*w], frame.Y[frame.YOffset(0, y):])
+		}
+		return true
+	}
+	any := false
+	for t := range v.still {
+		x0, y0 := t%tw*bsm3Tile, t/tw*bsm3Tile
+		x1, y1 := min(w, x0+bsm3Tile), min(h, y0+bsm3Tile)
+		moving := false
+		for by := y0; by < y1 && !moving; by += 8 {
+			for bx := x0; bx < x1 && !moving; bx += 8 {
+				ex, ey := min(x1, bx+8), min(y1, by+8)
+				sum := 0
+				for y := by; y < ey; y++ {
+					row, prev := frame.Y[frame.YOffset(bx, y):][:ex-bx], v.camY[y*w+bx:][:ex-bx]
+					for x, p := range row {
+						sum += absInt(int(p) - int(prev[x]))
+					}
+				}
+				moving = sum > SplitVideoMoveMean*(ex-bx)*(ey-by)
+			}
+		}
+		if moving {
+			v.still[t], v.rough[t], any = 0, true, true
+		} else if v.still[t] < 1<<15 {
+			v.still[t]++
+		}
+	}
+	for y := 0; y < h; y++ {
+		copy(v.camY[y*w:(y+1)*w], frame.Y[frame.YOffset(0, y):])
+	}
+	return any
 }
 
 // NewSplitVideoEncoder codes with enc, the reference drawn by dec.
@@ -229,7 +302,25 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	v.against = v.against[:0]
 	key := !ok || v.forceKey || v.KeyEvery > 0 && v.n%v.KeyEvery == 0
 	v.forceKey = false
-	if v.SkipUnchanged && !key && !recovering && refID == v.prev && q == v.lastQ && cameraFrameStill(frame, v.ring.source(refID, w, h)) {
+	// A refresh once a motion stops (SplitVideoRefreshBelow): the rough
+	// tiles standing still long enough coded at a raised quality, the
+	// others copied whole.
+	moving := v.motion(frame)
+	eq, refresh := q, false
+	if !key && !moving && !v.NoRefresh && q < SplitVideoRefreshBelow {
+		for t, r := range v.rough {
+			v.mask[t] = !(r && int(v.still[t]) >= SplitVideoStill)
+			refresh = refresh || !v.mask[t]
+		}
+		if refresh {
+			eq = min(99, q+SplitVideoRefreshBoost*(SplitVideoRefreshBelow-q)/SplitVideoRefreshBelow)
+		}
+	}
+	if key {
+		clear(v.rough)
+	}
+	v.lastRefresh = false
+	if !refresh && v.SkipUnchanged && !key && !recovering && refID == v.prev && q == v.lastQ && cameraFrameStill(frame, v.ring.source(refID, w, h)) {
 		return nil, ref[0], ref[1], ref[2], nil
 	}
 	if key {
@@ -237,8 +328,19 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	} else {
 		v.Enc.Ref, v.Dec.Ref = ref, ref
 	}
-	b, err := v.Enc.Encode(frame, q, false)
-	v.Enc.Ref = [3][]byte{}
+	if refresh {
+		v.Enc.CopyOnly = v.mask
+	}
+	b, err := v.Enc.Encode(frame, eq, false)
+	v.Enc.Ref, v.Enc.CopyOnly = [3][]byte{}, nil
+	if refresh {
+		v.lastRefresh = true
+		for t, m := range v.mask {
+			if !m {
+				v.rough[t] = false // refreshed: not again until it moves
+			}
+		}
+	}
 	if err != nil {
 		v.Dec.Ref = [3][]byte{}
 		return nil, nil, nil, nil, err
