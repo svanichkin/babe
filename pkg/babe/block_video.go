@@ -109,6 +109,10 @@ var BlockVideoQuiet = 3
 // as split video's SplitVideoMoveRun).
 var BlockVideoMoveRun = 3
 
+// BlockVideoLimitTest (0: off; for tests) is the change limit Encode
+// takes (a tile's summed |dY| + |dCb| + |dCr|, as ladderLimit).
+var BlockVideoLimitTest = 0
+
 // BlockCopyLog (nil: off; for tests) is told each copy search's outcome:
 // stage 0 none found, 1 the newest decoded frame, 3 the camera's frames;
 // the reference and the luma offset; the newest decoded frame's best error
@@ -409,6 +413,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	limit := comparisonStep * hold * 16 / 10 * (blockTile * blockTile / 16)
 	if v.ladderLimit > 0 {
 		limit = v.ladderLimit
+	}
+	if BlockVideoLimitTest > 0 {
+		limit = BlockVideoLimitTest
 	}
 	// Which tiles changed against the camera pixels at their last update:
 	// by their mean; and beside a tile that changed (a
@@ -845,35 +852,39 @@ type videoPlanes struct{ y, cb, cr []byte }
 var BlockVideoRefs = 4
 
 // blockVideoLadder is the video's quality in steps of 5 (0-100): the
-// block quality, the hold (tenths of its luma step) and the change
-// tiles' quality drop. From the call (block q 0-99 x hold 1-5 steps x
-// drop 0/15/30): the best quality for its bytes, the steps about even in
-// bytes, 17 B a frame (19 dB) to 45 KB (56 dB).
-var blockVideoLadder = [21][3]int{{0, 50, 0}, {0, 35, 0}, {0, 25, 0}, {0, 20, 0}, {15, 50, 0}, {20, 50, 15}, {15, 35, 0},
-	{5, 35, 0}, {35, 50, 15}, {26, 20, 0}, {40, 35, 15}, {26, 15, 0}, {45, 25, 15}, {70, 50, 15}, {65, 20, 15}, {50, 15, 0},
-	{70, 10, 15}, {70, 20, 0}, {95, 25, 15}, {90, 10, 0}, {95, 10, 0}}
+// block quality, the change limit (a tile is changed past this mean
+// |dY| + |dCb| + |dCr| a pixel) and the change tiles' quality drop. From
+// the calls (2026-11-23, call1 and call2, block q 0-99 x limit 2-30 x drop
+// 0 / 15, the chat mode up to block q70, the refresh off): the best luma
+// for its bytes, the steps even in bytes (each about 1.36 times the one
+// before), 63 B a frame (24.3 dB) to 28 KB (51.2 dB).
+var blockVideoLadder = [21][3]int{{0, 30, 0}, {10, 25, 0}, {5, 20, 0}, {40, 20, 15}, {35, 16, 15}, {35, 13, 15}, {30, 10, 15},
+	{40, 10, 15}, {35, 8, 15}, {50, 8, 15}, {40, 6, 15}, {40, 4, 15}, {65, 6, 15}, {55, 4, 15}, {50, 3, 0}, {65, 2, 0},
+	{70, 3, 0}, {90, 2, 15}, {85, 2, 0}, {90, 2, 0}, {95, 2, 0}}
 
-// BlockVideoLadder is the block quality, hold and drop of the video's
-// quality q (0-100, the nearest step of 5).
-func BlockVideoLadder(q int) (blockQ, hold, drop int) {
+// BlockVideoLadder is the block quality, change limit (a pixel's mean
+// |dY| + |dCb| + |dCr|) and drop of the video's quality q (0-100, the
+// nearest step of 5).
+func BlockVideoLadder(q int) (blockQ, limit, drop int) {
 	l := blockVideoLadder[(max(0, min(100, q))+2)/5]
 	return l[0], l[1], l[2]
 }
 
 // BlockVideoChangeThreshold is the mean combined Y, Cb and Cr difference
-// per pixel at which a tile is updated. It decreases steadily with video q.
+// per pixel at which a tile is updated at the video's quality q.
 func BlockVideoChangeThreshold(q int) float64 {
-	return float64(200-180*max(0, min(100, q))/100) / 10
+	_, l, _ := BlockVideoLadder(q)
+	return float64(l)
 }
 
-// EncodeLadder is Encode at the video's quality q (BlockVideoLadder), with
-// a change threshold that decreases smoothly with the video quality.
+// EncodeLadder is Encode at the video's quality q (BlockVideoLadder: the
+// block quality, the change limit, the drop).
 func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, error) {
-	cq, hold, drop := BlockVideoLadder(q)
-	v.Hold, v.Drop = hold, drop
-	v.ladderLimit = (200 - 180*max(0, min(100, q))/100) * blockTile * blockTile / 10
+	cq, limit, drop := BlockVideoLadder(q)
+	v.Drop = drop
+	v.ladderLimit = limit * blockTile * blockTile
 	keep, chat := v.DisableSubtiles, v.Chat
-	v.Chat = chat && q < BlockVideoChatBelow
+	v.Chat = chat && cq < BlockVideoChatBelow
 	// Subtiles below BlockVideoSubtilesBelow, not with the chat mode (on
 	// the call it is 6% smaller and RGB +0.4 dB at q0 and q10 without them).
 	v.DisableSubtiles = keep || q >= BlockVideoSubtilesBelow || v.Chat
@@ -1828,12 +1839,13 @@ const copyOffsetMax = 32
 // errs at most this many percent more than the best found (0: not).
 var BlockVideoCopyTolerance = 5
 
-// BlockVideoChatBelow: with Chat, the video's qualities below this go as
-// the chat mode (EncodeLadder), the ladder's q78-q82 step the last. Chat
-// against the plain (2026-11-23, 300 frames): call1 q50 -26%, q60 -21%,
-// q70 -6%, q80 +0.6%; call3 -21%, -30%, -22%, -12%; its colour's PSNR
-// above the plain's at each. Above q80 not measured.
-var BlockVideoChatBelow = 83
+// BlockVideoChatBelow: with Chat, the block qualities below this go as the
+// chat mode (EncodeLadder). Chat against the plain (2026-11-23, 300
+// frames, the ladder before): call1 video q50 -26%, q60 -21%, q70 -6%, q80
+// (block q70) +0.6%; call3 -21%, -30%, -22%, -12%; its colour's PSNR above
+// the plain's at each; above smaller for a worse picture (its colour in 5
+// bits).
+var BlockVideoChatBelow = 71
 
 // BlockVideoSubtilesBelow: the video's qualities below this split changed
 // tiles into 8x8 subtiles (EncodeLadder). Above, the subtiles' map costs

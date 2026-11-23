@@ -242,7 +242,7 @@ func (c *blockVideo) name() string {
 		return "Block (видео)"
 	}
 	cq, _, drop := babe.BlockVideoLadder(c.q)
-	return fmt.Sprintf("Block (видео, q%d: block q%d, порог %.1f, −%d)", c.q, cq, babe.BlockVideoChangeThreshold(c.q), drop)
+	return fmt.Sprintf("Block (видео, q%d: block q%d, порог %.0f, −%d)", c.q, cq, babe.BlockVideoChangeThreshold(c.q), drop)
 }
 
 // source is the luma of the camera frame the picture shown was made of.
