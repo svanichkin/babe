@@ -100,6 +100,14 @@ var BlockVideoHold = 25
 // maps' bytes, the atlases' bytes.
 var BlockVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
 
+// BlockPartStats (nil: off; for tests) adds up the block pictures' parts:
+// each channel's five streams as packed (sizes, types, masks, first and
+// second values), and the chat mode's luma picture and colour part.
+var BlockPartStats *struct {
+	Streams              [3][5]int
+	ChatLuma, ChatColour int
+}
+
 // A changed tile may be the frame shown's pixels shifted by up to
 // BlockCopyReach (a moving head) instead of coded. On the call at block
 // q26 (reach 3): hold 25 1356 -> 778 B a frame, hold 40 910 -> 487 B (29

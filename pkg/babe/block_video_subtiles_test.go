@@ -114,7 +114,7 @@ func TestBlockVideoSubtileBrightnessCopy(t *testing.T) {
 	if err = dec.Decode(b); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, inner, err := syncHeader(b)
+	_, _, _, _, _, inner, err := syncHeader(b, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
