@@ -11,74 +11,12 @@ numbers) and taken off this list.
    prediction 7%), the drawing 29% spread, memory now halved (the
    experiments). Left: the residual by symbols (a format change), only
    with its traffic and speed measured on every set.
-## Networks
-
-All on the text network's base (internal/textmap): a quantized
-int8 MLP (32 -> 16 clipped ReLU -> 1, Q5/Q3 weights) with its hidden layer
-in NEON and SSE2, integer so that every platform gets the same result bit
-for bit (video's encoder and decoder must agree). Training data: the
-user's local images, `$HOME/Downloads` (~500 pictures) and
-`$HOME/Vault/Media/Screenshots` (~17 600), with Kodak, GB82, GB82-SC and
-recorded calls; private: trained locally, never committed. Training and
-data collection are heavy: asked for before they run.
-
-4. **Generative prediction for video (talking heads).** Both sides
-    predict the next frame from the last ones and a few transmitted
-    numbers (face keypoints, as first-order motion models / NVIDIA
-    Maxine), and only the correction is coded. Large traffic savings are
-    reported for talking heads; but the networks are orders of magnitude
-    larger than ours, both encoder and decoder run them (no speed-up, more
-    CPU), and their integer inference must agree bit for bit across
-    platforms. First an offline estimate on recorded calls: how much a
-    keypoint-warped prediction saves against our copies.
-5. **The block mode's blocking taken out by a small network** (a linear
-   ALF, 2026-11-21, branch block-alf: +0.6 to +1 dB, rejected by eye; the
-   corners' rhombi kept instead) (the
-    user's idea). The block mode's flat and two-tone blocks show their
-    edges at low and middle qualities; a post-filter network in the
-    decoder (the text network's int8 shape, NEON/SSE2) over each block
-    and its neighbours, out of the reference loop, trained on (decoded,
-    source) pairs from ~/Downloads, Screenshots and the calls at the
-    block mode's qualities. Judged by eye on crops first (a
-    least-squares fit flattened split's leaves into squares, see the
-    bump's correction), then its cost: the block mode decodes at about
-    5 ms a megapixel, so the filter must stay cheap (only along block
-    edges).
-
-## Quality
-
-## Video
-
 ## Say
 
 11. **Text's "cell as the left" flag (third_party/saycodec frames.go,
     kept 2026-11-21) changes Say's key and full frames:** when Say takes
     Babe's codec back, a new version of Say's protocol
     (network/tcp/hello.go, README).
-
-## Babe exp
-
-15. **A region's own shift.** The tracked points give one shift for the
-    frame (their median): on a call the head moves and the background
-    does not, so the median is 0. Each region its nearest points' shift
-    (the grid cut where they say), shapes matched there.
-16. **New fragments cut into the palette's pieces.** Before coding a new
-    shape, the palette's smaller shapes that fit inside it (their pixels
-    within near(q)) taken greedily; the rest coded.
-17. **More caches** (hot and cold, by size) once the pixels are cheap and
-    the indices weigh.
-
-## Babe pts
-
-18. **Points placed smartly.** A quarter tree by detail gave nothing on
-    a call; by features or by motion (groups) still to try.
-19. **Groups:** points moving alike as one, a shift and a palette shared.
-20. **q100:** lossless views (now half the points a new view a frame).
-21. **One palette of 8 x 8s for the call**, not a point's: joining and
-    births lose nothing learnt; an index among the views seen near
-    first.
-22. **The atlas' chroma:** Go's JPEG is 4:2:0, an atlas' 8 x 8s from
-    apart share a chroma block (q20 -1 dB, spots on the background?).
 
 ## Pyr
 
