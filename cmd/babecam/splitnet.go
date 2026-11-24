@@ -89,6 +89,9 @@ const (
 	splitSilent    = 300 * time.Millisecond // no report this long: the path is out
 )
 
+// splitQStart is the quality a call starts at (at most the window's).
+var splitQStart = 40.0
+
 func newSplitNet(sc *netScenario) *splitNet {
 	e, d := newSplitCoders()
 	_, d2 := newSplitCoders()
@@ -115,7 +118,12 @@ func (n *splitNet) frame(frame *image.YCbCr, qmax int) (*image.RGBA, int, []byte
 		}
 	}
 	n.lastFrame = now
-	if n.q < 0 || n.q > float64(qmax) {
+	switch {
+	case n.q < 0:
+		// The start: the first keyframe small (it goes before any rate is
+		// known), the quality rising from there by the steering.
+		n.q = min(float64(qmax), splitQStart)
+	case n.q > float64(qmax):
 		n.q = float64(qmax)
 	}
 	n.deliver(now)
@@ -228,7 +236,8 @@ func (n *splitNet) rate() float64 {
 
 // queued says whether a queue stands on the way (see rate).
 func (n *splitNet) queued() bool {
-	return splitDrainOn && n.queue >= splitQueueHigh && n.got > 0 && n.got < rateOverShare*n.went
+	afterSilent := n.path.now()-n.rc.silentAt < rateAfterSilent // a new path's delay is no queue
+	return splitDrainOn && !afterSilent && n.queue >= splitQueueHigh && n.got > 0 && n.got < rateOverShare*n.went
 }
 
 var splitDrainOn = true

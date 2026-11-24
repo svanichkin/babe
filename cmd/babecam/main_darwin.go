@@ -87,6 +87,9 @@ func (c *cpuMeter) update(now time.Time, pids []int) {
 }
 
 func main() {
+	if netSimMain() {
+		return // -netsim: no window (netsim.go)
+	}
 	runtime.LockOSThread()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

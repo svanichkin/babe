@@ -141,7 +141,7 @@ const (
 // Say's own (network/udp/video.go).
 const (
 	sayReorderWait   = 80 * time.Millisecond
-	sayAckWindow     = 3 * time.Second
+	sayAckWindow     = 10 * time.Second
 	sayAckEvery      = 3
 	sayAckHold       = time.Second // acknowledgements this recent: the peer is after a loss
 	sayKeyframeRetry = 300 * time.Millisecond
