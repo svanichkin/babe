@@ -552,6 +552,16 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 	}
 	coded, copies := 0, 0
+	// A resync's copies: from frame resync's picture when kept (both sides
+	// keep it then: BlockVideoHistory), any shift within the limit.
+	var anchor *videoPlanes
+	if resync >= 0 {
+		anchor = d.history(uint32(resync))
+	}
+	anchorCopy := func(tx, ty, l int) (int, int, bool) {
+		dx, dy, ok := d.bestCopy(anchor, frame, tx, ty, l, false)
+		return dx, dy, ok && d.tileMeanOff(anchor, frame, tx, ty, dx, dy, 0) <= l
+	}
 	v.subAge = append(v.subAge[:0], v.age...)
 	for ty := 0; ty < th; ty++ {
 		for tx := 0; tx < tw; tx++ {
@@ -634,10 +644,14 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 						}
 					}
 				}
+				if anchor != nil {
+					dx, dy, ok = anchorCopy(tx, ty, l)
+					off, ref = 0, 0
+				}
 				// The neighbour's copy when hardly worse than the best found
 				// (BlockVideoCopyTolerance): a moving head's tiles then copy
 				// alike, the map coding each in a bit (tileMap.near).
-				if ok && BlockVideoCopyTolerance > 0 {
+				if ok && BlockVideoCopyTolerance > 0 && resync < 0 {
 					if j, _ := v.tiles.near(i, tw); j >= 0 && int(v.tiles.ref[j]) < len(d.refs) {
 						sx, sy, so, sr := int(v.tiles.shift[j][0]), int(v.tiles.shift[j][1]), int(v.tiles.off[j]), int(v.tiles.ref[j])
 						x0, y0 := tx*blockTile, ty*blockTile
@@ -658,7 +672,11 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				}
 				if ok {
 					v.tiles.mode[i], v.tiles.shift[i], v.tiles.off[i], v.tiles.ref[i] = tileCopy, [2]int8{int8(dx), int8(dy)}, int8(off), byte(ref)
-					v.debt[i] = d.tileMeanOff(&d.refs[ref], frame, tx, ty, dx, dy, off) > l
+					src := anchor
+					if src == nil {
+						src = &d.refs[ref]
+					}
+					v.debt[i] = d.tileMeanOff(src, frame, tx, ty, dx, dy, off) > l
 					copies++
 					v.age[i] = 0
 					continue
@@ -716,6 +734,15 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		// any frame from it on), none copied.
 		for i, at := range v.changedAt {
 			if at > uint32(resync) && v.tiles.mode[i] == tileKeep {
+				if anchor != nil {
+					if dx, dy, ok := anchorCopy(i%tw, i/tw, limit); ok {
+						v.tiles.mode[i], v.tiles.shift[i], v.tiles.off[i], v.tiles.ref[i] = tileCopy, [2]int8{int8(dx), int8(dy)}, 0, 0
+						v.debt[i] = false
+						v.age[i] = 0
+						copies++
+						continue
+					}
+				}
 				v.tiles.mode[i] = tileCode
 				v.debt[i] = false
 				v.age[i] = 0
@@ -956,6 +983,19 @@ type videoPlanes struct{ y, cb, cr []byte }
 // 1.9 times as long (each frame searched).
 var BlockVideoRefs = 4
 
+// BlockVideoHistory is how many frames shown both sides keep by their
+// number (the acknowledged palette's, the coder's frame number): a resync
+// from frame N copies tiles from N's picture when the coder still keeps it
+// (the receiver then does too: it decoded N and no more frames since than
+// were coded). 0: a resync codes every tile changed.
+var BlockVideoHistory = 16
+
+// numberedPlanes is a frame shown and its number.
+type numberedPlanes struct {
+	num uint32
+	p   videoPlanes
+}
+
 // blockVideoLadder is the video's quality in steps of 5 (0-100): the
 // block quality, the change limit (a tile is changed past this mean
 // |dY| + |dCb| + |dCr| a pixel) and the change tiles' quality drop. From
@@ -1046,8 +1086,10 @@ type BlockVideoDecoder struct {
 	w, h           int
 	tilesW, tilesH int
 	tiles          tileMap
-	refs           []videoPlanes // the frames shown copies come from, the newest first
-	lastAtlas      []byte        // the last atlas (the block picture), the next one's dictionary
+	refs           []videoPlanes    // the frames shown copies come from, the newest first
+	borrowed       bool             // refs holds a history's picture (not pushRef's to reuse)
+	hist           []numberedPlanes // the frames shown by number, the oldest first (BlockVideoHistory)
+	lastAtlas      []byte           // the last atlas (the block picture), the next one's dictionary
 	flate          videoFlate
 }
 
@@ -1155,7 +1197,11 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		if err != nil {
 			return err
 		}
-		return d.Decode(inner)
+		if err := d.Decode(inner); err != nil {
+			return err
+		}
+		d.keepHistory(d.Dec.Palette.sync.cur)
+		return nil
 	}
 	// The frames are references and the atlases unrelated tiles side by
 	// side: the chroma as decoded (block_chroma_blur.go).
@@ -1172,7 +1218,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		if d.y == nil {
 			return errBlockVideoNoKey
 		}
-		_, k := binary.Uvarint(data[1:])
+		since, k := binary.Uvarint(data[1:])
 		if k <= 0 {
 			return fmt.Errorf("block video: a bad resync frame")
 		}
@@ -1180,10 +1226,18 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.Dec.chatModels = nil
 		d.Dec.palCarry = &palCarry{}
 		d.lastAtlas = d.lastAtlas[:0]
-		if err := d.Decode(append([]byte{blockVideoChange}, data[1+k:]...)); err != nil {
+		// The copies from frame since's picture alone (none without it).
+		d.refs = d.refs[:0:0]
+		if a := d.history(uint32(since)); a != nil {
+			d.refs, d.borrowed = []videoPlanes{*a}, true
+		}
+		err := d.Decode(append([]byte{blockVideoChange}, data[1+k:]...))
+		d.borrowed = false
+		if err != nil {
+			d.refs = d.refs[:0:0] // not the history's picture to reuse
 			return err
 		}
-		d.refs = d.refs[:1]
+		d.refs = d.refs[:1] // the picture (pushRef's own buffers)
 		return nil
 	case blockVideoKey, blockVideoChatKey:
 		if d.Dec.Palette != nil && !d.Dec.Palette.sync.on {
@@ -1299,7 +1353,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 					return fmt.Errorf("block video: a copy from outside the frame")
 				}
 				off, ref := int(d.tiles.off[i]), int(d.tiles.ref[i])
-				if dx == 0 && dy == 0 && off == 0 && ref == 0 {
+				if dx == 0 && dy == 0 && off == 0 && ref == 0 && !d.borrowed { // (a resync's from frame since's picture may)
 					return fmt.Errorf("block video: a copy of itself")
 				}
 				if ref >= len(d.refs) {
@@ -1330,7 +1384,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 func (d *BlockVideoDecoder) pushRef() {
 	n := max(1, BlockVideoRefs)
 	var p videoPlanes
-	if len(d.refs) == n {
+	if len(d.refs) == n && !d.borrowed {
 		p = d.refs[n-1] // its buffers again
 		d.refs = d.refs[:n-1]
 	}
@@ -2316,4 +2370,29 @@ func (d *BlockVideoDecoder) LastCopies() []VideoCopy {
 		}
 	}
 	return out
+}
+
+// keepHistory keeps the frame shown as frame num (BlockVideoHistory).
+func (d *BlockVideoDecoder) keepHistory(num uint32) {
+	if BlockVideoHistory <= 0 || d.y == nil {
+		return
+	}
+	var e numberedPlanes
+	if len(d.hist) >= BlockVideoHistory {
+		e = d.hist[0] // its buffers again
+		d.hist = append(d.hist[:0], d.hist[1:]...)
+	}
+	e.num = num
+	e.p.y, e.p.cb, e.p.cr = append(e.p.y[:0], d.y...), append(e.p.cb[:0], d.cb...), append(e.p.cr[:0], d.cr...)
+	d.hist = append(d.hist, e)
+}
+
+// history is frame num's picture kept (nil: not kept, or of another size).
+func (d *BlockVideoDecoder) history(num uint32) *videoPlanes {
+	for i := range d.hist {
+		if e := &d.hist[i]; e.num == num && len(e.p.y) == d.w*d.h {
+			return &e.p
+		}
+	}
+	return nil
 }
