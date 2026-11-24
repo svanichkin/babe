@@ -34,10 +34,8 @@ static atomic_int network = 0;
 static atomic_int filter = 0;
 static atomic_int glyphsOn = 0;
 static atomic_int grainOn = 0;
-static atomic_int oneFpsOn = 0;
 static atomic_int compareMode = 0;   // 0 off, 1 a vertical cut, 2 a horizontal one
 static atomic_int compareFrac = 500; // the cut, thousandths of the picture
-static atomic_int outlineOn = 0;
 static atomic_int thermalOn = 0;
 static atomic_int glyphQuality = 50;
 
@@ -180,12 +178,6 @@ static void showQuality(int q) {
     grain.frame = NSMakeRect(410,112,200,22);
     grain.autoresizingMask = NSViewMaxYMargin;
     [root addSubview:grain];
-    // Babe pts: one frame a second coded (the picture between kept).
-    NSButton *oneFps = [NSButton checkboxWithTitle:@"1 кадр в секунду (pts)" target:self action:@selector(oneFpsToggled:)];
-    oneFps.attributedTitle = [[NSAttributedString alloc] initWithString:@"1 кадр в секунду (pts)" attributes:@{NSForegroundColorAttributeName: NSColor.whiteColor}];
-    oneFps.frame = NSMakeRect(8,view.frame.size.height-30,200,22);
-    oneFps.autoresizingMask = NSViewMinYMargin;
-    [view addSubview:oneFps];
     // Block or split video against itself without the refresh after a motion, cut
     // across or down (the cut dragged on the picture).
     NSPopUpButton *cmp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(8,view.frame.size.height-58,260,24) pullsDown:NO];
@@ -200,11 +192,6 @@ static void showQuality(int q) {
     thermal.frame = NSMakeRect(278,view.frame.size.height-30,250,22);
     thermal.autoresizingMask = NSViewMinYMargin;
     [view addSubview:thermal];
-    // Babe exp: the shapes outlined (display only).
-    NSButton *outline = [NSButton checkboxWithTitle:@"Обводка форм (exp)" target:self action:@selector(outlineToggled:)];
-    outline.frame = NSMakeRect(600,112,200,22);
-    outline.autoresizingMask = NSViewMaxYMargin;
-    [root addSubview:outline];
 
     qualityLabel = [NSTextField labelWithString:@"Качество: 20"];
     qualityLabel.frame = NSMakeRect(300,48,110,22);
@@ -279,18 +266,12 @@ static void showQuality(int q) {
     scaleLabel.stringValue = [NSString stringWithFormat:@"Масштаб: %d%%",v];
     [[NSUserDefaults standardUserDefaults] setInteger:v forKey:@"scale"];
 }
-- (void)outlineToggled:(NSButton *)sender {
-    atomic_store(&outlineOn,sender.state == NSControlStateValueOn ? 1 : 0);
-}
 - (void)thermalToggled:(NSButton *)sender {
     atomic_store(&thermalOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
 - (void)compareChanged:(NSPopUpButton *)sender {
     atomic_store(&compareMode,(int)sender.indexOfSelectedItem);
     compareView.needsDisplay = YES;
-}
-- (void)oneFpsToggled:(NSButton *)sender {
-    atomic_store(&oneFpsOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
 - (void)grainToggled:(NSButton *)sender {
     atomic_store(&grainOn,sender.state == NSControlStateValueOn ? 1 : 0);
@@ -311,10 +292,8 @@ int uiQuality(void) { return atomic_load(&quality); }
 int uiCodec(void) { return atomic_load(&codec); }
 int uiNetwork(void) { return atomic_load(&network); }
 int uiGrain(void) { return atomic_load(&grainOn); }
-int uiOneFps(void) { return atomic_load(&oneFpsOn); }
 int uiCompare(void) { return atomic_load(&compareMode); }
 int uiCompareFrac(void) { return atomic_load(&compareFrac); }
-int uiOutline(void) { return atomic_load(&outlineOn); }
 int uiThermal(void) { return atomic_load(&thermalOn); }
 int uiScale(void) { return atomic_load(&scalePct); }
 int uiFilter(void) { return atomic_load(&filter); }

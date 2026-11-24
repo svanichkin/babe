@@ -23,10 +23,8 @@ int uiQuality(void);
 int uiCodec(void);
 int uiNetwork(void);
 int uiGrain(void);
-int uiOneFps(void);
 int uiCompare(void);
 int uiCompareFrac(void);
-int uiOutline(void);
 int uiThermal(void);
 int uiScale(void);
 int uiFilter(void);
@@ -138,7 +136,6 @@ func capture(ctx context.Context, p *processor) {
 				p.setCodec(c)
 				cur, m = c, meter{}
 			}
-			ptsOneFps = C.uiOneFps() != 0
 			if o := (splitOpts{grain: C.uiGrain() != 0}); o != splitSwitches {
 				splitSwitches, m = o, meter{} // Babe split's switches: the counts anew
 			}
@@ -160,7 +157,7 @@ func capture(ctx context.Context, p *processor) {
 			var size int
 			var err error
 			coded := false // by the native path: its RGBA, never coded twice (video)
-			if gq, fc := int(C.uiGlyphs()), int(C.uiFilter()); gq < 0 && fc == 0 && C.uiCompare() == 0 && C.uiOutline() == 0 && C.uiThermal() == 0 {
+			if gq, fc := int(C.uiGlyphs()), int(C.uiFilter()); gq < 0 && fc == 0 && C.uiCompare() == 0 && C.uiThermal() == 0 {
 				// Babe's pictures as their decoder holds them: planes
 				// the window's GPU converts as it draws.
 				pic, n, native, nerr := p.processNative(data, fw, fh, q)
@@ -244,12 +241,6 @@ func capture(ctx context.Context, p *processor) {
 			}
 			filterChoice = int(C.uiFilter())
 			im = filtered(im) // display only: measured before
-			if o, ok := p.codecs[p.cur].(interface{ outlined() *image.RGBA }); ok && C.uiOutline() != 0 {
-				if oi := o.outlined(); oi != nil {
-					im = oi
-					label += " · обводка"
-				}
-			}
 			if C.uiThermal() != 0 {
 				if c, ok := p.codecs[p.cur].(interface{ temperatureMap() *image.RGBA }); ok {
 					if heat := c.temperatureMap(); heat != nil {

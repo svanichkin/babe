@@ -35,8 +35,6 @@ func codecs() []codec {
 		&sayCodec{video: true},
 		&sayCodec{},
 		&blockVideo{},
-		&expVideo{}, // Babe exp: coloured shapes (exp.go)
-		&ptsVideo{}, // Babe pts: points carrying their areas (pts.go)
 		&pyrVideo{}, // lossless video with a recursive block dictionary
 		&regionVideo{},
 		newBabe("Block (фото)", false, false), // the block mode's own quality, no text cells below
