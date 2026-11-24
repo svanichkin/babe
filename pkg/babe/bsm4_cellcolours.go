@@ -1164,6 +1164,45 @@ func pasteCellRGBRow(pix []byte, stride int, rgb [3][]byte, masks []uint64, w, h
 	}
 }
 
+// pasteCellYCC is pasteCellRGB into Y, Cb, Cr planes (w a row): each
+// cell pixel's RGB as rgba2ycc turns it.
+func pasteCellYCC(y, cb, cr []byte, rgb [3][]byte, masks []uint64, w, h int, border bool) {
+	put := func(o int) {
+		r, g, b := int32(rgb[0][o]), int32(rgb[1][o]), int32(rgb[2][o])
+		y[o] = uint8((77*r + 150*g + 29*b + 128) >> 8)
+		cb[o] = uint8(((128*b - 43*r - 85*g + 127) >> 8) + 128)
+		cr[o] = uint8(((128*r - 107*g - 21*b + 127) >> 8) + 128)
+	}
+	tilesX := (w + bsm3Tile - 1) / bsm3Tile
+	const n = bsm3Tile / bsm4HybridSide
+	for t, m := range masks {
+		tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
+		for ; m != 0; m &= m - 1 {
+			c := bits.TrailingZeros64(m)
+			x, yy0 := tx+(c%n)*bsm4HybridSide, ty+(c/n)*bsm4HybridSide
+			for yy := yy0; yy < min(h, yy0+bsm4HybridSide); yy++ {
+				for xx := x; xx < min(w, x+bsm4HybridSide); xx++ {
+					put(yy*w + xx)
+				}
+			}
+		}
+	}
+	if !border {
+		return
+	}
+	// The part cells along the right and bottom sides.
+	wx, wy := w/bsm4HybridSide*bsm4HybridSide, h/bsm4HybridSide*bsm4HybridSide
+	for yy := 0; yy < h; yy++ {
+		x0 := wx
+		if yy >= wy {
+			x0 = 0
+		}
+		for xx := x0; xx < w; xx++ {
+			put(yy*w + xx)
+		}
+	}
+}
+
 // rgbPlanes splits img into its R, G and B planes.
 func rgbPlanes(img image.Image, w, h int) [3][]byte {
 	var p [3][]byte

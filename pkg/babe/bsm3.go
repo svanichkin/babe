@@ -1550,7 +1550,7 @@ func (d *Decoder) bsm4RGB(data []byte, w, h int, color bool, crvRef *crvPlanes) 
 			if color {
 				cb, cr = d.bsm3[1].rec[:w*h], d.bsm3[2].rec[:w*h]
 			}
-			d.setYCC(d.bsm3[0].rec[:w*h], cb, cr, w, w, w, h)
+			d.setYCCCells(d.bsm3[0].rec[:w*h], cb, cr, w, w, h)
 			return d.dst, nil
 		}
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
@@ -1606,7 +1606,7 @@ func (d *Decoder) bsm4RGB(data []byte, w, h int, color bool, crvRef *crvPlanes) 
 		if d.yccWanted && !d.bsm4Overlays() {
 			// DecodeNative: the luma plane and the filtered chroma (its rows
 			// Cb then Cr, 2w a row).
-			d.setYCC(d.bsm3[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], w, 2*w, w, h)
+			d.setYCCCells(d.bsm3[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], 2*w, w, h)
 			return d.dst, nil
 		}
 		// RGB straight from the luma plane and the filtered chroma.
@@ -1658,12 +1658,35 @@ func (d *Decoder) curvePathsFor() *[][][2]float64 {
 
 // pasteCCRGB writes our cell colour coder's exact RGB cells over the image.
 // bsm4Overlays reports whether a drawn BSM4 picture gets more drawn over
-// its RGB (curves, the cells' exact colours, -vertices, -blockmap): then
-// DecodeNative hands over the RGBA.
+// its RGB (curves, -vertices, -blockmap): then DecodeNative hands over the
+// RGBA. (The cells' exact colours go into the planes: setYCCCells.)
 func (d *Decoder) bsm4Overlays() bool {
 	l := d.bsm3[0]
-	return l.curves != nil && !d.GlyphsOnly || d.ShowVertices || d.BlockMap ||
-		l.ccRGB[0] != nil && l.cells != nil && !d.GlyphsOnly
+	return l.curves != nil && !d.GlyphsOnly || d.ShowVertices || d.BlockMap
+}
+
+// setYCCCells hands over the planes y, cb, cr (cb and cr cStride a row) of
+// a w x h picture as DecodeNative's, with our cell colour coder's exact
+// RGB cells (pasteCCRGB's) in them as Y, Cb, Cr (rgba2ycc's rounding:
+// within a level of their RGB). The planes are the decoder's (a video's
+// reference): the cells go into a copy of them.
+func (d *Decoder) setYCCCells(y, cb, cr []byte, cStride, w, h int) {
+	l := d.bsm3[0]
+	if l == nil || l.ccRGB[0] == nil || l.cells == nil || d.GlyphsOnly {
+		d.setYCC(y, cb, cr, w, cStride, w, h)
+		return
+	}
+	for k := range d.yccBuf {
+		d.yccBuf[k] = grow(d.yccBuf[k], w*h)
+	}
+	yp, cbp, crp := d.yccBuf[0], d.yccBuf[1], d.yccBuf[2]
+	copy(yp, y[:w*h])
+	for r := 0; r < h; r++ {
+		copy(cbp[r*w:(r+1)*w], cb[r*cStride:])
+		copy(crp[r*w:(r+1)*w], cr[r*cStride:])
+	}
+	pasteCellYCC(yp, cbp, crp, l.ccRGB, l.cells, w, h, l.ccBorder)
+	d.setYCC(yp, cbp, crp, w, w, w, h)
 }
 
 func (d *Decoder) pasteCCRGB(pix []byte, stride, w, h int) {
