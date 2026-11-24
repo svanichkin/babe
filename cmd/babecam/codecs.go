@@ -133,8 +133,6 @@ type splitVideo struct {
 	netSc int
 	src   []byte      // the luma of the camera frame shown
 	shown *image.RGBA // last picture, reused when no frame is sent
-	// native: the last picture as the decoder holds it (runNative).
-	native image.Image
 	// noRefresh: no refresh after a motion (the comparison's other side).
 	noRefresh bool
 }
@@ -165,7 +163,6 @@ func (c *splitVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		return c.shown, 0, err
 	}
 	c.shown, err = c.dec.Picture() // a new image: the window may still show the one before
-	c.native = nil
 	return c.shown, len(b), err
 }
 
@@ -190,28 +187,6 @@ func (c *splitVideo) code(frame *image.YCbCr, q int) ([]byte, error) {
 		return nil, err
 	}
 	return b, nil
-}
-
-// runNative is run handing the picture over as the decoder holds it
-// (SplitVideoDecoder.PictureNative): its planes the window's GPU converts,
-// or the RGBA. No simulated path (processNative).
-func (c *splitVideo) runNative(frame *image.YCbCr, q int) (image.Image, int, error) {
-	if c.opts != splitSwitches {
-		c.opts, c.enc, c.dec, c.net, c.shown, c.native = splitSwitches, nil, nil, nil, nil, nil
-	}
-	b, err := c.code(frame, q)
-	if err != nil {
-		return nil, 0, err
-	}
-	if len(b) == 0 {
-		if c.native == nil && c.shown != nil {
-			return c.shown, 0, nil
-		}
-		return c.native, 0, nil // the decoder's planes: no Decode since
-	}
-	c.native, err = c.dec.PictureNative()
-	c.shown = nil
-	return c.native, len(b), err
 }
 
 // source is the luma of the camera frame the picture shown was made of.
@@ -346,19 +321,6 @@ func (c *blockVideo) code(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 	}
 	return b, nil
-}
-
-// runNative is run handing the frame over as the decoder holds it
-// (BlockVideoDecoder.PictureNative): its planes, the window's GPU
-// converting them. No simulated path (processNative).
-func (c *blockVideo) runNative(frame *image.YCbCr, q int) (image.Image, int, error) {
-	c.start()
-	c.q, c.src = q, frame.Y
-	b, err := c.code(frame, q)
-	if err != nil {
-		return nil, 0, err
-	}
-	return c.dec.PictureNative(), len(b), nil
 }
 
 type jpegCodec struct{ buf bytes.Buffer }

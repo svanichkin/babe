@@ -11,9 +11,12 @@ numbers) and taken off this list.
 2. **YCbCr shown without RGB**: Decoder.DecodeNative hands over planes
    (block, text, split without exact cell colours). BabeCam showing Babe's
    pictures through Core Video and Core Image: done (merged, the user's
-   eye). The videos (split's and block's): done (the experiments). Still to
-   do: Say's cells, split's exact cells (most split frames hand over RGBA
-   for them).
+   eye). The videos: their planes handed over (PictureNative), but the
+   window's display of planes (a CVPixelBuffer, a CIImage a frame) cost
+   ~25 points of CPU more than RGBA on split video: shown through RGBA
+   again. Still to do: a display the GPU takes as it is (a CALayer with the
+   buffer's IOSurface, or AVSampleBufferDisplayLayer), then the videos on
+   it; Say's cells, split's exact cells.
 ## Networks
 
 All on the text network's base (internal/textmap): a quantized
