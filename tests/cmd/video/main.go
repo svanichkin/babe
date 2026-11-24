@@ -98,9 +98,6 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 			e := babe.NewEncoder()
 			e.BlockPalette = true
 			e.BlockCtx = os.Getenv("CTX") == "1" // the context-coded streams too (experiment)
-			if v, err := strconv.Atoi(os.Getenv("FINE")); err == nil {
-				babe.BlockChatFineFrom = v // the chat mode's Cb, Cr by 4 from this block q
-			}
 			ve := babe.NewBlockVideoEncoder(e)
 			vd := babe.NewBlockVideoDecoder(babe.NewDecoder())
 			ve.UseAcknowledgedPalette()
