@@ -12,8 +12,8 @@ numbers) and taken off this list.
    (block, text, split without exact cell colours). BabeCam showing Babe's
    pictures through Core Video and Core Image: done (merged, the user's
    eye). The videos: done, the window showing planes as an IOSurface in a
-   layer (no Core Image; the experiments). Still to do: Say's cells,
-   split's exact cells.
+   layer (no Core Image; the experiments). Say's cells: done. Still to do:
+   split's exact cells (exact RGB, within ±1 as planes: the user's call).
 ## Networks
 
 All on the text network's base (internal/textmap): a quantized
