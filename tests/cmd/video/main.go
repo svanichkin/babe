@@ -98,6 +98,9 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 			e := babe.NewEncoder()
 			e.BlockPalette = true
 			e.BlockCtx = os.Getenv("CTX") == "1" // the context-coded streams too (experiment)
+			if v, err := strconv.Atoi(os.Getenv("NEAR")); err == nil {
+				babe.PalNearBits = v // a cell's mask as a palette entry within this many bits (experiment)
+			}
 			ve := babe.NewBlockVideoEncoder(e)
 			vd := babe.NewBlockVideoDecoder(babe.NewDecoder())
 			ve.UseAcknowledgedPalette()
