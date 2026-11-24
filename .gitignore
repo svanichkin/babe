@@ -50,3 +50,6 @@ go.work.sum
 /tests/bin/
 /tests/.wt/
 /tests/tmp/
+
+# Open sets and the user's private recordings (tests/README.md, Данные): never committed.
+/dataset/

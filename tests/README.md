@@ -87,3 +87,10 @@
     кадр, шум сенсора, пропуск неизменённого, фон;
   - запись камеры BabeCam (`pts-camera.frames`, 352×288, 219 кадров) —
     живая камера, как её видит BabeCam.
+- **Где записи звонков:** `dataset/video/` (вне git): исходные видео
+  `Кино 09.11.2026 в 12.16.mov` (call1), `Кино 19.11.2026 в 13.00.mov`
+  (call2), `Кино 22.11.2026 в 15.45.mov` (call3), 1620×1080, и готовые
+  `call1.frames`, `call2.frames`, `call3.frames`. Пропали `.frames` —
+  пересобрать: `bash tests/frames.sh VIDEO W H OUT` (call1 и call2
+  352 288, call3 480 320; call3 выходит байт в байт как прежний).
+  Запись камеры BabeCam — `~/Library/Logs/BabeCam/pts-camera.frames`.

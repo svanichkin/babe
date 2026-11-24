@@ -2,7 +2,12 @@
 // uint16 w, h little endian, then w·h YCbCr 4:4:4 triples), up to 300, at
 // the qualities QS (default "20 30 40"): bytes a frame, the luma's PSNR and
 // the SHA-256 of all packets and reconstructed planes, to compare builds.
-// Recorded calls are private: never committed.
+// MODE=block: the block mode's video as BabeCam codes it (the ladder, the
+// chat mode, the acknowledged palette): bytes, the luma's PSNR of the
+// decoder's picture, the hash of the packets and the pictures, and the
+// encoding's and the decoding's time a frame (the best of RUNS passes,
+// default 5; the RGBA for the PSNR not timed). Recorded calls are private:
+// never committed.
 package main
 
 import (
@@ -14,6 +19,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/svanichkin/Babe/pkg/babe"
 )
@@ -36,6 +42,10 @@ func main() {
 	qs := os.Getenv("QS")
 	if qs == "" {
 		qs = "20 30 40"
+	}
+	if os.Getenv("MODE") == "block" {
+		blockVideo(frames, qs)
+		return
 	}
 	for _, s := range strings.Fields(qs) {
 		q, _ := strconv.Atoi(s)
@@ -66,5 +76,66 @@ func main() {
 		}
 		n := float64(len(frames))
 		fmt.Printf("q%d %.0f B %.2f dB %x\n", q, float64(b)/n, ps/n, hs.Sum(nil))
+	}
+}
+
+// blockVideo is MODE=block.
+func blockVideo(frames []*image.YCbCr, qs string) {
+	runs := 5
+	if v, err := strconv.Atoi(os.Getenv("RUNS")); err == nil && v > 0 {
+		runs = v
+	}
+	for _, s := range strings.Fields(qs) {
+		q, _ := strconv.Atoi(s)
+		bestE, bestD := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+		var line string
+		for r := 0; r < runs; r++ {
+			e := babe.NewEncoder()
+			e.BlockPalette = true
+			ve := babe.NewBlockVideoEncoder(e)
+			vd := babe.NewBlockVideoDecoder(babe.NewDecoder())
+			ve.UseAcknowledgedPalette()
+			vd.UseAcknowledgedPalette()
+			ve.Chat = true
+			hs := sha256.New()
+			b, ps := 0, 0.0
+			var te, td time.Duration
+			for _, f := range frames {
+				t0 := time.Now()
+				pk, err := ve.EncodeLadder(f, q)
+				te += time.Since(t0)
+				if err != nil {
+					panic(err)
+				}
+				if pk != nil {
+					t0 = time.Now()
+					err = vd.Decode(pk)
+					td += time.Since(t0)
+					if err != nil {
+						panic(err)
+					}
+					if err := ve.AcknowledgePaletteFrame(pk); err != nil {
+						panic(err)
+					}
+				}
+				hs.Write(pk)
+				b += len(pk)
+				pic := vd.Picture()
+				hs.Write(pic.Pix)
+				se := 0.0
+				for i := range f.Y {
+					o := 4 * i
+					y := (19595*int(pic.Pix[o]) + 38470*int(pic.Pix[o+1]) + 7471*int(pic.Pix[o+2]) + 1<<15) >> 16
+					x := float64(y) - float64(f.Y[i])
+					se += x * x
+				}
+				ps += 10 * math.Log10(255*255/math.Max(se/float64(len(f.Y)), 1e-9))
+			}
+			bestE, bestD = min(bestE, te), min(bestD, td)
+			n := float64(len(frames))
+			line = fmt.Sprintf("q%d %.0f B %.2f dB %x", q, float64(b)/n, ps/n, hs.Sum(nil))
+		}
+		n := float64(len(frames))
+		fmt.Printf("%s enc %.3f dec %.3f ms\n", line, float64(bestE.Microseconds())/1000/n, float64(bestD.Microseconds())/1000/n)
 	}
 }
