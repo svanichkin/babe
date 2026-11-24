@@ -29,6 +29,7 @@ static atomic_int oneFpsOn = 0;
 static atomic_int compareMode = 0;   // 0 off, 1 a vertical cut, 2 a horizontal one
 static atomic_int compareFrac = 500; // the cut, thousandths of the picture
 static atomic_int outlineOn = 0;
+static atomic_int thermalOn = 0;
 static atomic_int glyphQuality = 50;
 
 // GraphView is the traffic graph over the picture's bottom (uiGraph): a
@@ -187,6 +188,12 @@ static void showQuality(int q) {
     cmp.action = @selector(compareChanged:);
     cmp.autoresizingMask = NSViewMinYMargin;
     [view addSubview:cmp];
+    // Pyr regions: show the full-resolution 90-frame stability map.
+    NSButton *thermal = [NSButton checkboxWithTitle:@"Тепловая карта (Pyr)" target:self action:@selector(thermalToggled:)];
+    thermal.attributedTitle = [[NSAttributedString alloc] initWithString:@"Тепловая карта (Pyr)" attributes:@{NSForegroundColorAttributeName: NSColor.whiteColor}];
+    thermal.frame = NSMakeRect(278,view.frame.size.height-30,250,22);
+    thermal.autoresizingMask = NSViewMinYMargin;
+    [view addSubview:thermal];
     // Babe exp: the shapes outlined (display only).
     NSButton *outline = [NSButton checkboxWithTitle:@"Обводка форм (exp)" target:self action:@selector(outlineToggled:)];
     outline.frame = NSMakeRect(600,112,200,22);
@@ -269,6 +276,9 @@ static void showQuality(int q) {
 - (void)outlineToggled:(NSButton *)sender {
     atomic_store(&outlineOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
+- (void)thermalToggled:(NSButton *)sender {
+    atomic_store(&thermalOn,sender.state == NSControlStateValueOn ? 1 : 0);
+}
 - (void)compareChanged:(NSPopUpButton *)sender {
     atomic_store(&compareMode,(int)sender.indexOfSelectedItem);
     compareView.needsDisplay = YES;
@@ -299,6 +309,7 @@ int uiOneFps(void) { return atomic_load(&oneFpsOn); }
 int uiCompare(void) { return atomic_load(&compareMode); }
 int uiCompareFrac(void) { return atomic_load(&compareFrac); }
 int uiOutline(void) { return atomic_load(&outlineOn); }
+int uiThermal(void) { return atomic_load(&thermalOn); }
 int uiScale(void) { return atomic_load(&scalePct); }
 int uiFilter(void) { return atomic_load(&filter); }
 void uiAddFilter(const char *name) {

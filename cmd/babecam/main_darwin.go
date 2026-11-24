@@ -27,6 +27,7 @@ int uiOneFps(void);
 int uiCompare(void);
 int uiCompareFrac(void);
 int uiOutline(void);
+int uiThermal(void);
 int uiScale(void);
 int uiFilter(void);
 void uiAddFilter(const char*);
@@ -155,11 +156,19 @@ func capture(ctx context.Context, p *processor) {
 				data, fw, fh = shrinkPacked(f.Data, f.Width, f.Height, scaleWas, &scaled)
 			}
 			q := int(C.uiQuality())
-			if gq, fc := int(C.uiGlyphs()), int(C.uiFilter()); gq < 0 && fc == 0 {
+			var im *image.RGBA
+			var size int
+			var err error
+			coded := false // by the native path: its RGBA, never coded twice (video)
+			if gq, fc := int(C.uiGlyphs()), int(C.uiFilter()); gq < 0 && fc == 0 && C.uiCompare() == 0 && C.uiOutline() == 0 && C.uiThermal() == 0 {
 				// Babe's pictures as their decoder holds them: planes
 				// the window's GPU converts as it draws.
-				pic, size, native, err := p.processNative(data, fw, fh, q)
+				pic, n, native, nerr := p.processNative(data, fw, fh, q)
+				if native {
+					coded, size, err = true, n, nerr
+				}
 				if native && err == nil {
+					im, _ = pic.(*image.RGBA)
 					if ycc, ok := pic.(*image.YCbCr); ok {
 						if glyphsWas {
 							glyphsWas, m = false, meter{}
@@ -180,7 +189,9 @@ func capture(ctx context.Context, p *processor) {
 					}
 				}
 			}
-			im, size, err := p.process(data, fw, fh, q)
+			if !coded {
+				im, size, err = p.process(data, fw, fh, q)
+			}
 			if err != nil {
 				// A codec's failure (a missing program) leaves the others usable.
 				showError(fmt.Sprintf("%s: %v", p.codecName(), err))
@@ -237,6 +248,14 @@ func capture(ctx context.Context, p *processor) {
 				if oi := o.outlined(); oi != nil {
 					im = oi
 					label += " · обводка"
+				}
+			}
+			if C.uiThermal() != 0 {
+				if c, ok := p.codecs[p.cur].(interface{ temperatureMap() *image.RGBA }); ok {
+					if heat := c.temperatureMap(); heat != nil {
+						im = heat
+						label += " · температурная карта"
+					}
 				}
 			}
 			if filterChoice > 0 && filterChoice < len(postFilters) {

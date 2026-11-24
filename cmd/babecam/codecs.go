@@ -38,6 +38,7 @@ func codecs() []codec {
 		&expVideo{}, // Babe exp: coloured shapes (exp.go)
 		&ptsVideo{}, // Babe pts: points carrying their areas (pts.go)
 		&pyrVideo{}, // lossless video with a recursive block dictionary
+		&regionVideo{},
 		newBabe("Block (фото)", false, false), // the block mode's own quality, no text cells below
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
@@ -132,6 +133,8 @@ type splitVideo struct {
 	netSc int
 	src   []byte      // the luma of the camera frame shown
 	shown *image.RGBA // last picture, reused when no frame is sent
+	// native: the last picture as the decoder holds it (runNative).
+	native image.Image
 	// noRefresh: no refresh after a motion (the comparison's other side).
 	noRefresh bool
 }
@@ -157,6 +160,18 @@ func (c *splitVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		c.src = src
 		return im, n, nil
 	}
+	b, err := c.code(frame, q)
+	if err != nil || len(b) == 0 {
+		return c.shown, 0, err
+	}
+	c.shown, err = c.dec.Picture() // a new image: the window may still show the one before
+	c.native = nil
+	return c.shown, len(b), err
+}
+
+// code codes frame (without a simulated path) and decodes it (nothing:
+// the frame skipped, the picture shown stays).
+func (c *splitVideo) code(frame *image.YCbCr, q int) ([]byte, error) {
 	c.net = nil
 	c.src = frame.Y
 	if c.enc == nil {
@@ -168,17 +183,35 @@ func (c *splitVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		c.enc.NoRefresh = c.noRefresh
 	}
 	b, _, _, _, err := c.enc.Encode(frame, q)
+	if err != nil || len(b) == 0 {
+		return nil, err
+	}
+	if _, _, _, _, _, err := c.dec.Decode(b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// runNative is run handing the picture over as the decoder holds it
+// (SplitVideoDecoder.PictureNative): its planes the window's GPU converts,
+// or the RGBA. No simulated path (processNative).
+func (c *splitVideo) runNative(frame *image.YCbCr, q int) (image.Image, int, error) {
+	if c.opts != splitSwitches {
+		c.opts, c.enc, c.dec, c.net, c.shown, c.native = splitSwitches, nil, nil, nil, nil, nil
+	}
+	b, err := c.code(frame, q)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(b) == 0 {
-		return c.shown, 0, nil
+		if c.native == nil && c.shown != nil {
+			return c.shown, 0, nil
+		}
+		return c.native, 0, nil // the decoder's planes: no Decode since
 	}
-	if _, _, _, _, _, err := c.dec.Decode(b); err != nil {
-		return nil, 0, err
-	}
-	c.shown, err = c.dec.Picture() // a new image: the window may still show the one before
-	return c.shown, len(b), err
+	c.native, err = c.dec.PictureNative()
+	c.shown = nil
+	return c.native, len(b), err
 }
 
 // source is the luma of the camera frame the picture shown was made of.
@@ -259,7 +292,8 @@ func (c *blockVideo) netStatus() string {
 	return c.net.status()
 }
 
-func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+// start makes the coders (once).
+func (c *blockVideo) start() {
 	if c.enc == nil {
 		c.enc = babe.NewBlockVideoEncoder(countCells(babe.NewEncoder()))
 		c.dec = babe.NewBlockVideoDecoder(babe.NewDecoder())
@@ -268,6 +302,10 @@ func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		c.enc.Chat = true // the chat mode below q60 (pkg/babe/block_chat.go)
 		c.enc.NoRefresh = c.noRefresh
 	}
+}
+
+func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+	c.start()
 	c.q, c.src = q, frame.Y
 	if netChoice > 0 {
 		if c.net == nil || c.netSc != netChoice {
@@ -280,18 +318,9 @@ func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 		c.src = src
 		return im, n, nil
 	}
-	c.net = nil
-	b, err := c.enc.EncodeLadder(frame, q)
+	b, err := c.code(frame, q)
 	if err != nil {
 		return nil, 0, err
-	}
-	if b != nil {
-		if err := c.dec.Decode(b); err != nil {
-			return nil, 0, err
-		}
-		if err := c.enc.AcknowledgePaletteFrame(b); err != nil {
-			return nil, 0, err
-		}
 	}
 	p := c.dec.Picture()
 	if c.shown == nil || c.shown.Rect != p.Rect {
@@ -299,6 +328,37 @@ func (c *blockVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA,
 	}
 	copy(c.shown.Pix, p.Pix)
 	return c.shown, len(b), nil
+}
+
+// code codes frame (without a simulated path) and decodes it.
+func (c *blockVideo) code(frame *image.YCbCr, q int) ([]byte, error) {
+	c.net = nil
+	b, err := c.enc.EncodeLadder(frame, q)
+	if err != nil {
+		return nil, err
+	}
+	if b != nil {
+		if err := c.dec.Decode(b); err != nil {
+			return nil, err
+		}
+		if err := c.enc.AcknowledgePaletteFrame(b); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
+// runNative is run handing the frame over as the decoder holds it
+// (BlockVideoDecoder.PictureNative): its planes, the window's GPU
+// converting them. No simulated path (processNative).
+func (c *blockVideo) runNative(frame *image.YCbCr, q int) (image.Image, int, error) {
+	c.start()
+	c.q, c.src = q, frame.Y
+	b, err := c.code(frame, q)
+	if err != nil {
+		return nil, 0, err
+	}
+	return c.dec.PictureNative(), len(b), nil
 }
 
 type jpegCodec struct{ buf bytes.Buffer }

@@ -169,7 +169,7 @@ func stream(c codec) bool {
 		return c.video
 	case *splitVideo:
 		return true
-	case *blockVideo:
+	case *regionVideo, *blockVideo:
 		return true
 	}
 	return false
