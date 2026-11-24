@@ -52,14 +52,6 @@ data collection are heavy: asked for before they run.
 
 ## Video
 
-14. **The chat mode at the top** (2026-11-23, the experiments). Chat
-    goes up to block q70 (BlockVideoChatBelow 71: the ladder's q80);
-    above it smaller but its colour held at 44-46 dB by Cb and Cr in 5
-    bits (q95 -5.8 dB against the plain). Left: its colour's step by q,
-    finer at the top (16 at the bottom tried: no bytes, colour lost). The plain mode (the
-    ladder's q85 up): its values predicted from the neighbours (done, the
-    experiments; carrying the streams' tables and the context-coded
-    streams tried: not taken).
 ## Say
 
 11. **Text's "cell as the left" flag (third_party/saycodec frames.go,
