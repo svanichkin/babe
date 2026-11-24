@@ -11,8 +11,9 @@ numbers) and taken off this list.
 2. **YCbCr shown without RGB**: Decoder.DecodeNative hands over planes
    (block, text, split without exact cell colours). BabeCam showing Babe's
    pictures through Core Video and Core Image: done (merged, the user's
-   eye). Still to do: the videos (Picture is RGBA), Say's cells, split's exact
-   cells (most split frames hand over RGBA for them).
+   eye). The videos (split's and block's): done (the experiments). Still to
+   do: Say's cells, split's exact cells (most split frames hand over RGBA
+   for them).
 ## Networks
 
 All on the text network's base (internal/textmap): a quantized

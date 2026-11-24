@@ -347,7 +347,7 @@ func (d *BlockVideoDecoder) UseAdaptivePalette() { d.Dec.Palette = NewAdaptivePa
 func (v *BlockVideoEncoder) ForceKeyframe() { v.forceKey = true }
 
 // Shown is the frame the receiver shows after the last frame coded.
-func (v *BlockVideoEncoder) Shown() *image.RGBA { return v.dec.shown }
+func (v *BlockVideoEncoder) Shown() *image.RGBA { return v.dec.Picture() }
 
 // Encode codes frame at the block mode's quality q (15-99); nil: nothing
 // changed, nothing to send.
@@ -363,7 +363,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		// (block_palette_ack.go).
 		v.Enc.Palette.advance()
 	}
-	if v.forceKey || d.shown == nil || d.w != w || d.h != h {
+	if v.forceKey || d.y == nil || d.w != w || d.h != h {
 		v.forceKey = false
 		if v.Enc.Palette != nil && !synced {
 			v.Enc.Palette.Reset()
@@ -934,11 +934,16 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 
 // BlockVideoDecoder decodes the block mode's video.
 type BlockVideoDecoder struct {
-	Dec            *Decoder
-	LastBlock      []byte // the block picture the last Decode decoded (nil: none, all copies or kept); for tests
-	lastChange     bool   // the last Decode decoded a change frame (LastCopies)
+	Dec        *Decoder
+	LastBlock  []byte // the block picture the last Decode decoded (nil: none, all copies or kept); for tests
+	lastChange bool   // the last Decode decoded a change frame (LastCopies)
+	// The frame shown is its planes y, cb, cr (the reference, the encoder's
+	// too: what changed); shown its RGBA, made when asked (Picture) and
+	// redrawn while dirty.
 	shown          *image.RGBA
-	y, cb, cr      []byte // the frame shown in Y Cb Cr (the encoder's: what changed)
+	dirty          bool
+	y, cb, cr      []byte
+	atlasBuf       [3][]byte // an RGBA atlas's planes (decodeAtlas)
 	w, h           int
 	tilesW, tilesH int
 	tiles          tileMap
@@ -953,8 +958,86 @@ func NewBlockVideoDecoder(dec *Decoder) *BlockVideoDecoder {
 	return &BlockVideoDecoder{Dec: dec}
 }
 
-// Picture is the frame shown (kept: the next change frame draws over it).
-func (d *BlockVideoDecoder) Picture() *image.RGBA { return d.shown }
+// Picture is the frame shown as RGBA (kept: the next frame draws over it;
+// nil before a keyframe).
+func (d *BlockVideoDecoder) Picture() *image.RGBA {
+	if d.y == nil {
+		return nil
+	}
+	if d.shown == nil || d.shown.Rect.Dx() != d.w || d.shown.Rect.Dy() != d.h {
+		d.shown, d.dirty = image.NewRGBA(image.Rect(0, 0, d.w, d.h)), true
+	}
+	if d.dirty {
+		parallelRows(d.Dec.Parallel, d.w, d.h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				ycc2rgba(d.y[y*d.w:(y+1)*d.w], d.cb[y*d.w:(y+1)*d.w], d.cr[y*d.w:(y+1)*d.w], d.shown.Pix[y*d.shown.Stride:])
+			}
+		})
+		d.dirty = false
+	}
+	return d.shown
+}
+
+// PictureNative is the frame shown as its planes (4:4:4, full range as
+// JFIF: converted by the decoder's formula they give Picture), the
+// decoder's own, valid until its next Decode; nil before a keyframe.
+func (d *BlockVideoDecoder) PictureNative() image.Image {
+	if d.y == nil {
+		return nil
+	}
+	return &image.YCbCr{Y: d.y, Cb: d.cb, Cr: d.cr, YStride: d.w, CStride: d.w,
+		SubsampleRatio: image.YCbCrSubsampleRatio444, Rect: image.Rect(0, 0, d.w, d.h)}
+}
+
+// atlasPlanes is a decoded atlas's planes (4:4:4; stride a row).
+type atlasPlanes struct {
+	y, cb, cr    []byte
+	stride, w, h int
+}
+
+// decodeAtlas decodes an atlas (the chat mode's: its luma and colour part)
+// to its planes: as the decoder draws them (DecodeNative), or from its
+// RGBA (lossless) by the decoder's formula. They are the decoder's own
+// until its next Decode.
+func (d *BlockVideoDecoder) decodeAtlas(pic, colour []byte, chat bool) (atlasPlanes, error) {
+	dec := d.Dec
+	dec.yccWanted, dec.yccReady = true, false
+	var im *image.RGBA
+	var err error
+	if chat {
+		im, err = dec.decodeChat(pic, colour)
+	} else {
+		im, err = dec.Decode(pic, false)
+	}
+	dec.yccWanted = false
+	if err != nil {
+		return atlasPlanes{}, err
+	}
+	if p := &dec.ycc; dec.yccReady && p.YStride == p.CStride {
+		return atlasPlanes{p.Y, p.Cb, p.Cr, p.YStride, p.Rect.Dx(), p.Rect.Dy()}, nil
+	}
+	w, h := im.Rect.Dx(), im.Rect.Dy()
+	for k := range d.atlasBuf {
+		d.atlasBuf[k] = grow(d.atlasBuf[k], w*h)
+	}
+	for y := range h {
+		r := y * w
+		rgba2ycc(im.Pix[y*im.Stride:], d.atlasBuf[0][r:r+w], d.atlasBuf[1][r:r+w], d.atlasBuf[2][r:r+w])
+	}
+	return atlasPlanes{d.atlasBuf[0], d.atlasBuf[1], d.atlasBuf[2], w, w, h}, nil
+}
+
+// paste puts the atlas's block at (sx, sy) into the frame's rectangle.
+func (d *BlockVideoDecoder) paste(a *atlasPlanes, sx, sy, x0, y0, x1, y1 int) {
+	n := x1 - x0
+	for y := y0; y < y1; y++ {
+		i, o := y*d.w+x0, (sy+y-y0)*a.stride+sx
+		copy(d.y[i:i+n], a.y[o:o+n])
+		copy(d.cb[i:i+n], a.cb[o:o+n])
+		copy(d.cr[i:i+n], a.cr[o:o+n])
+	}
+	d.dirty = true
+}
 
 // errBlockVideoNoKey: a change frame before any keyframe.
 var errBlockVideoNoKey = errors.New("block video: a change frame without a keyframe before")
@@ -990,27 +1073,23 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.Dec.chatModels = nil       // a keyframe: the chat colours' models anew
 		d.Dec.palCarry = &palCarry{} // and the palette streams' models
 		pic := data[1:]
-		var im *image.RGBA
+		var colour []byte
 		var err error
-		if data[0] == blockVideoChatKey {
+		chat := data[0] == blockVideoChatKey
+		if chat {
 			// The chat mode (block_chat.go): the luma, its colour part.
-			var colour []byte
 			if pic, colour, err = chatParts(data[1:]); err != nil {
 				return err
 			}
-			im, err = d.Dec.decodeChat(pic, colour)
-		} else {
-			im, err = d.Dec.Decode(pic, false)
 		}
+		a, err := d.decodeAtlas(pic, colour, chat)
 		if err != nil {
 			return err
 		}
-		d.w, d.h = im.Rect.Dx(), im.Rect.Dy()
+		d.w, d.h = a.w, a.h
 		d.tilesW, d.tilesH = (d.w+blockTile-1)/blockTile, (d.h+blockTile-1)/blockTile
-		// The decoder's picture may be its own buffer, used again.
-		d.shown = &image.RGBA{Pix: append([]byte(nil), im.Pix...), Stride: im.Stride, Rect: im.Rect}
 		d.y, d.cb, d.cr = make([]byte, d.w*d.h), make([]byte, d.w*d.h), make([]byte, d.w*d.h)
-		d.toYCbCr(0, 0, d.w, d.h)
+		d.paste(&a, 0, 0, 0, 0, d.w, d.h)
 		d.lastAtlas = append(d.lastAtlas[:0], pic...)
 		d.LastBlock = d.lastAtlas
 		d.refs = d.refs[:0]
@@ -1018,7 +1097,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.tiles.restart() // the maps before: none after a keyframe
 		return nil
 	case blockVideoChange, blockVideoSubtiles:
-		if d.shown == nil {
+		if d.y == nil {
 			return errBlockVideoNoKey
 		}
 		n, k := binary.Uvarint(data[1:])
@@ -1045,7 +1124,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 			}
 			rest = rest[nk+int(size):]
 		}
-		var im *image.RGBA
+		var im *atlasPlanes
 		if len(rest) > 0 {
 			pic := rest[1:]
 			var colour []byte
@@ -1072,14 +1151,11 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 			if err != nil {
 				return err
 			}
-			if chat {
-				im, err = d.Dec.decodeChat(full, colour)
-			} else {
-				im, err = d.Dec.Decode(full, false)
-			}
+			a, err := d.decodeAtlas(full, colour, chat)
 			if err != nil {
 				return err
 			}
+			im = &a
 			d.lastAtlas = append(d.lastAtlas[:0], pic...)
 			d.LastBlock = full
 		}
@@ -1117,16 +1193,12 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 					return fmt.Errorf("block video: coded tiles without an atlas")
 				}
 				sx, sy := (slot%tw)*blockTile, (slot/tw)*blockTile
-				if sx+blockTile > im.Rect.Dx() || sy+blockTile > im.Rect.Dy() {
+				if sx+blockTile > im.w || sy+blockTile > im.h {
 					return fmt.Errorf("block video: the atlas is too small")
 				}
-				for y := y0; y < y1; y++ {
-					copy(d.shown.Pix[y*d.shown.Stride+4*x0:y*d.shown.Stride+4*x1],
-						im.Pix[(sy+y-y0)*im.Stride+4*sx:])
-				}
+				d.paste(im, sx, sy, x0, y0, x1, y1)
 				slot++
 			}
-			d.toYCbCr(x0, y0, x1, y1)
 		}
 		_ = th
 		d.pushRef()
@@ -1156,8 +1228,8 @@ func (d *BlockVideoDecoder) shownPlanes() *videoPlanes {
 // quarter pixels, its luma plus off.
 func (d *BlockVideoDecoder) copyFrom(p *videoPlanes, x0, y0, x1, y1, dx, dy, off int) {
 	n := x1 - x0
+	d.dirty = true
 	for y := y0; y < y1; y++ {
-		out := d.shown.Pix[y*d.shown.Stride:]
 		i0 := y*d.w + x0
 		ry, rcb, rcr := d.y[i0:i0+n], d.cb[i0:i0+n], d.cr[i0:i0+n]
 		subRow(ry, p.y, d.w, x0, y, dx, dy)
@@ -1168,15 +1240,6 @@ func (d *BlockVideoDecoder) copyFrom(p *videoPlanes, x0, y0, x1, y1, dx, dy, off
 				ry[k] = videoClamp(int(v) + off)
 			}
 		}
-		ycc2rgba(ry, rcb, rcr, out[4*x0:])
-	}
-}
-
-// toYCbCr brings the rectangle of the frame shown into d.y, d.cb, d.cr.
-func (d *BlockVideoDecoder) toYCbCr(x0, y0, x1, y1 int) {
-	for y := y0; y < y1; y++ {
-		i := y*d.w + x0
-		rgba2ycc(d.shown.Pix[y*d.shown.Stride+4*x0:], d.y[i:i+x1-x0], d.cb[i:i+x1-x0], d.cr[i:i+x1-x0])
 	}
 }
 

@@ -288,7 +288,7 @@ func makeSubtileAtlas(a *image.YCbCr, f *image.YCbCr, modes []byte, sub map[int]
 	return a
 }
 
-func (d *BlockVideoDecoder) applySubtiles(sub map[int]videoSubtiles, im *image.RGBA, tw int) error {
+func (d *BlockVideoDecoder) applySubtiles(sub map[int]videoSubtiles, im *atlasPlanes, tw int) error {
 	slot := 0
 	copyTile := func(x0, y0, x1, y1 int, t videoSubtile) error {
 		dx, dy, off, ref := int(t.shift[0]), int(t.shift[1]), int(t.off), int(t.ref)
@@ -328,22 +328,19 @@ func (d *BlockVideoDecoder) applySubtiles(sub map[int]videoSubtiles, im *image.R
 				}
 				continue
 			}
-			if im == nil || im.Rect.Dx() < 8 || im.Rect.Dx()%8 != 0 {
+			if im == nil || im.w < 8 || im.w%8 != 0 {
 				return fmt.Errorf("block video: missing subtile atlas")
 			}
-			cols := im.Rect.Dx() / 8
+			cols := im.w / 8
 			sx, sy := (slot%cols)*8, (slot/cols)*8
-			if sy+8 > im.Rect.Dy() {
+			if sy+8 > im.h {
 				return fmt.Errorf("block video: short subtile atlas")
 			}
 			slot++
 			if x >= d.w || y >= d.h {
 				continue
 			}
-			for row := y; row < yy; row++ {
-				copy(d.shown.Pix[row*d.shown.Stride+4*x:row*d.shown.Stride+4*xx], im.Pix[(sy+row-y)*im.Stride+4*sx:])
-			}
-			d.toYCbCr(x, y, xx, yy)
+			d.paste(im, sx, sy, x, y, xx, yy)
 		}
 	}
 	return nil
