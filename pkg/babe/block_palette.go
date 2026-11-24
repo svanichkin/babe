@@ -418,6 +418,16 @@ func (s *encoderChannelScratch) palTransform(l palLayout, sizes, types, pat []by
 		}
 		if t != nil {
 			idx, ok := t.idx[pkey{w.masks[i]}]
+			if !ok && s.palAdaptive && PalNearBits > 0 {
+				// Block video: the nearest entry within PalNearBits bits
+				// stands for it (the picture drawn with its mask).
+				best := PalNearBits + 1
+				for j, k := range t.keys {
+					if d := bits.OnesCount64(k[0] ^ w.masks[i]); d < best && k[1] == 0 {
+						best, idx, ok = d, uint16(j), true
+					}
+				}
+			}
 			cw.writeBit(ok)
 			nc++
 			if ok {
@@ -1118,6 +1128,13 @@ type AdaptivePalette struct {
 	frame  int
 	sync   palSync // over a lossy path (block_palette_ack.go)
 }
+
+// PalNearBits: with the adaptive palette (block video), a cell not in its
+// palette goes as the entry that differs from it in at most this many bits
+// (0: exact only; lossy). Call1, 300 frames, at 2: q20 / q40 / q60 249 /
+// 639 / 2001 -> 237 / 608 / 1920 B a frame (-4% to -5%), -0.02 to -0.21
+// dB; call3 q40 -8%; no difference seen (the user, 2026-11-24).
+var PalNearBits = 2
 
 const (
 	adaptSlots = 256
