@@ -6,7 +6,8 @@
 // chat mode, the acknowledged palette): bytes, the luma's PSNR of the
 // decoder's picture, the hash of the packets and the pictures, and the
 // encoding's and the decoding's time a frame (the best of RUNS passes,
-// default 5; the RGBA for the PSNR not timed). Recorded calls are private:
+// default 5; the RGBA for the PSNR not timed; PREDICT: the ladder q from
+// which the values are predicted, babe.BlockVideoPredictFrom). Recorded calls are private:
 // never committed.
 package main
 
@@ -84,6 +85,9 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 	runs := 5
 	if v, err := strconv.Atoi(os.Getenv("RUNS")); err == nil && v > 0 {
 		runs = v
+	}
+	if v, err := strconv.Atoi(os.Getenv("PREDICT")); err == nil {
+		babe.BlockVideoPredictFrom = v // the values predicted from this ladder q up
 	}
 	for _, s := range strings.Fields(qs) {
 		q, _ := strconv.Atoi(s)

@@ -57,8 +57,8 @@ data collection are heavy: asked for before they run.
     above it smaller but its colour held at 44-46 dB by Cb and Cr in 5
     bits (q95 -5.8 dB against the plain). Left: its colour's step by q,
     finer at the top (16 at the bottom tried: no bytes, colour lost). The plain mode (the
-    ladder's q85 up): its values by the block above and left, their
-    streams' models carried from atlas to atlas.
+    ladder's q85 up): its values predicted from the neighbours (done, the
+    experiments); left: their streams' models carried from atlas to atlas.
 ## Say
 
 11. **Text's "cell as the left" flag (third_party/saycodec frames.go,
