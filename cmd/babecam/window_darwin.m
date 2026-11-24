@@ -1,11 +1,20 @@
 //go:build darwin && cgo
 #import <AppKit/AppKit.h>
-#import <CoreImage/CoreImage.h>
 #import <CoreVideo/CoreVideo.h>
+#import <QuartzCore/QuartzCore.h>
 #import <stdatomic.h>
 #import <string.h>
 
-static NSImageView *view;
+// PictureView shows the frames: one layer whose contents are the frame as
+// it came, an IOSurface of Y, Cb, Cr planes (the window server's GPU
+// converting the colours as it draws) or a CGImage of RGBA, a pixel zoom
+// screen pixels, centred, smaller with the window, never larger.
+@interface PictureView : NSView
+@property NSSize pictureSize; // points; zero: no frame yet
+- (NSRect)pictureRect;
+- (void)show:(id)contents size:(NSSize)size;
+@end
+static PictureView *view;
 static int zoom = 2; // a frame's pixel this many screen pixels (at most: smaller with the window)
 static NSString *pendingError;
 static NSTextField *metrics, *qualityLabel, *glyphLabel;
@@ -98,11 +107,8 @@ static void showQuality(int q) {
     NSView *root = self.window.contentView;
     root.wantsLayer = YES;
     root.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
-    view = [[NSImageView alloc] initWithFrame:NSMakeRect(16,204,768,440)];
+    view = [[PictureView alloc] initWithFrame:NSMakeRect(16,204,768,440)];
     view.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
-    view.imageScaling = NSImageScaleProportionallyDown; // 1:1 at most, smaller with the window
-    view.wantsLayer = YES;
-    view.layer.backgroundColor = NSColor.blackColor.CGColor;
     // The controls over the picture (black around it) in the dark look:
     // light text and edges, not dark on black (unseen).
     view.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -329,17 +335,48 @@ void uiAddCodec(const char *name) {
 static NSString *bytesText(double b) {
     return b < 1024 ? [NSString stringWithFormat:@"%.0f Б",b] : [NSString stringWithFormat:@"%.1f КиБ",b/1024];
 }
-@implementation CompareView
-- (BOOL)isOpaque { return NO; }
-// The picture's rectangle in the view (proportionally down, centred).
+@implementation PictureView {
+    CALayer *frameLayer;
+}
+- (instancetype)initWithFrame:(NSRect)r {
+    if ((self = [super initWithFrame:r])) {
+        self.wantsLayer = YES;
+        self.layer.backgroundColor = NSColor.blackColor.CGColor;
+        frameLayer = [CALayer layer];
+        frameLayer.zPosition = -1; // under the subviews (the controls, the cut)
+        [self.layer addSublayer:frameLayer];
+    }
+    return self;
+}
+// The picture's rectangle (proportionally down, centred).
 - (NSRect)pictureRect {
     NSRect b = self.bounds;
-    NSSize s = view.image ? view.image.size : b.size;
+    NSSize s = self.pictureSize;
     if (s.width <= 0 || s.height <= 0) return b;
     CGFloat k = MIN(1, MIN(b.size.width/s.width, b.size.height/s.height));
     CGFloat w = s.width*k, h = s.height*k;
     return NSMakeRect((b.size.width-w)/2, (b.size.height-h)/2, w, h);
 }
+- (void)show:(id)contents size:(NSSize)size {
+    self.pictureSize = size;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    frameLayer.contents = contents;
+    frameLayer.frame = [self pictureRect];
+    [CATransaction commit];
+}
+- (void)setFrameSize:(NSSize)s {
+    [super setFrameSize:s];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    frameLayer.frame = [self pictureRect];
+    [CATransaction commit];
+}
+@end
+@implementation CompareView
+- (BOOL)isOpaque { return NO; }
+// The picture's rectangle in the view (the picture view's: this covers it).
+- (NSRect)pictureRect { return [view pictureRect]; }
 - (NSView *)hitTest:(NSPoint)p {
     return atomic_load(&compareMode) ? [super hitTest:p] : nil;
 }
@@ -460,24 +497,25 @@ static atomic_int publishing = 0;
 // uiPublish shows a frame: copied here, drawn on the main thread without
 // waiting for it. While the window has not drawn the frame before, this one
 // is dropped (frames never pile up, the camera's loop never waits).
+static NSString *metricsText(double fps,double frameB,double rateB,double ssim,double psnr,double cpu,int q,int w,int h,const char *name,const char *net);
 void uiPublish(const uint8_t *pix,int w,int h,int stride,double fps,double frameB,double rateB,double ssim,double psnr,double cpu,int q,const char *name,const char *net) {
     if (atomic_exchange(&publishing,1)) return;
-    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4
-        hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
-        bitmapFormat:NSBitmapFormatAlphaNonpremultiplied bytesPerRow:w*4 bitsPerPixel:32];
-    if (!bitmap) { atomic_store(&publishing,0); return; }
-    uint8_t *dst = bitmap.bitmapData;
-    for (int y=0;y<h;y++) memcpy(dst+y*w*4,pix+y*stride,(size_t)w*4);
-    NSString *text = [NSString stringWithFormat:@"%@  ·  %.1f FPS  |  кадр в среднем %@  |  передаётся %@/с\nSSIM %.1f%%  |  PSNR %.1f дБ  |  CPU %.0f%% из %ld%%  ·  %d × %d  ·  q%d",
-        [NSString stringWithUTF8String:name],fps,bytesText(frameB),bytesText(rateB),100*ssim,psnr,cpu,(long)(100*NSProcessInfo.processInfo.activeProcessorCount),w,h,q];
-    if (net[0]) text = [text stringByAppendingFormat:@"\n%@",[NSString stringWithUTF8String:net]];
+    // The RGBA copied into a CGImage (the caller's buffer is used again).
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)w*h*4];
+    uint8_t *dst = data.mutableBytes;
+    for (int y=0;y<h;y++) memcpy(dst+(size_t)y*w*4,pix+(size_t)y*stride,(size_t)w*4);
+    CGDataProviderRef dp = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGImageRef cg = CGImageCreate(w,h,8,32,(size_t)w*4,cs,kCGBitmapByteOrderDefault|kCGImageAlphaNoneSkipLast,dp,NULL,false,kCGRenderingIntentDefault);
+    CGColorSpaceRelease(cs);
+    CGDataProviderRelease(dp);
+    if (!cg) { atomic_store(&publishing,0); return; }
+    id image = CFBridgingRelease(cg);
+    NSString *text = metricsText(fps,frameB,rateB,ssim,psnr,cpu,q,w,h,name,net);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (view) {
             CGFloat sf = view.window.backingScaleFactor > 0 ? view.window.backingScaleFactor : 1;
-            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w*zoom/sf,h*zoom/sf)]; // a pixel zoom screen pixels
-            [image addRepresentation:bitmap];
-            view.image = image;
+            [view show:image size:NSMakeSize(w*zoom/sf,h*zoom/sf)]; // a pixel zoom screen pixels
             metrics.stringValue = text;
         }
         atomic_store(&publishing,0);
@@ -492,10 +530,14 @@ static NSString *metricsText(double fps,double frameB,double rateB,double ssim,d
 }
 static CVPixelBufferPoolRef yccPool;
 static int yccPoolW, yccPoolH;
+static CVPixelBufferRef yccShown[2]; // the buffers the picture may still show
 // uiPublishYCC shows a frame of Y, Cb, Cr planes (4:4:4, full range, BT.601
 // as JFIF: the decoder's DecodeNative) without converting it here: copied
-// into a Core Video buffer (Y, then Cb and Cr interleaved) that Core Image
-// draws, the GPU converting as it draws. Dropped as uiPublish's.
+// into a Core Video buffer (Y, then Cb and Cr interleaved) whose IOSurface
+// the picture's layer shows, the GPU converting as it draws. (Through an
+// NSCIImageRep Core Image made a context every frame and copied the frame
+// back: ~25 points of CPU more than RGBA on split video.) Dropped as
+// uiPublish's.
 void uiPublishYCC(const uint8_t *py,const uint8_t *pcb,const uint8_t *pcr,int w,int h,int ystride,int cstride,double fps,double frameB,double rateB,double ssim,double psnr,double cpu,int q,const char *name,const char *net) {
     if (atomic_exchange(&publishing,1)) return;
     if (!yccPool || yccPoolW != w || yccPoolH != h) {
@@ -521,19 +563,19 @@ void uiPublishYCC(const uint8_t *py,const uint8_t *pcb,const uint8_t *pcr,int w,
         for (int x=0;x<w;x++) { c[2*x]=b[x]; c[2*x+1]=r[x]; }
     }
     CVPixelBufferUnlockBaseAddress(pb,0);
-    CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
-    CVPixelBufferRelease(pb);
-    if (!ci) { atomic_store(&publishing,0); return; }
-    NSCIImageRep *rep = [NSCIImageRep imageRepWithCIImage:ci];
+    // The layer holds the IOSurface; the buffer kept till the next but one
+    // frame (the pool's buffers come back when released).
+    id surface = (__bridge id)CVPixelBufferGetIOSurface(pb);
     NSString *text = metricsText(fps,frameB,rateB,ssim,psnr,cpu,q,w,h,name,net);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (view) {
             CGFloat sf = view.window.backingScaleFactor > 0 ? view.window.backingScaleFactor : 1;
-            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(w*zoom/sf,h*zoom/sf)]; // a pixel zoom screen pixels
-            [image addRepresentation:rep];
-            view.image = image;
+            [view show:surface size:NSMakeSize(w*zoom/sf,h*zoom/sf)]; // a pixel zoom screen pixels
             metrics.stringValue = text;
         }
+        if (yccShown[1]) CVPixelBufferRelease(yccShown[1]);
+        yccShown[1] = yccShown[0];
+        yccShown[0] = pb;
         atomic_store(&publishing,0);
     });
 }

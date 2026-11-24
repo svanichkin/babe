@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc -fblocks
-#cgo LDFLAGS: -framework AppKit -framework Foundation -framework CoreImage -framework CoreVideo
+#cgo LDFLAGS: -framework AppKit -framework Foundation -framework CoreVideo -framework QuartzCore
 #include <stdint.h>
 #include <stdlib.h>
 #include <libproc.h>
