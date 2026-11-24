@@ -96,6 +96,7 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 		for r := 0; r < runs; r++ {
 			e := babe.NewEncoder()
 			e.BlockPalette = true
+			e.BlockCtx = os.Getenv("CTX") == "1" // the context-coded streams too (experiment)
 			ve := babe.NewBlockVideoEncoder(e)
 			vd := babe.NewBlockVideoDecoder(babe.NewDecoder())
 			ve.UseAcknowledgedPalette()
