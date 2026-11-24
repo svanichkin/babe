@@ -11,13 +11,6 @@ numbers) and taken off this list.
    prediction 7%), the drawing 29% spread, memory now halved (the
    experiments). Left: the residual by symbols (a format change), only
    with its traffic and speed measured on every set.
-## Say
-
-11. **Text's "cell as the left" flag (third_party/saycodec frames.go,
-    kept 2026-11-21) changes Say's key and full frames:** when Say takes
-    Babe's codec back, a new version of Say's protocol
-    (network/tcp/hello.go, README).
-
 ## Pyr
 
 Pyr (internal/pyr, BabeCam's "Pyr"): lossless YCbCr 4:4:4 video, a
