@@ -8,12 +8,6 @@ numbers) and taken off this list.
 
 1. **Split's many small leaves at high qualities** (drawing them and
    their sides is most of decoding there: GB82 q90).
-2. **YCbCr shown without RGB**: Decoder.DecodeNative hands over planes
-   (block, text, split without exact cell colours). BabeCam showing Babe's
-   pictures through Core Video and Core Image: done (merged, the user's
-   eye). The videos: done, the window showing planes as an IOSurface in a
-   layer (no Core Image; the experiments). Say's cells: done. Still to do:
-   split's exact cells (exact RGB, within ±1 as planes: the user's call).
 ## Networks
 
 All on the text network's base (internal/textmap): a quantized
