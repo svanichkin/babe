@@ -50,14 +50,11 @@ func (m *bitModel) p() uint32 { return uint32(m.prob) }
 func (m *bitModel) update(bit uint32) {
 	r := bitModelRate[m.n]
 	m.n = bitModelNext[m.n]
-	// Both steps computed, one taken without a branch (a coded bit is
-	// unpredictable): the same values as stepping by the bit.
-	p := uint32(m.prob)
-	up, down := p+((0xffff-p)*r)>>16, p-(p*r)>>16
 	if bit != 0 {
-		down = up
+		m.prob += uint16((uint32(0xffff-m.prob) * r) >> 16)
+	} else {
+		m.prob -= uint16((uint32(m.prob) * r) >> 16)
 	}
-	m.prob = uint16(down)
 }
 
 type ctxEncoder struct {
@@ -102,12 +99,12 @@ func (e *ctxEncoder) encode(m *bitModel, bit uint32) {
 		}
 	}
 	bound := (e.rng >> 16) * m.p()
-	// Both outcomes computed, one taken without a branch (as decode's).
-	low, rng := e.low+uint64(bound), e.rng-bound
 	if bit != 0 {
-		low, rng = e.low, bound
+		e.rng = bound
+	} else {
+		e.low += uint64(bound)
+		e.rng -= bound
 	}
-	e.low, e.rng = low, rng
 	m.update(bit)
 	for e.rng < 1<<24 {
 		e.rng <<= 8
@@ -202,13 +199,14 @@ func (d *ctxDecoder) err() error {
 
 func (d *ctxDecoder) decode(m *bitModel) uint32 {
 	bound := (d.rng >> 16) * m.p()
-	// Both outcomes computed, one taken without a branch (conditional
-	// selects: the bit is unpredictable).
-	code, rng, bit := d.code-bound, d.rng-bound, uint32(0)
+	var bit uint32
 	if d.code < bound {
-		code, rng, bit = d.code, bound, 1
+		d.rng = bound
+		bit = 1
+	} else {
+		d.code -= bound
+		d.rng -= bound
 	}
-	d.code, d.rng = code, rng
 	m.update(bit)
 	if d.rng < 1<<24 {
 		d.normalize()
