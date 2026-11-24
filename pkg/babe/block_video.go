@@ -42,9 +42,19 @@ import (
 // or atlasDeflated) and the block picture, as it is or deflated with the
 // last atlas as its dictionary. The block picture goes without its magic,
 // width and height (atlasStrip: the decoder knows them from the map).
+//
+// A resync frame (blockVideoResync, Resync): the frame number since which
+// (uvarint) its tiles changed, then a change frame's body; every tile that
+// changed after that frame is coded in it, none copied, its map's and
+// colours' models and the atlas's dictionary anew, the references for the
+// copies after it only the picture it makes: it makes the picture shown
+// from any the receiver holds of that frame or later, so a receiver that
+// lost frames needs no keyframe, and frames each a resync against the
+// newest one acknowledged survive losses.
 const (
 	blockVideoKey    byte = 'k'
 	blockVideoChange byte = 'c'
+	blockVideoResync byte = 'r'
 	blockTile             = 16
 	blockVideoAge         = 8
 )
@@ -319,13 +329,19 @@ type BlockVideoEncoder struct {
 	debt  []bool
 	near  []bool
 	atlas *image.YCbCr
-	flate videoFlate
+	// The frames' numbers (each frame made, from 1), the last keyframe's,
+	// each tile's last change's (Resync), and a resync asked for (-1:
+	// none).
+	frameNo, keyNo uint32
+	changedAt      []uint32
+	resync         int64
+	flate          videoFlate
 }
 
 // NewBlockVideoEncoder codes with enc (the block mode: its ladder off).
 func NewBlockVideoEncoder(enc *Encoder) *BlockVideoEncoder {
 	enc.palCarry = &palCarry{}
-	v := &BlockVideoEncoder{Enc: enc, dec: BlockVideoDecoder{Dec: NewDecoder()}}
+	v := &BlockVideoEncoder{Enc: enc, dec: BlockVideoDecoder{Dec: NewDecoder()}, resync: -1}
 	v.dec.Dec.palCarry = &palCarry{}
 	return v
 }
@@ -346,6 +362,34 @@ func (d *BlockVideoDecoder) UseAdaptivePalette() { d.Dec.Palette = NewAdaptivePa
 // ForceKeyframe makes the next frame a keyframe.
 func (v *BlockVideoEncoder) ForceKeyframe() { v.forceKey = true }
 
+// Resync makes the next frame a resync from frame since (the receiver holds
+// it or a later one; FrameNumber's numbers): a keyframe when it holds no
+// keyframe as late as the last.
+func (v *BlockVideoEncoder) Resync(since uint32) { v.resync = int64(since) }
+
+// FrameNumber is the number of the last frame made (from 1; 0: none).
+func (v *BlockVideoEncoder) FrameNumber() uint32 { return v.frameNo }
+
+// BlockVideoResyncSince is a resync frame's frame since which it codes the
+// tiles (false: not a resync frame), behind the palette's header too.
+func BlockVideoResyncSince(frame []byte) (uint32, bool) {
+	if len(frame) > 0 && frame[0]&palHead == palHead {
+		if frame[0]&palResync == 0 {
+			return 0, false
+		}
+		_, _, _, _, _, inner, err := syncHeader(frame, 0)
+		if err != nil {
+			return 0, false
+		}
+		frame = inner
+	}
+	if len(frame) < 2 || frame[0] != blockVideoResync {
+		return 0, false
+	}
+	n, k := binary.Uvarint(frame[1:])
+	return uint32(n), k > 0 && n < 1<<32
+}
+
 // Shown is the frame the receiver shows after the last frame coded.
 func (v *BlockVideoEncoder) Shown() *image.RGBA { return v.dec.Picture() }
 
@@ -362,6 +406,11 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		// The frames the receiver acknowledged learnt from, in order
 		// (block_palette_ack.go).
 		v.Enc.Palette.advance()
+	}
+	resync := v.resync
+	v.resync = -1
+	if resync >= 0 && uint32(resync) < v.keyNo {
+		v.forceKey = true // the receiver holds no keyframe as late as the last
 	}
 	if v.forceKey || d.y == nil || d.w != w || d.h != h {
 		v.forceKey = false
@@ -405,6 +454,12 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		for i := range v.after {
 			v.after[i] = d.tileMean(frame, i%d.tilesW, i/d.tilesW, 0, 0)
 			v.best[i] = d.tileMean(det, i%d.tilesW, i/d.tilesW, 0, 0)
+		}
+		v.frameNo++
+		v.keyNo = v.frameNo
+		v.changedAt = make([]uint32, d.tilesW*d.tilesH)
+		for i := range v.changedAt {
+			v.changedAt[i] = v.frameNo
 		}
 		v.keepCamera(det)
 		v.source.y = grow(v.source.y, w*h)
@@ -465,7 +520,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	v.keepCamera(det)
 	// A quiet frame (no tile moving) decides only every BlockVideoQuiet-th:
 	// the noise's small changes of still tiles gathered into one packet.
-	if BlockVideoQuiet > 1 {
+	if BlockVideoQuiet > 1 && resync < 0 {
 		if slices.Contains(v.moving, true) {
 			v.quiet = 0
 		} else if v.quiet++; v.quiet%BlockVideoQuiet != 0 {
@@ -522,7 +577,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				var dx, dy, off, ref int
 				ok := false
 				e0, stage := -1, 0 // BlockCopyLog's
-				if len(d.refs) > 0 {
+				if len(d.refs) > 0 && resync < 0 {
 					p := &d.refs[0]
 					dx, dy, ok = d.bestCopy(p, frame, tx, ty, l, true)
 					if BlockCopyLog != nil {
@@ -542,7 +597,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 						stage = 1
 					}
 				}
-				if !ok {
+				if !ok && resync < 0 {
 					// A decoded reference can miss a match because of quantization.
 					// Search camera references, then check the actual copy error.
 					held := d.tileMean(frame, tx, ty, 0, 0)
@@ -656,6 +711,18 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			refresh = true
 		}
 	}
+	if resync >= 0 {
+		// Every tile changed since that frame coded (the receiver may hold
+		// any frame from it on), none copied.
+		for i, at := range v.changedAt {
+			if at > uint32(resync) && v.tiles.mode[i] == tileKeep {
+				v.tiles.mode[i] = tileCode
+				v.debt[i] = false
+				v.age[i] = 0
+				coded++
+			}
+		}
+	}
 	if BlockTileLog != nil {
 		for i, mode := range v.tiles.mode {
 			if mode != tileKeep {
@@ -663,16 +730,28 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			}
 		}
 	}
-	if coded+copies == 0 {
+	if coded+copies == 0 && resync < 0 {
 		return nil, nil
 	}
 	out := []byte{blockVideoChange}
+	if resync >= 0 {
+		// Anew: the map's and the colours' models, the atlas's dictionary
+		// (the receiver's may be another's).
+		out = binary.AppendUvarint([]byte{blockVideoResync}, uint64(resync))
+		v.tiles.restart()
+		v.chatModels = nil
+		v.Enc.palCarry = &palCarry{}
+	}
 	var subtiles map[int]videoSubtiles
-	if !v.DisableSubtiles {
+	if !v.DisableSubtiles && resync < 0 {
 		subtiles = v.refineSubtiles(frame, limit, v.subAge)
 	}
 	if len(subtiles) > 0 {
 		out[0] = blockVideoSubtiles
+	}
+	lastAtlas := d.lastAtlas
+	if resync >= 0 {
+		lastAtlas = nil
 	}
 	m := v.tiles.encode(tw)
 	out = binary.AppendUvarint(out, uint64(len(m)))
@@ -712,7 +791,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			plain, deflated = atlasChatPlain, atlasChatDeflated
 		}
 		code, part := plain, b
-		if z := v.flate.deflateDict(b, d.lastAtlas); BlockVideoDict && len(d.lastAtlas) > 0 && len(z) < len(b) {
+		if z := v.flate.deflateDict(b, lastAtlas); BlockVideoDict && len(lastAtlas) > 0 && len(z) < len(b) {
 			code, part = deflated, z
 		}
 		out = append(out, code)
@@ -735,8 +814,13 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	if err := d.Decode(out); err != nil {
 		return nil, err
 	}
+	v.frameNo++
+	if resync >= 0 {
+		v.sourceRefs = v.sourceRefs[:0] // as the receiver's references: the picture alone
+	}
 	for i, mode := range v.tiles.mode {
 		if mode != tileKeep {
+			v.changedAt[i] = v.frameNo
 			v.after[i] = d.tileMean(frame, i%tw, i/tw, 0, 0)
 			if mode == tileCode && (refresh || v.Drop == 0) {
 				v.best[i], v.rough[i] = d.tileMean(det, i%tw, i/tw, 0, 0), false
@@ -1081,6 +1165,26 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	d.Dec.BlockChromaBlur, d.Dec.blockVideo = -1, true
 	defer func() { d.Dec.BlockChromaBlur, d.Dec.blockVideo = keep, false }()
 	switch data[0] {
+	case blockVideoResync:
+		// A change frame after its frame number, everything it carries
+		// from frame to frame anew; the copies after it from its picture
+		// alone.
+		if d.y == nil {
+			return errBlockVideoNoKey
+		}
+		_, k := binary.Uvarint(data[1:])
+		if k <= 0 {
+			return fmt.Errorf("block video: a bad resync frame")
+		}
+		d.tiles.restart()
+		d.Dec.chatModels = nil
+		d.Dec.palCarry = &palCarry{}
+		d.lastAtlas = d.lastAtlas[:0]
+		if err := d.Decode(append([]byte{blockVideoChange}, data[1+k:]...)); err != nil {
+			return err
+		}
+		d.refs = d.refs[:1]
+		return nil
 	case blockVideoKey, blockVideoChatKey:
 		if d.Dec.Palette != nil && !d.Dec.Palette.sync.on {
 			d.Dec.Palette.Reset()

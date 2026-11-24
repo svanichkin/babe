@@ -69,7 +69,8 @@ func runNetSim(args []string) error {
 		n := newBlockNet(&netScenarios[sc])
 		path = n.path
 		send = func(f *image.YCbCr) (*image.RGBA, int, []byte, error) { return n.frame(f, q) }
-		quality = func() float64 { return float64(q) }
+		quality = func() float64 { return n.q }
+		rateOf = func() string { return fmt.Sprintf("%5.0f %s", n.rc.rate, n.rc.why) }
 		noise = func() bool { return n.broken }
 		status = n.status
 	default:
