@@ -1,7 +1,9 @@
 // video: Babe split video over recorded frames (the file given: frames of
 // uint16 w, h little endian, then w·h YCbCr 4:4:4 triples), up to 300, at
-// the qualities QS (default "20 30 40"): bytes a frame, the luma's PSNR and
-// the SHA-256 of all packets and reconstructed planes, to compare builds.
+// the qualities QS (default "20 30 40"), as BabeCam codes it (NoScreen,
+// SkipUnchanged: a frame skipped counts 0 bytes and shows the one before):
+// bytes a frame, the luma's PSNR and the SHA-256 of all packets and
+// reconstructed planes, to compare builds.
 // MODE=block: the block mode's video as BabeCam codes it (the ladder, the
 // chat mode, the acknowledged palette): bytes, the luma's PSNR of the
 // decoder's picture, the hash of the packets and the pictures, and the
@@ -56,7 +58,12 @@ func main() {
 		e.Mode = babe.ModeSplit
 		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
+		// As BabeCam (cmd/babecam newSplitCoders, splitVideo): without
+		// NoScreen a camera's frames went to the screen layer, no copies
+		// under it (call1 q0 1162 B a frame, not 35).
+		e.NoScreen = true
 		ve := babe.NewSplitVideoEncoder(e, d)
+		ve.SkipUnchanged = true
 		hs := sha256.New()
 		b, ps := 0, 0.0
 		for _, f := range frames {
