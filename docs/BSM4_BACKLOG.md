@@ -47,12 +47,6 @@ data collection are heavy: asked for before they run.
 
 ## Quality
 
-10. **Block's colour at the low qualities** (tried 2026-11-21: fitted
-    chroma levels, the chroma's step at 8 as text's, a band smoother:
-    rejected by eye; the bands are q0-q3's luma steps, the scale's bottom).
-    Left: a palette as a curve (sorted levels, a few points) if values go
-    as indices; below ~1.5 KB a camera frame is text's.
-
 ## Video
 
 ## Say
@@ -140,12 +134,3 @@ Tried (docs/BSM4_EXPERIMENTS.md):
    quality, time) and text's time on screens.
 
 ## Last
-
-8. **Babe split's speed (video and the photos' top).** x264 codes the call's frames in 0.4-0.8
-   ms, Babe split in 4.7-17 ms (decoding 0.13-0.27 against 0.8-2.6 ms):
-   profile the encoder and the decoder in one thread, then SIMD kernels,
-   row-wise paths and less searching where it changes nothing, as the
-   block video's (3.1 -> 0.67 ms). The photos' top (q92-95) is slow for
-   the same reason: the tree's planning 43-51% of coding there. A network
-   in place of the planning or as its hint (2026-11-23): slower than the
-   search, rolled back (the experiments).
