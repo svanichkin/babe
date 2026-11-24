@@ -487,7 +487,8 @@ type sayCodec struct {
 	dec        *say.Decoder
 	cols, rows int
 	data       []byte
-	last       *image.RGBA // video: the picture shown, kept while nothing is sent
+	last       *image.RGBA  // video: the picture shown, kept while nothing is sent
+	native     *image.YCbCr // runNative's picture: the cells' planes
 	lastSent   time.Time
 	src        []byte // the luma of the camera frame shown
 	// video through a simulated path (netChoice): the scenario, the call
@@ -515,11 +516,39 @@ func (c *sayCodec) name() string {
 }
 
 func (c *sayCodec) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA, int, error) {
+	cols, rows := sayGrid(frame, q)
+	return c.runGrid(frame, cols, rows)
+}
+
+// grid is the cells' grid run codes the frame as at quality q.
+func sayGrid(frame *image.YCbCr, q int) (cols, rows int) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	kmin := max(1.0, float64(w)/(4*say.MaxFrameCols), float64(h)/(8*say.MaxFrameRows))
 	k := kmin * (1 + 2*float64(100-q)/100)
-	cols, rows := max(1, min(say.MaxFrameCols, int(float64(w)/(4*k)))), max(1, min(say.MaxFrameRows, int(float64(h)/(8*k))))
-	return c.runGrid(frame, cols, rows)
+	return max(1, min(say.MaxFrameCols, int(float64(w)/(4*k)))), max(1, min(say.MaxFrameRows, int(float64(h)/(8*k))))
+}
+
+// runNative is run handing the cells over as planes (Y, Cb, Cr as Say
+// carries them) that the window's GPU converts. No simulated path
+// (processNative).
+func (c *sayCodec) runNative(frame *image.YCbCr, q int) (image.Image, int, error) {
+	cols, rows := sayGrid(frame, q)
+	if c.native == nil {
+		c.last = nil // the RGBA path's picture: none to keep showing
+	}
+	tf, n, err := c.code(frame, cols, rows)
+	if err != nil || tf == nil {
+		if c.native == nil {
+			return nil, n, err // nothing drawn yet
+		}
+		return c.native, n, err
+	}
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	if c.native == nil || c.native.Rect.Dx() != w || c.native.Rect.Dy() != h {
+		c.native = image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio444)
+	}
+	drawCellsYCC(c.native, tf)
+	return c.native, n, nil
 }
 
 // runGrid codes the frame as cols x rows cells.
@@ -528,33 +557,43 @@ func (c *sayCodec) runGrid(frame *image.YCbCr, cols, rows int) (*image.RGBA, int
 	if c.video && netChoice > 0 {
 		return c.runNet(frame, cols, rows)
 	}
+	c.native = nil
+	tf, n, err := c.code(frame, cols, rows)
+	if err != nil || tf == nil {
+		return c.last, n, err
+	}
+	c.last = drawCells(tf, w, h)
+	return c.last, n, nil
+}
+
+// code codes the frame as cols x rows cells (without a simulated path) and
+// decodes it; a nil frame: nothing sent (the video unchanged).
+func (c *sayCodec) code(frame *image.YCbCr, cols, rows int) (*say.TextFrame, int, error) {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	c.net = nil
 	c.src = frame.Y
 	if !c.video || c.enc == nil || cols != c.cols || rows != c.rows {
 		c.enc, c.dec, c.cols, c.rows = say.NewEncoder(false, 0, 0, false), say.NewDecoder(), cols, rows
-		c.last = nil
+		c.last, c.native = nil, nil
 		if c.video {
 			c.enc.SetShapeHold(sayShapeHold)
 		}
 	}
 	if c.video {
-		c.enc.SetSkipEmpty(c.last != nil && time.Since(c.lastSent) < sayHeartbeat)
+		shown := c.last != nil || c.native != nil
+		c.enc.SetSkipEmpty(shown && time.Since(c.lastSent) < sayHeartbeat)
 	}
 	c.pack(frame)
 	b, err := c.enc.Encode(say.Frame{Data: c.data, Width: w, Height: h}, cols, rows)
-	if err != nil {
-		return nil, 0, err
-	}
-	if b == nil {
-		return c.last, 0, nil // nothing changed: nothing sent
+	if err != nil || b == nil {
+		return nil, 0, err // nil: nothing changed, nothing sent
 	}
 	c.lastSent = time.Now()
 	tf, err := c.dec.Decode(b)
 	if err != nil {
 		return nil, 0, err
 	}
-	c.last = drawCells(tf, w, h)
-	return c.last, len(b), nil
+	return tf, len(b), nil
 }
 
 // pack puts the frame into c.data as Say's packed Y Cb Cr.
@@ -630,6 +669,31 @@ func drawCellsInto(out *image.RGBA, tf *say.TextFrame, y0, y1 int) {
 			r, g, bb := color.YCbCrToRGB(px[0], px[1], px[2])
 			o := (y0+y)*out.Stride + 4*x
 			out.Pix[o], out.Pix[o+1], out.Pix[o+2], out.Pix[o+3] = r, g, bb, 255
+		}
+	}
+}
+
+// drawCellsYCC is drawCellsInto into planes (4:4:4): each pixel the Y, Cb,
+// Cr of the cell's pixel its place maps to, unconverted.
+func drawCellsYCC(out *image.YCbCr, tf *say.TextFrame) {
+	cps := say.GlyphCodepoints()
+	w, h := out.Rect.Dx(), out.Rect.Dy()
+	cw, ch := tf.Cols*4, tf.Rows*8
+	scale := max(float64(cw)/float64(w), float64(ch)/float64(h))
+	sw, sh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
+	xo, yo := max(0, (sw-cw)/2), max(0, (sh-ch)/2)
+	for y := 0; y < h; y++ {
+		sy := max(0, min(ch-1, y*sh/h-yo))
+		for x := 0; x < w; x++ {
+			sx := max(0, min(cw-1, x*sw/w-xo))
+			i := (sy/8)*tf.Cols + sx/4
+			pat, _ := say.GlyphPattern(cps[tf.Glyphs[i]])
+			px := tf.BgYCbCr[3*i:]
+			if pat&(1<<(31-((sy%8)*4+sx%4))) != 0 {
+				px = tf.FgYCbCr[3*i:]
+			}
+			o := y*out.YStride + x
+			out.Y[o], out.Cb[o], out.Cr[o] = px[0], px[1], px[2]
 		}
 	}
 }
