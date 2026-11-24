@@ -506,6 +506,10 @@ func NewSplitVideoDecoder(dec *Decoder) *SplitVideoDecoder { return &SplitVideoD
 // reference.
 func (v *SplitVideoDecoder) Picture() (*image.RGBA, error) { return v.Dec.Picture() }
 
+// PictureNative is Picture as Decoder.PictureNative hands it over: the
+// planes (the decoder's own, valid until the next Decode) or the RGBA.
+func (v *SplitVideoDecoder) PictureNative() (image.Image, error) { return v.Dec.PictureNative() }
+
 // LastGood is the newest frame decoded (false: none).
 func (v *SplitVideoDecoder) LastGood() (uint16, bool) { return newest(v.ring.f) }
 
