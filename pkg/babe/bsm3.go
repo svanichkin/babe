@@ -1317,8 +1317,13 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]by
 		}
 		cd := newBSM3Coder(&symCoder{d: d}, chans[c], r0*bsm3Tile, min(h, r1*bsm3Tile), bsmKind(string(data[:4]), flags, c))
 		coders[i] = cd
+		// The band's block lists sized at once by its stream (a leaf takes
+		// at least about two bits; at most a block a pixel): appending did
+		// not grow and copy them (most of the decoder's allocations).
+		est := 0
 		if cd.kind == bsm4Split {
-			cd.blocks = chans[c].bandBlocks[b][:0]
+			est = min(w*(min(h, r1*bsm3Tile)-r0*bsm3Tile), 4*len(streams[i]))
+			cd.blocks = reserveBlocks(chans[c].bandBlocks[b], est)
 		}
 		if cd.kind == bsm4Split && c == 0 {
 			applyPrior(cd.m, chans[c].lv.step)
@@ -1339,7 +1344,7 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]by
 		}
 		if flags&64 != 0 {
 			for k := 1; k <= 2; k++ {
-				cd.joint = append(cd.joint, &bsm4Joint{ch: chans[k], lastIdx: chans[k].lv.kmax / 2, blocks: chans[k].bandBlocks[b][:0]})
+				cd.joint = append(cd.joint, &bsm4Joint{ch: chans[k], lastIdx: chans[k].lv.kmax / 2, blocks: reserveBlocks(chans[k].bandBlocks[b], est)})
 			}
 		}
 		for ty := r0; ty < r1; ty++ {
@@ -1366,6 +1371,9 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]by
 			continue
 		}
 		chans[c].blocks = chans[c].blocks[:0]
+		if bands > 1 {
+			chans[c].blocks = reserveBlocks(chans[c].blocks, bandsTotal(coders[si*bands:si*bands+bands], -1))
+		}
 		for b := 0; b < bands; b++ {
 			blocks := coders[si*bands+b].blocks
 			chans[c].bandBlocks[b] = blocks
@@ -1378,6 +1386,9 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]by
 		if flags&64 != 0 && c == 0 {
 			for k := 1; k <= 2; k++ {
 				chans[k].blocks = chans[k].blocks[:0]
+				if bands > 1 {
+					chans[k].blocks = reserveBlocks(chans[k].blocks, bandsTotal(coders[si*bands:si*bands+bands], k-1))
+				}
 				for b := 0; b < bands; b++ {
 					blocks := coders[si*bands+b].joint[k-1].blocks
 					chans[k].bandBlocks[b] = blocks
@@ -1391,6 +1402,28 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]by
 		}
 	}
 	return w, h, color, nil
+}
+
+// reserveBlocks is b emptied with room for n blocks.
+func reserveBlocks(b []bsm4Block, n int) []bsm4Block {
+	if cap(b) < n {
+		return make([]bsm4Block, 0, n)
+	}
+	return b[:0]
+}
+
+// bandsTotal is the bands' blocks together: the luma's (k -1) or joint
+// chroma k's.
+func bandsTotal(coders []*bsm3Coder, k int) int {
+	n := 0
+	for _, cd := range coders {
+		if k < 0 {
+			n += len(cd.blocks)
+		} else {
+			n += len(cd.joint[k].blocks)
+		}
+	}
+	return n
 }
 
 // decodeBSM3 reconstructs a BSM3 image as RGBA.
