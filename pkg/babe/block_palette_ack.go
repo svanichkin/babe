@@ -140,6 +140,7 @@ const (
 	palWhole   = 1
 	palEpoch   = 2
 	palSkipped = 4
+	palResync  = 8   // the inner frame a resync (blockVideoResync; its kind the change frame's)
 	palAckLow  = 'p' // an acknowledgement of a number's low byte
 )
 
@@ -160,7 +161,11 @@ func (p *AdaptivePalette) wrap(inner []byte) ([]byte, error) {
 	if len(inner) == 0 {
 		return nil, fmt.Errorf("block video: an empty frame")
 	}
+	resync := inner[0] == blockVideoResync
 	kind := palKind(inner[0])
+	if resync {
+		kind = palKind(blockVideoChange)
+	}
 	if kind < 0 {
 		return nil, fmt.Errorf("block video: a frame of kind %q under the palette", inner[0])
 	}
@@ -172,8 +177,11 @@ func (p *AdaptivePalette) wrap(inner []byte) ([]byte, error) {
 		s.skipped = s.skipped[1:]
 	}
 	flags := 0
-	if kind <= 1 {
-		flags |= palWhole
+	if kind <= 1 || resync {
+		flags |= palWhole // after a loss the receiver waits for one
+	}
+	if resync {
+		flags |= palResync
 	}
 	if s.epoch != 0 {
 		flags |= palEpoch
@@ -197,6 +205,9 @@ func (p *AdaptivePalette) wrap(inner []byte) ([]byte, error) {
 			h = binary.AppendUvarint(h, uint64(s.resolved-k))
 		}
 	}
+	if resync {
+		return append(h, inner...), nil // its kind byte kept: the frame number follows it
+	}
 	return append(h, inner[1:]...), nil
 }
 
@@ -205,10 +216,11 @@ func (p *AdaptivePalette) wrap(inner []byte) ([]byte, error) {
 // those passed over, and the frame inside (its kind byte back).
 func syncHeader(data []byte, cur uint32) (f, epoch, resolved uint32, epochGiven bool, skip map[uint32]bool, inner []byte, err error) {
 	bad := fmt.Errorf("block video: a bad palette header")
-	if len(data) < 3 || data[0]&palHead != palHead || data[0]&0x08 != 0 {
+	if len(data) < 3 || data[0]&palHead != palHead {
 		return 0, 0, 0, false, nil, nil, bad
 	}
 	kind, flags := int(data[0]>>4&3), int(data[0]&7)
+	resync := data[0]&palResync != 0
 	p := 1
 	uv := func() (uint64, bool) {
 		v, k := binary.Uvarint(data[p:])
@@ -261,6 +273,12 @@ func syncHeader(data []byte, cur uint32) (f, epoch, resolved uint32, epochGiven 
 	}
 	if p > len(data) {
 		return 0, 0, 0, false, nil, nil, bad
+	}
+	if resync {
+		if p >= len(data) || data[p] != blockVideoResync {
+			return 0, 0, 0, false, nil, nil, bad
+		}
+		return f, epoch, resolved, epochGiven, skip, append([]byte(nil), data[p:]...), nil
 	}
 	return f, epoch, resolved, epochGiven, skip, append([]byte{palKinds[kind]}, data[p:]...), nil
 }
