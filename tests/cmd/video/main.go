@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"strconv"
@@ -97,6 +98,9 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 			e := babe.NewEncoder()
 			e.BlockPalette = true
 			e.BlockCtx = os.Getenv("CTX") == "1" // the context-coded streams too (experiment)
+			if v, err := strconv.Atoi(os.Getenv("FINE")); err == nil {
+				babe.BlockChatFineFrom = v // the chat mode's Cb, Cr by 4 from this block q
+			}
 			ve := babe.NewBlockVideoEncoder(e)
 			vd := babe.NewBlockVideoDecoder(babe.NewDecoder())
 			ve.UseAcknowledgedPalette()
@@ -104,6 +108,7 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 			ve.Chat = true
 			hs := sha256.New()
 			b, ps := 0, 0.0
+			var pc [2]float64 // the Cb and Cr PSNR
 			var te, td time.Duration
 			for _, f := range frames {
 				t0 := time.Now()
@@ -127,18 +132,25 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 				b += len(pk)
 				pic := vd.Picture()
 				hs.Write(pic.Pix)
-				se := 0.0
+				se, sb, sr := 0.0, 0.0, 0.0
 				for i := range f.Y {
 					o := 4 * i
-					y := (19595*int(pic.Pix[o]) + 38470*int(pic.Pix[o+1]) + 7471*int(pic.Pix[o+2]) + 1<<15) >> 16
+					y, cb, cr := color.RGBToYCbCr(pic.Pix[o], pic.Pix[o+1], pic.Pix[o+2])
 					x := float64(y) - float64(f.Y[i])
 					se += x * x
+					x = float64(cb) - float64(f.Cb[i])
+					sb += x * x
+					x = float64(cr) - float64(f.Cr[i])
+					sr += x * x
 				}
-				ps += 10 * math.Log10(255*255/math.Max(se/float64(len(f.Y)), 1e-9))
+				nn := float64(len(f.Y))
+				ps += 10 * math.Log10(255*255/math.Max(se/nn, 1e-9))
+				pc[0] += 10 * math.Log10(255*255/math.Max(sb/nn, 1e-9))
+				pc[1] += 10 * math.Log10(255*255/math.Max(sr/nn, 1e-9))
 			}
 			bestE, bestD = min(bestE, te), min(bestD, td)
 			n := float64(len(frames))
-			line = fmt.Sprintf("q%d %.0f B %.2f dB %x", q, float64(b)/n, ps/n, hs.Sum(nil))
+			line = fmt.Sprintf("q%d %.0f B %.2f dB %x Cb %.2f Cr %.2f", q, float64(b)/n, ps/n, hs.Sum(nil), pc[0]/n, pc[1]/n)
 		}
 		n := float64(len(frames))
 		fmt.Printf("%s enc %.3f dec %.3f ms\n", line, float64(bestE.Microseconds())/1000/n, float64(bestD.Microseconds())/1000/n)
