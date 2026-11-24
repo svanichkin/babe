@@ -900,6 +900,15 @@ func BlockVideoChangeThreshold(q int) float64 {
 
 // EncodeLadder is Encode at the video's quality q (BlockVideoLadder: the
 // block quality, the change limit, the drop).
+// BlockVideoPredictFrom is the ladder's quality from which the block
+// pictures' values are predicted from their decoded neighbours
+// (Encoder.BlockPredict: no merged macroblocks, no palette), the plain
+// mode's top where the values are 60-90% of a frame: call1 q85 / q90 / q95
+// 8790 / 12872 / 16311 -> 8125 / 10033 / 12662 B a frame (-8% / -22% /
+// -22%), the pixels the same (2026-11-24; at q80 before the chat mode only
+// -2.7%). Above 100: never.
+var BlockVideoPredictFrom = 85
+
 func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, error) {
 	cq, limit, drop := BlockVideoLadder(q)
 	v.Drop = drop
@@ -913,7 +922,12 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 	}
 	v.ladderLimit = limit * blockTile * blockTile
 	keep, chat := v.DisableSubtiles, v.Chat
+	keepPred := v.Enc.BlockPredict
 	v.Chat = chat && cq < BlockVideoChatBelow
+	// The values predicted from the decoded neighbours (block_predict.go)
+	// from BlockVideoPredictFrom up, the plain mode only (the chat mode's
+	// luma carries no values).
+	v.Enc.BlockPredict = keepPred || q >= BlockVideoPredictFrom && !v.Chat
 	// Subtiles below BlockVideoSubtilesBelow, not with the chat mode (on
 	// the call it is 6% smaller and RGB +0.4 dB at q0 and q10 without them).
 	v.DisableSubtiles = keep || q >= BlockVideoSubtilesBelow || v.Chat
@@ -927,6 +941,7 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 	}
 	defer func() {
 		v.ladderLimit, v.DisableSubtiles, v.Chat, v.stillFloor = 0, keep, chat, 0
+		v.Enc.BlockPredict = keepPred
 		v.refreshOff, v.refreshQ = false, 0
 	}()
 	return v.Encode(frame, cq)
