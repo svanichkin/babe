@@ -87,6 +87,12 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 	if v, err := strconv.Atoi(os.Getenv("RUNS")); err == nil && v > 0 {
 		runs = v
 	}
+	if v, err := strconv.Atoi(os.Getenv("STORE")); err == nil {
+		babe.BlockVideoStoreBelow = v // the tile store below this ladder q (0: none)
+	}
+	if os.Getenv("SMOOTH") == "0" {
+		babe.BlockVideoSmooth = false // the picture shown as decoded
+	}
 	if v, err := strconv.Atoi(os.Getenv("PREDICT")); err == nil {
 		babe.BlockVideoPredictFrom = v // the values predicted from this ladder q up
 	}

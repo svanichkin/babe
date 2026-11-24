@@ -557,7 +557,9 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged, palette
 		}
 	}
 	var errs [3]error
-	if !d.blockVideo && macroBlock >= 4 {
+	keepKinds := macroBlock >= 4 && (!d.blockVideo || d.videoKinds)
+	d.kindsOK = keepKinds
+	if keepKinds {
 		d.blockKinds = grow(d.blockKinds, ((w+3)/4)*((h+3)/4))
 	}
 	runParallel(3, d.Parallel, func(c int) {
@@ -565,7 +567,7 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged, palette
 			return
 		}
 		var kinds []byte
-		if c == 0 && !d.blockVideo && macroBlock >= 4 {
+		if c == 0 && keepKinds {
 			kinds = d.blockKinds
 		}
 		var chat *chatState
@@ -575,7 +577,7 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged, palette
 		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged, kinds, palette, c, ap, chat); errs[c] != nil {
 			return
 		}
-		if kinds != nil {
+		if kinds != nil && !d.blockVideo {
 			// The corners' rhombi on the luma, as it is decoded
 			// (block_rhomb.go), while the chroma is decoded and blurred.
 			d.blockRhombi(d.planes[0], kinds, w, h)
