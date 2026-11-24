@@ -67,6 +67,8 @@ type Decoder struct {
 	yccBuf              [3][]byte
 	yccGrey             []byte
 	blockVideo          bool      // the block mode's video: no rhombi (block_rhomb.go)
+	videoKinds          bool      // the block mode's video: its block sizes kept all the same (blockKinds)
+	kindsOK             bool      // blockKinds the last decode's
 	rhombSrc            [3][]byte // the luma's band as decoded (block_rhomb.go)
 	blockKinds          []byte    // the luma's block sizes by 4x4 cell (block_rhomb.go)
 

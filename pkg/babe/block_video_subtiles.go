@@ -304,6 +304,12 @@ func (d *BlockVideoDecoder) applySubtiles(sub map[int]videoSubtiles, im *atlasPl
 		if mode == tileKeep {
 			continue
 		}
+		if mode == tileStore {
+			if err := d.storePaste(int(d.tiles.store[i]), x0, y0, x1, y1); err != nil {
+				return err
+			}
+			continue
+		}
 		if mode == tileCopy {
 			t := videoSubtile{mode: tileCopy, shift: d.tiles.shift[i], off: d.tiles.off[i], ref: d.tiles.ref[i]}
 			if err := copyTile(x0, y0, x1, y1, t); err != nil {

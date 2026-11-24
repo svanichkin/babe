@@ -311,6 +311,9 @@ type BlockVideoEncoder struct {
 	// stillFloor: EncodeLadder's BlockVideoStillFloor (0: none).
 	stillFloor int
 	refreshes  [][2]int
+	// storeOn: the tile store looked in (EncodeLadder: below
+	// BlockVideoStoreBelow).
+	storeOn bool
 	// refreshQ, refreshOff: the refresh's block quality and whether none
 	// (EncodeLadder's; Encode alone: at its quality).
 	refreshQ   int
@@ -341,7 +344,7 @@ type BlockVideoEncoder struct {
 // NewBlockVideoEncoder codes with enc (the block mode: its ladder off).
 func NewBlockVideoEncoder(enc *Encoder) *BlockVideoEncoder {
 	enc.palCarry = &palCarry{}
-	v := &BlockVideoEncoder{Enc: enc, dec: BlockVideoDecoder{Dec: NewDecoder()}, resync: -1}
+	v := &BlockVideoEncoder{Enc: enc, dec: BlockVideoDecoder{Dec: NewDecoder(), coder: true}, resync: -1}
 	v.dec.Dec.palCarry = &palCarry{}
 	return v
 }
@@ -692,6 +695,16 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 					v.age[i]++
 				}
 				continue
+			}
+			if v.storeOn && resync < 0 && len(d.store) > 0 {
+				// A tile shown before, within the limit: its index.
+				if j, ok := d.storeFind(frame, tx, ty, l); ok {
+					v.tiles.mode[i], v.tiles.store[i] = tileStore, uint16(j)
+					v.debt[i] = false
+					v.age[i] = 0
+					copies++
+					continue
+				}
 			}
 			v.tiles.mode[i] = tileCode
 			v.debt[i] = false
@@ -1047,6 +1060,7 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 	v.ladderLimit = limit * blockTile * blockTile
 	keep, chat := v.DisableSubtiles, v.Chat
 	keepPred := v.Enc.BlockPredict
+	v.storeOn = q < BlockVideoStoreBelow
 	v.Chat = chat && cq < BlockVideoChatBelow
 	// The values predicted from the decoded neighbours (block_predict.go)
 	// from BlockVideoPredictFrom up, the plain mode only (the chat mode's
@@ -1066,6 +1080,7 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 	defer func() {
 		v.ladderLimit, v.DisableSubtiles, v.Chat, v.stillFloor = 0, keep, chat, 0
 		v.Enc.BlockPredict = keepPred
+		v.storeOn = false
 		v.refreshOff, v.refreshQ = false, 0
 	}()
 	return v.Encode(frame, cq)
@@ -1082,7 +1097,9 @@ type BlockVideoDecoder struct {
 	shown          *image.RGBA
 	dirty          bool
 	y, cb, cr      []byte
-	atlasBuf       [3][]byte // an RGBA atlas's planes (decodeAtlas)
+	atlasBuf       [3][]byte   // an RGBA atlas's planes (decodeAtlas)
+	store          []storeTile // tiles shown before, the most recent first (BlockVideoStore)
+	storeKinds     [][16]byte  // their block sizes by 4x4 cell (BlockVideoSmooth)
 	w, h           int
 	tilesW, tilesH int
 	tiles          tileMap
@@ -1091,7 +1108,22 @@ type BlockVideoDecoder struct {
 	hist           []numberedPlanes // the frames shown by number, the oldest first (BlockVideoHistory)
 	lastAtlas      []byte           // the last atlas (the block picture), the next one's dictionary
 	flate          videoFlate
+	// The picture shown smoothed (BlockVideoSmooth): the luma's block
+	// sizes by 4x4 cell (kinds, kw a row; kindsPrev: the frame's before,
+	// for its copies), the planes shown (disp, up to date while dispOK).
+	coder            bool // the coder's own: never shown
+	track            bool
+	kinds, kindsPrev []byte
+	kw               int
+	disp             [3][]byte
+	dispOK           bool
 }
+
+// BlockVideoSmooth: the picture shown (Picture, PictureNative) drawn as
+// the block mode's still is: the rhombi at the blocks' corners
+// (block_rhomb.go) and the chroma blurred (block_chroma_blur.go). The
+// frames decoded, the references, stay as coded (the coder's too).
+var BlockVideoSmooth = true
 
 // NewBlockVideoDecoder decodes with dec.
 func NewBlockVideoDecoder(dec *Decoder) *BlockVideoDecoder {
@@ -1109,9 +1141,10 @@ func (d *BlockVideoDecoder) Picture() *image.RGBA {
 		d.shown, d.dirty = image.NewRGBA(image.Rect(0, 0, d.w, d.h)), true
 	}
 	if d.dirty {
+		py, pcb, pcr := d.display()
 		parallelRows(d.Dec.Parallel, d.w, d.h, func(y0, y1 int) {
 			for y := y0; y < y1; y++ {
-				ycc2rgba(d.y[y*d.w:(y+1)*d.w], d.cb[y*d.w:(y+1)*d.w], d.cr[y*d.w:(y+1)*d.w], d.shown.Pix[y*d.shown.Stride:])
+				ycc2rgba(py[y*d.w:(y+1)*d.w], pcb[y*d.w:(y+1)*d.w], pcr[y*d.w:(y+1)*d.w], d.shown.Pix[y*d.shown.Stride:])
 			}
 		})
 		d.dirty = false
@@ -1126,14 +1159,68 @@ func (d *BlockVideoDecoder) PictureNative() image.Image {
 	if d.y == nil {
 		return nil
 	}
-	return &image.YCbCr{Y: d.y, Cb: d.cb, Cr: d.cr, YStride: d.w, CStride: d.w,
+	py, pcb, pcr := d.display()
+	return &image.YCbCr{Y: py, Cb: pcb, Cr: pcr, YStride: d.w, CStride: d.w,
 		SubsampleRatio: image.YCbCrSubsampleRatio444, Rect: image.Rect(0, 0, d.w, d.h)}
+}
+
+// display is the planes shown: the frame's, smoothed (BlockVideoSmooth)
+// when its block sizes are known.
+func (d *BlockVideoDecoder) display() (y, cb, cr []byte) {
+	if !d.track || d.kw == 0 || len(d.kinds) != d.kw*((d.h+3)/4) {
+		return d.y, d.cb, d.cr
+	}
+	if !d.dispOK {
+		for k, p := range [3][]byte{d.y, d.cb, d.cr} {
+			d.disp[k] = append(d.disp[k][:0], p...)
+		}
+		runParallel(3, d.Dec.Parallel, func(c int) {
+			if c == 0 {
+				d.Dec.blockRhombi(d.disp[0], d.kinds, d.w, d.h)
+			} else {
+				boxBlurPlane(d.disp[c], d.w, d.h, blockChromaBlurDefault, false)
+			}
+		})
+		d.dispOK = true
+	}
+	return d.disp[0], d.disp[1], d.disp[2]
+}
+
+// pasteKinds gives the frame's cells in (x0, y0, x1, y1) the atlas's
+// block sizes at (sx, sy) (none known: 0, not smoothed).
+func (d *BlockVideoDecoder) pasteKinds(a *atlasPlanes, sx, sy, x0, y0, x1, y1 int) {
+	for cy := y0 / 4; cy < (y1+3)/4; cy++ {
+		for cx := x0 / 4; cx < (x1+3)/4; cx++ {
+			v := byte(0)
+			if a.kinds != nil {
+				ax, ay := (sx+cx*4-x0)/4, (sy+cy*4-y0)/4
+				if k := ay*a.kw + ax; ax < a.kw && k < len(a.kinds) {
+					v = a.kinds[k]
+				}
+			}
+			d.kinds[cy*d.kw+cx] = v
+		}
+	}
+}
+
+// copyKinds gives the cells of a copy (x0, y0, x1, y1 shifted dx, dy
+// quarter pixels) the block sizes the frame before had where it came from.
+func (d *BlockVideoDecoder) copyKinds(x0, y0, x1, y1, dx, dy int) {
+	for cy := y0 / 4; cy < (y1+3)/4; cy++ {
+		py := min(d.h-1, max(0, cy*4+2+dy>>2))
+		for cx := x0 / 4; cx < (x1+3)/4; cx++ {
+			px := min(d.w-1, max(0, cx*4+2+dx>>2))
+			d.kinds[cy*d.kw+cx] = d.kindsPrev[(py/4)*d.kw+px/4]
+		}
+	}
 }
 
 // atlasPlanes is a decoded atlas's planes (4:4:4; stride a row).
 type atlasPlanes struct {
 	y, cb, cr    []byte
 	stride, w, h int
+	kinds        []byte // the luma's block sizes by 4x4 cell (kw a row; nil: unknown)
+	kw           int
 }
 
 // decodeAtlas decodes an atlas (the chat mode's: its luma and colour part)
@@ -1143,6 +1230,8 @@ type atlasPlanes struct {
 func (d *BlockVideoDecoder) decodeAtlas(pic, colour []byte, chat bool) (atlasPlanes, error) {
 	dec := d.Dec
 	dec.yccWanted, dec.yccReady = true, false
+	dec.videoKinds, dec.kindsOK = d.track, false
+	defer func() { dec.videoKinds = false }()
 	var im *image.RGBA
 	var err error
 	if chat {
@@ -1155,7 +1244,11 @@ func (d *BlockVideoDecoder) decodeAtlas(pic, colour []byte, chat bool) (atlasPla
 		return atlasPlanes{}, err
 	}
 	if p := &dec.ycc; dec.yccReady && p.YStride == p.CStride {
-		return atlasPlanes{p.Y, p.Cb, p.Cr, p.YStride, p.Rect.Dx(), p.Rect.Dy()}, nil
+		a := atlasPlanes{y: p.Y, cb: p.Cb, cr: p.Cr, stride: p.YStride, w: p.Rect.Dx(), h: p.Rect.Dy()}
+		if d.track && dec.kindsOK {
+			a.kinds, a.kw = dec.blockKinds, (a.w+3)/4
+		}
+		return a, nil
 	}
 	w, h := im.Rect.Dx(), im.Rect.Dy()
 	for k := range d.atlasBuf {
@@ -1165,7 +1258,7 @@ func (d *BlockVideoDecoder) decodeAtlas(pic, colour []byte, chat bool) (atlasPla
 		r := y * w
 		rgba2ycc(im.Pix[y*im.Stride:], d.atlasBuf[0][r:r+w], d.atlasBuf[1][r:r+w], d.atlasBuf[2][r:r+w])
 	}
-	return atlasPlanes{d.atlasBuf[0], d.atlasBuf[1], d.atlasBuf[2], w, w, h}, nil
+	return atlasPlanes{y: d.atlasBuf[0], cb: d.atlasBuf[1], cr: d.atlasBuf[2], stride: w, w: w, h: h}, nil
 }
 
 // paste puts the atlas's block at (sx, sy) into the frame's rectangle.
@@ -1177,7 +1270,10 @@ func (d *BlockVideoDecoder) paste(a *atlasPlanes, sx, sy, x0, y0, x1, y1 int) {
 		copy(d.cb[i:i+n], a.cb[o:o+n])
 		copy(d.cr[i:i+n], a.cr[o:o+n])
 	}
-	d.dirty = true
+	if d.track {
+		d.pasteKinds(a, sx, sy, x0, y0, x1, y1)
+	}
+	d.dirty, d.dispOK = true, false
 }
 
 // errBlockVideoNoKey: a change frame before any keyframe.
@@ -1210,6 +1306,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	keep := d.Dec.BlockChromaBlur
 	d.Dec.BlockChromaBlur, d.Dec.blockVideo = -1, true
 	defer func() { d.Dec.BlockChromaBlur, d.Dec.blockVideo = keep, false }()
+	d.track = BlockVideoSmooth && !d.coder
 	switch data[0] {
 	case blockVideoResync:
 		// A change frame after its frame number, everything it carries
@@ -1226,6 +1323,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.Dec.chatModels = nil
 		d.Dec.palCarry = &palCarry{}
 		d.lastAtlas = d.lastAtlas[:0]
+		d.store, d.storeKinds = d.store[:0], d.storeKinds[:0] // the receiver's may be another's
 		// The copies from frame since's picture alone (none without it).
 		d.refs = d.refs[:0:0]
 		if a := d.history(uint32(since)); a != nil {
@@ -1262,16 +1360,21 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.w, d.h = a.w, a.h
 		d.tilesW, d.tilesH = (d.w+blockTile-1)/blockTile, (d.h+blockTile-1)/blockTile
 		d.y, d.cb, d.cr = make([]byte, d.w*d.h), make([]byte, d.w*d.h), make([]byte, d.w*d.h)
+		d.kw, d.kinds = (d.w+3)/4, make([]byte, ((d.w+3)/4)*((d.h+3)/4))
 		d.paste(&a, 0, 0, 0, 0, d.w, d.h)
 		d.lastAtlas = append(d.lastAtlas[:0], pic...)
 		d.LastBlock = d.lastAtlas
 		d.refs = d.refs[:0]
 		d.pushRef()
 		d.tiles.restart() // the maps before: none after a keyframe
+		d.store, d.storeKinds = d.store[:0], d.storeKinds[:0]
 		return nil
 	case blockVideoChange, blockVideoSubtiles:
 		if d.y == nil {
 			return errBlockVideoNoKey
+		}
+		if d.track {
+			d.kindsPrev = append(d.kindsPrev[:0], d.kinds...) // the copies' block sizes as before
 		}
 		n, k := binary.Uvarint(data[1:])
 		if k <= 0 || uint64(len(data)-1-k) < n {
@@ -1336,6 +1439,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 			if err := d.applySubtiles(subtiles, im, tw); err != nil {
 				return err
 			}
+			d.storeUpdate()
 			d.pushRef()
 			return nil
 		}
@@ -1347,6 +1451,12 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 			}
 			x0, y0 := (i%tw)*blockTile, (i/tw)*blockTile
 			x1, y1 := min(d.w, x0+blockTile), min(d.h, y0+blockTile)
+			if mode == tileStore {
+				if err := d.storePaste(int(d.tiles.store[i]), x0, y0, x1, y1); err != nil {
+					return err
+				}
+				continue
+			}
 			if mode == tileCopy {
 				dx, dy := int(d.tiles.shift[i][0]), int(d.tiles.shift[i][1])
 				if !copyInside(x0, y0, x1, y1, dx, dy, d.w, d.h) {
@@ -1374,6 +1484,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 			}
 		}
 		_ = th
+		d.storeUpdate()
 		d.pushRef()
 		return nil
 	}
@@ -1401,7 +1512,10 @@ func (d *BlockVideoDecoder) shownPlanes() *videoPlanes {
 // quarter pixels, its luma plus off.
 func (d *BlockVideoDecoder) copyFrom(p *videoPlanes, x0, y0, x1, y1, dx, dy, off int) {
 	n := x1 - x0
-	d.dirty = true
+	d.dirty, d.dispOK = true, false
+	if d.track {
+		d.copyKinds(x0, y0, x1, y1, dx, dy)
+	}
 	for y := y0; y < y1; y++ {
 		i0 := y*d.w + x0
 		ry, rcb, rcr := d.y[i0:i0+n], d.cb[i0:i0+n], d.cr[i0:i0+n]
@@ -1770,7 +1884,25 @@ const (
 	tileKeep byte = iota
 	tileCode
 	tileCopy
+	tileStore // from the tile store (BlockVideoStore): a tile shown before, by its index
 )
+
+// BlockVideoStore is how many tiles shown before both sides keep (whole
+// 16x16 tiles, each coded one put first after its frame, each one taken
+// moved first; emptied on keyframes and resyncs): a tile the coder would
+// code anew goes as one of them within the change limit instead, by its
+// index (storeBits). The coder looks only from the ladder below
+// BlockVideoStoreBelow (where tiles come back: call1 q0 43% of those coded
+// anew had been shown before, q40 under 1%).
+const (
+	BlockVideoStore = 256
+	storeBits       = 8
+)
+
+var BlockVideoStoreBelow = 40
+
+// storeTile is a tile of the store: Y, Cb, Cr, 16x16 each.
+type storeTile [3][blockTile * blockTile]byte
 
 // tileMap is a change frame's tiles: each one's mode, a copy's shift and
 // luma offset. Range coded, the models carried from the map before (both
@@ -1785,8 +1917,9 @@ const (
 type tileMap struct {
 	mode  []byte
 	shift [][2]int8
-	off   []int8 // a copy's luma offset (even, -copyOffsetMax to copyOffsetMax-2)
-	ref   []byte // the kept frame a copy comes from (0 the newest)
+	off   []int8   // a copy's luma offset (even, -copyOffsetMax to copyOffsetMax-2)
+	ref   []byte   // the kept frame a copy comes from (0 the newest)
+	store []uint16 // a tile from the store: its index
 	// prev is the modes of the map before (the last change frame's, both
 	// sides alike: a frame not sent codes none; a keyframe clears it).
 	prev []byte
@@ -2102,6 +2235,7 @@ func atlasLast(streams [][5]atlasStream) (int, int) {
 func (t *tileMap) resize(n int) {
 	if len(t.mode) != n {
 		t.mode, t.shift, t.off, t.ref = make([]byte, n), make([][2]int8, n), make([]int8, n), make([]byte, n)
+		t.store = make([]uint16, n)
 		t.prev = make([]byte, n)
 		t.m = nil
 	}
@@ -2145,6 +2279,8 @@ type tileModels struct {
 	off     [32]uint16
 	ref     [4]uint16
 	same    [2]uint16 // a copy as its neighbour's (left, above)
+	stored  uint16    // a tile not copied from the store
+	index   [1 << storeBits]uint16
 }
 
 func newTileModels() *tileModels {
@@ -2161,6 +2297,10 @@ func newTileModels() *tileModels {
 	m.hasOff = 1024
 	m.ref = [4]uint16{1024, 1024, 1024, 1024}
 	m.same = [2]uint16{1024, 1024}
+	m.stored = 1900 // rare
+	for i := range m.index {
+		m.index[i] = 1024
+	}
 	for i := range m.off {
 		m.off[i] = 1024
 	}
@@ -2212,6 +2352,15 @@ func (t *tileMap) encode(tw int) []byte {
 		}
 		e.bit(&m.copy[k], b2u(mode == tileCopy))
 		if mode != tileCopy {
+			e.bit(&m.stored, b2u(mode == tileStore))
+			if mode == tileStore {
+				v, node := int(t.store[i]), 1
+				for bit := storeBits - 1; bit >= 0; bit-- {
+					b := uint32(v>>bit) & 1
+					e.bit(&m.index[node], b)
+					node = node*2 + int(b)
+				}
+			}
 			continue
 		}
 		// A copy as its neighbour's (its frame, shift, offset) in a bit.
@@ -2303,6 +2452,14 @@ func (t *tileMap) decode(src []byte, tw int) error {
 		}
 		t.mode[i] = tileCode
 		if r.bit(&m.copy[k]) == 0 {
+			if r.bit(&m.stored) == 1 {
+				t.mode[i] = tileStore
+				node := 1
+				for range storeBits {
+					node = node*2 + int(r.bit(&m.index[node]))
+				}
+				t.store[i] = uint16(node - 1<<storeBits)
+			}
 			continue
 		}
 		t.mode[i] = tileCopy
@@ -2395,4 +2552,100 @@ func (d *BlockVideoDecoder) history(num uint32) *videoPlanes {
 		}
 	}
 	return nil
+}
+
+// storeFind is the store's tile nearest the camera's tile (tx, ty) of frame
+// (as tileMeanOff measures: |dY| + |dCb| + |dCr| over the tile) within l,
+// a whole tile only.
+func (d *BlockVideoDecoder) storeFind(frame *image.YCbCr, tx, ty, l int) (int, bool) {
+	x0, y0 := tx*blockTile, ty*blockTile
+	if x0+blockTile > d.w || y0+blockTile > d.h {
+		return 0, false
+	}
+	best, bi := l+1, -1
+	for i := range d.store {
+		e := &d.store[i]
+		s := 0
+		for y := 0; y < blockTile && s < best; y++ {
+			fy := frame.Y[frame.YOffset(x0, y0+y):]
+			c := frame.COffset(x0, y0+y)
+			fb, fr := frame.Cb[c:], frame.Cr[c:]
+			r := y * blockTile
+			for x := 0; x < blockTile; x++ {
+				s += absInt(int(fy[x])-int(e[0][r+x])) + absInt(int(fb[x])-int(e[1][r+x])) + absInt(int(fr[x])-int(e[2][r+x]))
+			}
+		}
+		if s < best {
+			best, bi = s, i
+		}
+	}
+	return bi, bi >= 0
+}
+
+// storePaste draws the store's tile i over the frame shown's (x0, y0, x1,
+// y1): the store as it was at the frame's start (storeUpdate reorders it
+// after).
+func (d *BlockVideoDecoder) storePaste(i, x0, y0, x1, y1 int) error {
+	if i >= len(d.store) || x1-x0 != blockTile || y1-y0 != blockTile {
+		return fmt.Errorf("block video: a tile from the store not there")
+	}
+	e := &d.store[i]
+	for y := 0; y < blockTile; y++ {
+		o, r := (y0+y)*d.w+x0, y*blockTile
+		copy(d.y[o:o+blockTile], e[0][r:r+blockTile])
+		copy(d.cb[o:o+blockTile], e[1][r:r+blockTile])
+		copy(d.cr[o:o+blockTile], e[2][r:r+blockTile])
+	}
+	if d.track {
+		k := &d.storeKinds[i]
+		for cy := range 4 {
+			copy(d.kinds[(y0/4+cy)*d.kw+x0/4:][:4], k[cy*4:cy*4+4])
+		}
+	}
+	d.dirty, d.dispOK = true, false
+	return nil
+}
+
+// storeUpdate reorders the store after a frame: the whole tiles coded in it
+// first (in the tiles' order, as shown now), then those it took from the
+// store, then the rest as they were; at most BlockVideoStore.
+func (d *BlockVideoDecoder) storeUpdate() {
+	var next []storeTile
+	var nextK [][16]byte
+	taken := map[int]bool{}
+	tw := d.tilesW
+	for i, mode := range d.tiles.mode {
+		x0, y0 := (i%tw)*blockTile, (i/tw)*blockTile
+		if mode != tileCode || x0+blockTile > d.w || y0+blockTile > d.h {
+			continue
+		}
+		var e storeTile
+		for y := 0; y < blockTile; y++ {
+			o, r := (y0+y)*d.w+x0, y*blockTile
+			copy(e[0][r:r+blockTile], d.y[o:o+blockTile])
+			copy(e[1][r:r+blockTile], d.cb[o:o+blockTile])
+			copy(e[2][r:r+blockTile], d.cr[o:o+blockTile])
+		}
+		next = append(next, e)
+		var k [16]byte
+		if d.track {
+			for cy := range 4 {
+				copy(k[cy*4:cy*4+4], d.kinds[(y0/4+cy)*d.kw+x0/4:])
+			}
+		}
+		nextK = append(nextK, k)
+	}
+	for i, mode := range d.tiles.mode {
+		if j := int(d.tiles.store[i]); mode == tileStore && !taken[j] && j < len(d.store) {
+			taken[j] = true
+			next, nextK = append(next, d.store[j]), append(nextK, d.storeKinds[j])
+		}
+	}
+	for j := range d.store {
+		if !taken[j] && len(next) < BlockVideoStore {
+			next, nextK = append(next, d.store[j]), append(nextK, d.storeKinds[j])
+		}
+	}
+	n := min(len(next), BlockVideoStore)
+	d.store, d.storeKinds = append(d.store[:0], next[:n]...), append(d.storeKinds[:0], nextK[:n]...)
 }
