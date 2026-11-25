@@ -26,6 +26,7 @@ int uiGrain(void);
 int uiCompare(void);
 int uiCompareFrac(void);
 int uiThermal(void);
+int uiCacheMap(void);
 int uiScale(void);
 int uiFilter(void);
 void uiAddFilter(const char*);
@@ -249,6 +250,14 @@ func capture(ctx context.Context, p *processor) {
 					if heat := c.temperatureMap(); heat != nil {
 						im = heat
 						label += " · температурная карта"
+					}
+				}
+			}
+			if C.uiCacheMap() != 0 {
+				if c, ok := p.codecs[p.cur].(interface{ cacheMap() *image.RGBA }); ok {
+					if m := c.cacheMap(); m != nil && m.Rect == im.Rect {
+						im = m
+						label += " · якоря: новые / из кеша"
 					}
 				}
 			}

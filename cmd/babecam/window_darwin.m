@@ -37,6 +37,7 @@ static atomic_int grainOn = 0;
 static atomic_int compareMode = 0;   // 0 off, 1 a vertical cut, 2 a horizontal one
 static atomic_int compareFrac = 500; // the cut, thousandths of the picture
 static atomic_int thermalOn = 0;
+static atomic_int cacheMapOn = 0;
 static atomic_int glyphQuality = 50;
 
 // GraphView is the traffic graph over the picture's bottom (uiGraph): a
@@ -192,6 +193,12 @@ static void showQuality(int q) {
     thermal.frame = NSMakeRect(278,view.frame.size.height-30,250,22);
     thermal.autoresizingMask = NSViewMinYMargin;
     [view addSubview:thermal];
+    // The anchors: new looks red, looks from the cache green, the brightness only yellow.
+    NSButton *cacheMap = [NSButton checkboxWithTitle:@"Якоря: новые / из кеша" target:self action:@selector(cacheMapToggled:)];
+    cacheMap.attributedTitle = [[NSAttributedString alloc] initWithString:@"Якоря: новые (красн.) / из кеша (зел.)" attributes:@{NSForegroundColorAttributeName: NSColor.whiteColor}];
+    cacheMap.frame = NSMakeRect(530,view.frame.size.height-30,300,22);
+    cacheMap.autoresizingMask = NSViewMinYMargin;
+    [view addSubview:cacheMap];
 
     qualityLabel = [NSTextField labelWithString:@"Качество: 20"];
     qualityLabel.frame = NSMakeRect(300,48,110,22);
@@ -266,6 +273,9 @@ static void showQuality(int q) {
     scaleLabel.stringValue = [NSString stringWithFormat:@"Масштаб: %d%%",v];
     [[NSUserDefaults standardUserDefaults] setInteger:v forKey:@"scale"];
 }
+- (void)cacheMapToggled:(NSButton *)sender {
+    atomic_store(&cacheMapOn,sender.state == NSControlStateValueOn ? 1 : 0);
+}
 - (void)thermalToggled:(NSButton *)sender {
     atomic_store(&thermalOn,sender.state == NSControlStateValueOn ? 1 : 0);
 }
@@ -295,6 +305,7 @@ int uiGrain(void) { return atomic_load(&grainOn); }
 int uiCompare(void) { return atomic_load(&compareMode); }
 int uiCompareFrac(void) { return atomic_load(&compareFrac); }
 int uiThermal(void) { return atomic_load(&thermalOn); }
+int uiCacheMap(void) { return atomic_load(&cacheMapOn); }
 int uiScale(void) { return atomic_load(&scalePct); }
 int uiFilter(void) { return atomic_load(&filter); }
 void uiAddFilter(const char *name) {

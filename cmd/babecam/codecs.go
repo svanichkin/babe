@@ -37,6 +37,7 @@ func codecs() []codec {
 		&blockVideo{},
 		&pyrVideo{}, // lossless video with a recursive block dictionary
 		&regionVideo{},
+		&anchorHashVideo{}, // the anchors' scheme with hashes (internal/anchorhash), as sent
 		newBabe("Block (фото)", false, false), // the block mode's own quality, no text cells below
 		&jpegCodec{},
 		&toolCodec{label: "WebP (cwebp -m 4)", ext: "webp", in: "ppm", out: "ppm",
