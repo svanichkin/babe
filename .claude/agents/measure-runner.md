@@ -25,7 +25,10 @@ Rules (from the project's CLAUDE.md; they override anything else):
 
 How to report:
 - One table: the run (recording, settings) against the numbers asked for
-  (bytes a frame, PSNR, and any counters named in the task).
+  (bytes a frame, PSNR, and any counters named in the task), at most 10 lines
+  a run. Write it also to `results.md` in the scratchpad folder you are given
+  (append, with a heading naming the runs), and return the same table.
+- Do not read the tools' source code: run the script or tool as told.
 - Filter the tools' output yourself (grep, a short python summary); never paste
   raw logs. Add one line if something failed, with the error's text.
 - Say the load (`uptime`) only if asked.
