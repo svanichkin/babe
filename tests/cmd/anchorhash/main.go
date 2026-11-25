@@ -32,6 +32,9 @@ func main() {
 	c.Phases = os.Getenv("PHASES") == "1"
 	c.RecallRadius, _ = strconv.Atoi(os.Getenv("RECALL"))
 	c.Quiet, _ = strconv.Atoi(os.Getenv("QUIET"))
+	if v, err := strconv.Atoi(os.Getenv("OFFMIN")); err == nil {
+		anchorhash.OffsetMin = v
+	}
 	frameNo := 0
 	if os.Getenv("NEWLOG") == "1" {
 		c.NewLog = func(x, y, bits, vis int, mean float64, nearMean float64, nearBits int) {
@@ -42,6 +45,7 @@ func main() {
 	var psnr float64
 	var window []float64
 	var key, n int
+	var layersSum float64
 	for f := 0; len(data) >= 4 && f < maxF; f++ {
 		w, h := int(binary.LittleEndian.Uint16(data)), int(binary.LittleEndian.Uint16(data[2:]))
 		var src [3][]byte
@@ -58,6 +62,7 @@ func main() {
 		if os.Getenv("PERFRAME") == "1" && f > 0 {
 			fmt.Printf("f%d: %d B, moved %d, new %d (new anchors %d, gone %d), anchors %d, groups %d (make-up %d B) | places and flags %d, steps %d, hashes %d, offsets %d (%d), cache %d, cuts %d, new looks %d\n", f, s.Bytes, s.Moved, s.New, s.Spawned, s.Dropped, s.Anchors, s.Groups, s.GroupBytes,
 				s.IDBytes, s.MoveBytes, s.HashBytes, s.OffsetBytes, s.Offset, s.GlobalBytes, s.PhaseBytes, s.NewBytes)
+			fmt.Printf("   offsets: held look %d (its Y moved %.1f on average), on a switch %d, from the cache %d\n", s.OffSame, float64(s.OffDrift)/float64(max(1, s.OffSame)), s.OffSwitch, s.OffRecall)
 		}
 		if f == 0 {
 			key = s.Bytes
@@ -86,6 +91,8 @@ func main() {
 			sum.Offset += s.Offset
 			sum.Phase += s.Phase
 			sum.Global += s.Global
+			sum.Near += s.Near
+			layersSum += s.Layers
 			sum.Groups += s.Groups
 			sum.Grouped += s.Grouped
 			sum.Units += s.Units
@@ -138,7 +145,7 @@ func main() {
 	fmt.Printf("   anchors gone onto older ones %.1f a frame; new on uncovered cells %.1f a frame (by a hash near %.1f)\n", float64(sum.Dropped)/fn, float64(sum.Spawned)/fn, float64(sum.SpawnHashed)/fn)
 	fmt.Printf("   groups %.0f a frame holding %.0f anchors; units (groups and lone anchors) %.0f; the groups' make-up %.0f B a frame\n",
 		float64(sum.Groups)/fn, float64(sum.Grouped)/fn, float64(sum.Units)/fn, float64(sum.GroupBytes)/fn)
-	fmt.Printf("   a look a pixel off in its surround %.1f a frame; from the shared cache %.1f a frame (%.0f B)\n", float64(sum.Phase)/fn, float64(sum.Global)/fn, float64(sum.GlobalBytes)/fn)
+	fmt.Printf("   a look a pixel off in its surround %.1f a frame; from the picture before a few pixels off %.1f; from the shared cache %.1f a frame (%.0f B)\n", float64(sum.Phase)/fn, float64(sum.Near)/fn, float64(sum.Global)/fn, float64(sum.GlobalBytes)/fn)
 	fmt.Printf("   a look by the hash and a colour offset %.1f a frame (%.0f B), a neighbour's look %.1f a frame (%.0f B)\n",
 		float64(sum.Offset)/fn, float64(sum.OffsetBytes)/fn, float64(sum.Shared)/fn, float64(sum.SharedBytes)/fn)
 	fmt.Printf("   an old anchor's look not in its list, a frame: the colour a step off %.1f, a look of its own 1-2 bits past the radius %.1f, a neighbour has it %.1f, none %.1f\n",
@@ -146,6 +153,7 @@ func main() {
 	fmt.Printf("   new looks of anchors that did not move %.1f a frame: the block within a mean of 4 of the look %.1f (one side flat for the hash, the other not: %.1f)\n",
 		float64(sum.NewStill)/fn, float64(sum.NewStillTiny)/fn, float64(sum.NewStillFlatEdge)/fn)
 	fmt.Printf("   the same look by the hash but its mean error beyond 12: %.1f%% of those\n", 100*float64(sum.SameOff)/float64(max(1, sum.Same)))
+	fmt.Printf("   anchors over a covered pixel %.2f on average\n", layersSum/fn)
 	fmt.Printf("   Y PSNR %.2f dB; by 50 frames:", psnr/fn)
 	for _, v := range window {
 		fmt.Printf(" %.1f", v)
