@@ -23,8 +23,9 @@ const (
 	S = 4 // the follow search, each way
 )
 
-// Bytes as sent: an anchor's number, its flags, its step, a hash, a look,
-// a colour offset.
+// Bytes as sent: a frame's map of the anchors with an event (a bit each),
+// an event's flags, its step (when not the last moved anchor's), a hash, a
+// look, a colour offset; a new anchor its place (IDBytes) and flags.
 const (
 	OffsetBytes = 3
 	GlobalBytes = 4 // a look of the shared cache: its 32-bit hash
@@ -412,6 +413,8 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 		a.vx, a.vy = x-a.x, y-a.y
 		steps[i] = [2]int{a.vx, a.vy}
 	}
+	var lastStep [2]int
+	events := 0
 	for i := range c.anchors {
 		a := &c.anchors[i]
 		moved := steps[i] != [2]int{}
@@ -567,16 +570,28 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 		}
 		a.used[a.cur] = c.frame
 		if moved {
+			// The step sent only when not the last moved anchor's (the
+			// anchors near move alike: the median).
 			st.Moved++
-			st.MoveBytes += MoveBytes
-			sent += MoveBytes
+			if steps[i] != lastStep {
+				st.MoveBytes += MoveBytes
+				sent += MoveBytes
+				lastStep = steps[i]
+			}
 		}
-		if sent > 0 {
-			st.IDBytes += IDBytes + FlagBytes
-			sent += IDBytes + FlagBytes
+		if sent > 0 || moved {
+			// Its place in the frame's list of events (below) and its flags.
+			events++
+			st.IDBytes += FlagBytes
+			sent += FlagBytes
 		}
 		st.Bytes += sent
 	}
+	// Which anchors have an event: a map (a bit an anchor) or their numbers
+	// (2 bytes each), the cheaper, and a byte saying which.
+	places := 1 + min((len(c.anchors)+7)/8, IDBytes*events)
+	st.IDBytes += places
+	st.Bytes += places
 	// Anchors gone onto older ones go (the oldest first keep their place).
 	cover := make([]bool, w*h)
 	mark := func(a *anchor) {
