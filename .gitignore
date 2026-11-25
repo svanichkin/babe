@@ -53,3 +53,6 @@ go.work.sum
 
 # Open sets and the user's private recordings (tests/README.md, Данные): never committed.
 /dataset/
+
+# Claude Code: the bot's settings, agents and hooks stay local
+.claude/
