@@ -551,7 +551,7 @@ func main() {
 		f.Close()
 		for _, label := range []byte{1, 2, 0} {
 			var ps []pair
-			for _, p := range load(os.Args[3:]) {
+			for _, p := range relabel(load(os.Args[3:])) {
 				if p.label == label {
 					ps = append(ps, p)
 				}
@@ -569,6 +569,26 @@ func main() {
 			}
 			fmt.Println()
 		}
+		// The same pairs, one side under another light.
+		rng := rand.New(rand.NewSource(5))
+		var ps []pair
+		for _, p := range relabel(load(os.Args[3:])) {
+			if p.label == 1 {
+				p.b = lit(p.b, rng)
+				ps = append(ps, p)
+			}
+		}
+		fmt.Printf("the same under another light (%d pairs), within r bits:", len(ps))
+		for r := 0; r <= 4; r++ {
+			in := 0
+			for _, p := range ps {
+				if bits.OnesCount32(n.bits(p.a[:])^n.bits(p.b[:])) <= r {
+					in++
+				}
+			}
+			fmt.Printf(" r%d %.1f%%", r, 100*float64(in)/float64(max(1, len(ps))))
+		}
+		fmt.Println()
 	case "train32":
 		var tr, ck []string
 		dst := &tr
@@ -1172,7 +1192,7 @@ func (n *Hash32) forward(x *[F]float32, h *[H32Hid]float32, o *[H32Bits]float32)
 }
 
 func (n *Hash32) bits(f []byte) uint32 {
-	x := input(f)
+	x := shape(f)
 	var h [H32Hid]float32
 	var o [H32Bits]float32
 	n.forward(&x, &h, &o)
@@ -1214,27 +1234,40 @@ func check32(n *Hash32, ps []pair) (same, other [7]float64) {
 // train32 teaches Hash32 by Adam: the same pairs' codes pulled together,
 // the others pushed past a margin (8 bits apart in tanh codes).
 func train32(out string, trainPaths, checkPaths []string) {
-	ps := load(trainPaths)
-	cs := load(checkPaths)
-	var pos, neg []pair
+	ps := relabel(load(trainPaths))
+	cs := relabel(load(checkPaths))
+	var pos, neg, vis []pair
 	for _, p := range ps {
-		if p.same {
+		switch {
+		case p.same:
 			pos = append(pos, p)
-		} else {
+		case p.label == 2:
+			vis = append(vis, p)
+		default:
 			neg = append(neg, p)
 		}
 	}
-	fmt.Printf("train: %d same, %d not; check: %d pairs\n", len(pos), len(neg), len(cs))
+	fmt.Printf("train: %d same, %d the same point changed (the eye sees it), %d another block; check: %d pairs\n", len(pos), len(vis), len(neg), len(cs))
 	rng := rand.New(rand.NewSource(9))
 	n := new(Hash32)
-	for j := range H32Hid {
-		for i := range F {
-			n.W1[j][i] = float32(rng.NormFloat64() / math.Sqrt(F))
+	if init := os.Getenv("INIT"); init != "" {
+		// Go on from these weights (to teach it further).
+		f, err := os.Open(init)
+		if err != nil {
+			panic(err)
 		}
-	}
-	for k := range H32Bits {
+		binary.Read(f, binary.LittleEndian, n)
+		f.Close()
+	} else {
 		for j := range H32Hid {
-			n.W2[k][j] = float32(rng.NormFloat64() / math.Sqrt(H32Hid))
+			for i := range F {
+				n.W1[j][i] = float32(rng.NormFloat64() / math.Sqrt(F))
+			}
+		}
+		for k := range H32Bits {
+			for j := range H32Hid {
+				n.W2[k][j] = float32(rng.NormFloat64() / math.Sqrt(H32Hid))
+			}
 		}
 	}
 	flat := func(n *Hash32) []float32 {
@@ -1261,13 +1294,16 @@ func train32(out string, trainPaths, checkPaths []string) {
 	np := len(flat(n))
 	m, v := make([]float32, np), make([]float32, np)
 	lr, b1, b2 := 0.002, 0.9, 0.999
+	if os.Getenv("INIT") != "" {
+		lr = 0.0005 // going on: smaller steps
+	}
 	margin := float32(math.Sqrt(4 * 8))
 	epochs := 4
 	if e, err := strconv.Atoi(os.Getenv("EPOCHS")); err == nil {
 		epochs = e
 	}
 	batch := 256
-	steps := epochs * 2 * min(len(pos), len(neg)) / batch
+	steps := epochs * 2 * min(len(pos), len(neg)+len(vis)) / batch
 	report := func(it int, loss float64) {
 		sm, ot := check32(n, cs)
 		fmt.Printf("step %d/%d loss %.3f; check, by the bits apart r: ", it, steps, loss)
@@ -1280,13 +1316,21 @@ func train32(out string, trainPaths, checkPaths []string) {
 		g := new(Hash32)
 		loss := 0.0
 		for bi := 0; bi < batch; bi++ {
+			// Half the same, a quarter the same point changed (the eye sees
+			// it: the blink, the mouth), a quarter another block.
 			var p pair
-			if bi&1 == 0 {
+			switch {
+			case bi&1 == 0:
 				p = pos[rng.Intn(len(pos))]
-			} else {
+				if rng.Intn(2) == 0 {
+					p.b = lit(p.b, rng) // the same under another light
+				}
+			case bi&2 == 0 && len(vis) > 0:
+				p = vis[rng.Intn(len(vis))]
+			default:
 				p = neg[rng.Intn(len(neg))]
 			}
-			xa, xb := input(p.a[:]), input(p.b[:])
+			xa, xb := shape(p.a[:]), shape(p.b[:])
 			var ha, hb [H32Hid]float32
 			var oa, ob [H32Bits]float32
 			n.forward(&xa, &ha, &oa)
@@ -1355,4 +1399,96 @@ func train32(out string, trainPaths, checkPaths []string) {
 	}
 	binary.Write(f, binary.LittleEndian, n)
 	f.Close()
+}
+
+// shape is a block's input for the hash without its brightness or colour:
+// Y 8 x 8 less its mean, Cb and Cr 4 x 4 less theirs (the light does not
+// make another look; the mean is sent apart, as an offset).
+func shape(f []byte) (x [F]float32) {
+	part := func(from, to int) {
+		m := 0
+		for _, v := range f[from:to] {
+			m += int(v)
+		}
+		mean := float32(m) / float32(to-from)
+		for i := from; i < to; i++ {
+			x[i] = (float32(f[i]) - mean) / 64
+		}
+	}
+	part(0, 64)
+	part(64, 80)
+	part(80, 96)
+	return
+}
+
+// shapeDiff is visDiff on the features less their means: the largest
+// difference of the 2 x 2 means of Y (and of the Cb, Cr cells).
+func shapeDiff(a, b []byte) int {
+	means := func(f []byte, from, to int) int {
+		m := 0
+		for _, v := range f[from:to] {
+			m += int(v)
+		}
+		return m / (to - from)
+	}
+	ya, yb := means(a, 0, 64), means(b, 0, 64)
+	d := 0
+	for y := 0; y < 8; y += 2 {
+		for x := 0; x < 8; x += 2 {
+			o := y*8 + x
+			va := (int(a[o])+int(a[o+1])+int(a[o+8])+int(a[o+9]))/4 - ya
+			vb := (int(b[o])+int(b[o+1])+int(b[o+8])+int(b[o+9]))/4 - yb
+			d = max(d, abs(va-vb))
+		}
+	}
+	for _, ch := range [][2]int{{64, 80}, {80, 96}} {
+		ma, mb := means(a, ch[0], ch[1]), means(b, ch[0], ch[1])
+		for i := ch[0]; i < ch[1]; i++ {
+			d = max(d, abs((int(a[i])-ma)-(int(b[i])-mb)))
+		}
+	}
+	return d
+}
+
+// relabel is the pairs labelled by their shape (the light left out): the
+// same point within 10: the same; 28 or more: changed (2); between: out.
+// Another point's block looking alike in shape (under 28): out.
+func relabel(ps []pair) []pair {
+	out := ps[:0]
+	for _, p := range ps {
+		d := shapeDiff(p.a[:], p.b[:])
+		switch {
+		case p.label == 0:
+			if d < 28 {
+				continue
+			}
+		case d <= 10:
+			p.label, p.same = 1, true
+		case d >= 28:
+			p.label, p.same = 2, false
+		default:
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// lit is the block under another light: its Y's contrast scaled (0.85-1.15)
+// about its mean and moved (up to 40), its colour moved a little.
+func lit(f [F]byte, rng *rand.Rand) [F]byte {
+	gain := 0.85 + 0.3*rng.Float64()
+	off := rng.Intn(81) - 40
+	m := 0
+	for _, v := range f[:64] {
+		m += int(v)
+	}
+	mean := float64(m) / 64
+	for i := 0; i < 64; i++ {
+		f[i] = byte(min(255, max(0, int(mean+(float64(f[i])-mean)*gain+float64(off)+0.5))))
+	}
+	for i := 64; i < 96; i++ {
+		f[i] = byte(min(255, max(0, int(f[i])+rng.Intn(21)-10)))
+	}
+	return f
 }

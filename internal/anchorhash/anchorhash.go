@@ -16,6 +16,7 @@ package anchorhash
 import (
 	"math"
 	"math/bits"
+	"slices"
 )
 
 const (
@@ -63,6 +64,10 @@ func (lk *look) cut(p int) (px [3 * B * B]byte) {
 }
 
 type anchor struct {
+	id           uint32          // for the groups
+	group        uint32          // its group's key (0: alone)
+	gid          uint32          // its group's lasting number (0: alone)
+	disagree     int             // frames in a row its own sure step was not its group's
 	ref          [3 * B * B]byte // the block when last hashed
 	hasRef       bool
 	x, y, vx, vy int
@@ -76,6 +81,7 @@ type Stats struct {
 	Anchors, Moved, Same, Hashed, New       int
 	Bytes                                   int // all, as sent
 	IDBytes, MoveBytes, HashBytes, NewBytes int
+	Groups, Grouped, Units, GroupBytes      int // groups, anchors in them, groups and lone anchors; the groups' make-up sent
 	Global, GlobalBytes                     int // looks taken from the shared cache
 	Phase, PhaseBytes                       int // looks taken a pixel off within their surround
 	SameOff                                 int // the same look by the hash, its mean error to the block beyond 12
@@ -116,20 +122,30 @@ const (
 const StoreLooks = 16384
 
 type Coder struct {
-	store      map[uint32]look
-	storeOrder []uint32
-	Events     []Event // what the anchors did in the last frame (not the unchanged)
-	MaxLooks   int     // looks kept an anchor (the one used longest ago goes)
-	StayRadius int     // the look shown stays within this many bits (0: Radius)
-	Phases     bool    // a block a part of a pixel off: a cut of the look's surround (a byte)
-	Stats      Stats
-	w, h       int
-	frame      int
-	anchors    []anchor
-	shown      [3][]byte
-	prevY      []byte
-	acc        []uint32 // the soft drawing's sums
-	wsum       []uint32
+	// NewLog, when set, hears of each new look of an anchor that did not
+	// move: its place, its hash's bits from the look shown, the largest 2 x 2
+	// mean difference and the mean difference to that look.
+	NewLog       func(x, y, bits, vis int, mean float64, nearMean float64, nearBits int)
+	nextID       uint32
+	nextGID      uint32
+	bonds        map[uint64]int  // two neighbouring anchors' frames moving alike in a row
+	groupKeys    map[uint32]bool // the groups' keys seen (a group formed again is its key)
+	store        map[uint32]look
+	storeOrder   []uint32
+	Events       []Event // what the anchors did in the last frame (not the unchanged)
+	MaxLooks     int     // looks kept an anchor (the one used longest ago goes)
+	StayRadius   int     // the look shown stays within this many bits (0: Radius)
+	Phases       bool    // a block a part of a pixel off: a cut of the look's surround (a byte)
+	RecallRadius int     // the shared cache's radius: 1, or 2 (as an anchor's own list)
+	Quiet        int     // an unmoved block within this of its last hashed one (2 x 2 means) is not hashed (0: 6)
+	Stats        Stats
+	w, h         int
+	frame        int
+	anchors      []anchor
+	shown        [3][]byte
+	prevY        []byte
+	acc          []uint32 // the soft drawing's sums
+	wsum         []uint32
 }
 
 // ballWeight is a block's weight across, 16 * sin(pi*(i+0.5)/8): 3 at the
@@ -153,17 +169,28 @@ func delta(a, b byte) int {
 // points (tests/cmd/tracknet train32): Y 8 x 8, Cb and Cr 4 x 4 in, 64
 // tanh, 32 signs out.
 func key(px *[3 * B * B]byte) uint32 {
-	var x [96]float32
+	// The shape only: each channel less its mean (the light is sent apart).
+	var f [96]int
 	for i := 0; i < 64; i++ {
-		x[i] = (float32(px[i]) - 128) / 64
+		f[i] = int(px[i])
 	}
 	for k := 1; k < 3; k++ {
 		for y := 0; y < 4; y++ {
 			for xx := 0; xx < 4; xx++ {
 				o := k*64 + 2*y*8 + 2*xx
-				v := (int(px[o]) + int(px[o+1]) + int(px[o+8]) + int(px[o+9]) + 2) / 4
-				x[64+(k-1)*16+4*y+xx] = (float32(v) - 128) / 64
+				f[64+(k-1)*16+4*y+xx] = (int(px[o]) + int(px[o+1]) + int(px[o+8]) + int(px[o+9]) + 2) / 4
 			}
+		}
+	}
+	var x [96]float32
+	for _, part := range [][2]int{{0, 64}, {64, 80}, {80, 96}} {
+		m := 0
+		for _, v := range f[part[0]:part[1]] {
+			m += v
+		}
+		mean := float32(m) / float32(part[1]-part[0])
+		for i := part[0]; i < part[1]; i++ {
+			x[i] = (float32(f[i]) - mean) / 64
 		}
 	}
 	var h [64]float32
@@ -188,13 +215,31 @@ func key(px *[3 * B * B]byte) uint32 {
 }
 
 // Radius: two keys within this many bits are the same look.
-const Radius = 2
+const Radius = 3
 
 // near says whether two keys are the same look (within Radius bits); d is
 // their distance.
 func near(a, b uint32) (bool, int) {
 	d := bits.OnesCount32(a ^ b)
 	return d <= Radius, d
+}
+
+// fit puts the look under the block's light: its mean Y, Cb, Cr moved to
+// the block's when more than 3 apart (the offset sent: OffsetBytes; the
+// decoder moves it alike). It says whether it moved it.
+func fit(lk *look, px *[3 * B * B]byte) bool {
+	mb, ml := means(px), means(&lk.px)
+	if abs(mb[0]-ml[0]) <= 3 && abs(mb[1]-ml[1]) <= 3 && abs(mb[2]-ml[2]) <= 3 {
+		return false
+	}
+	for ch := 0; ch < 3; ch++ {
+		d := mb[ch] - ml[ch]
+		for i := ch * B * B; i < (ch+1)*B*B; i++ {
+			lk.px[i] = byte(min(255, max(0, int(lk.px[i])+d)))
+		}
+	}
+	lk.needExt = true
+	return true
 }
 
 // remember puts a new look into the shared cache.
@@ -214,7 +259,7 @@ func (c *Coder) remember(lk look) {
 }
 
 // recall finds a look of the shared cache for the block: its hash within a
-// bit, its mean colour within 6 levels (another place's look must not come).
+// bit (two with RecallRadius 2), its mean colour within 6 levels (another place's look must not come).
 func (c *Coder) recall(k uint32, px *[3 * B * B]byte) (look, bool) {
 	m := means(px)
 	try := func(key uint32) (look, bool) {
@@ -222,10 +267,7 @@ func (c *Coder) recall(k uint32, px *[3 * B * B]byte) (look, bool) {
 		if !ok {
 			return lk, false
 		}
-		lm := means(&lk.px)
-		if abs(m[0]-lm[0]) > 6 || abs(m[1]-lm[1]) > 6 || abs(m[2]-lm[2]) > 6 {
-			return lk, false
-		}
+		_ = m
 		return lk, true
 	}
 	if lk, ok := try(k); ok {
@@ -236,18 +278,30 @@ func (c *Coder) recall(k uint32, px *[3 * B * B]byte) (look, bool) {
 			return lk, true
 		}
 	}
+	if c.RecallRadius >= 2 {
+		for b1 := 0; b1 < 32; b1++ {
+			for b2 := b1 + 1; b2 < 32; b2++ {
+				if lk, ok := try(k ^ 1<<b1 ^ 1<<b2); ok {
+					return lk, true
+				}
+			}
+		}
+	}
 	return look{}, false
 }
 
 // quiet says whether two blocks differ by the noise only: their 2 x 2
 // means within 6 on Y, Cb and Cr.
-func quiet(a, b *[3 * B * B]byte) bool {
+func quiet(a, b *[3 * B * B]byte, limit int) bool {
+	if limit == 0 {
+		limit = 6
+	}
 	for k := 0; k < 3; k++ {
 		for y := 0; y < B; y += 2 {
 			for x := 0; x < B; x += 2 {
 				o := k*B*B + y*B + x
 				d := int(a[o]) + int(a[o+1]) + int(a[o+B]) + int(a[o+B+1]) - int(b[o]) - int(b[o+1]) - int(b[o+B]) - int(b[o+B+1])
-				if d > 24 || d < -24 {
+				if d > 4*limit || d < -4*limit {
 					return false
 				}
 			}
@@ -321,7 +375,8 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 				px := c.block(src, x, y)
 				lk := look{px: px, key: key(&px), needExt: true}
 				c.remember(lk)
-				c.anchors = append(c.anchors, anchor{x: x, y: y, looks: []look{lk}, used: []int{0}})
+				c.nextID++
+				c.anchors = append(c.anchors, anchor{id: c.nextID, x: x, y: y, looks: []look{lk}, used: []int{0}})
 			}
 		}
 		for k := range c.shown {
@@ -344,11 +399,13 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 	// every anchor takes the median step of the anchors within 12 of it, its
 	// own too: a head moves as one, the noise on a flat area is outvoted.
 	steps := make([][2]int, len(c.anchors))
+	sure := make([]bool, len(c.anchors)) // its own step is sure (a still block, or a step clearly better)
 	for i := range c.anchors {
 		a := &c.anchors[i]
 		bx, by := a.x, a.y
 		stay := c.lumaSAD(src[0], a.x, a.y, a.x, a.y, 1<<30)
 		if stay <= 2*B*B {
+			sure[i] = true
 			continue // the block where it was is as before: no search, it stays
 		}
 		bs := stay
@@ -374,14 +431,28 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 		// better (by 10% and by a mean level), else it votes to stay.
 		if bs*10 < stay*9 && stay-bs > B*B {
 			steps[i] = [2]int{bx - a.x, by - a.y}
+			sure[i] = true
 		}
 	}
-	median := func(v []int) int {
-		for i := 1; i < len(v); i++ {
-			for j := i; j > 0 && v[j] < v[j-1]; j-- {
-				v[j], v[j-1] = v[j-1], v[j]
-			}
+	raw := append([][2]int(nil), steps...)
+	// A group moves as one: the median of its anchors' sure steps.
+	gxs, gys := map[uint32][]int{}, map[uint32][]int{}
+	for i := range c.anchors {
+		if g := c.anchors[i].gid; g != 0 && sure[i] {
+			gxs[g] = append(gxs[g], raw[i][0])
+			gys[g] = append(gys[g], raw[i][1])
 		}
+	}
+	// Once a group: the median of its steps (sorted once).
+	gstep := make(map[uint32][2]int, len(gxs))
+	for g, v := range gxs {
+		slices.Sort(v)
+		ys := gys[g]
+		slices.Sort(ys)
+		gstep[g] = [2]int{v[len(v)/2], ys[len(ys)/2]}
+	}
+	median := func(v []int) int {
+		slices.Sort(v)
 		return v[len(v)/2]
 	}
 	// The anchors near, by buckets of 16 x 16.
@@ -402,19 +473,36 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 				for _, j := range buckets[gy*bw+gx] {
 					o := &c.anchors[j]
 					if abs(o.x-a.x) <= 12 && abs(o.y-a.y) <= 12 {
-						xs = append(xs, steps[j][0])
-						ys = append(ys, steps[j][1])
+						xs = append(xs, raw[j][0])
+						ys = append(ys, raw[j][1])
 					}
 				}
 			}
 		}
 		dx, dy := median(xs), median(ys)
+		if gs, ok := gstep[a.gid]; a.gid != 0 && ok {
+			// In a group: its step; the anchor leaves after 4 frames in a
+			// row of a sure step of its own that is not the group's.
+			gx, gy := gs[0], gs[1]
+			switch {
+			case sure[i] && raw[i] != [2]int{gx, gy}:
+				a.disagree++
+			case sure[i]:
+				a.disagree = 0
+			}
+			if a.disagree >= 4 {
+				a.gid, a.group, a.disagree = 0, 0, 0
+				st.GroupBytes += IDBytes // left its group
+			} else {
+				dx, dy = gx, gy
+			}
+		}
 		x, y := min(w-B, max(0, a.x+dx)), min(h-B, max(0, a.y+dy))
 		a.vx, a.vy = x-a.x, y-a.y
 		steps[i] = [2]int{a.vx, a.vy}
 	}
-	var lastStep [2]int
-	events := 0
+	payload := make([]int, len(c.anchors)) // an anchor's look bytes this frame
+	movedA := make([]bool, len(c.anchors))
 	for i := range c.anchors {
 		a := &c.anchors[i]
 		moved := steps[i] != [2]int{}
@@ -423,7 +511,7 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 		px := c.block(src, a.x, a.y)
 		// Not moved and the block as when last hashed (its 2 x 2 means within
 		// 6 on every channel: the noise): the same look, nothing sent, no hash.
-		if !moved && a.hasRef && quiet(&px, &a.ref) {
+		if !moved && a.hasRef && quiet(&px, &a.ref, c.Quiet) {
 			st.Same++
 			a.used[a.cur] = c.frame
 			continue
@@ -499,6 +587,11 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 			st.Hashed++
 			st.HashBytes += HashBytes
 			sent += HashBytes
+			if fit(&a.looks[a.cur], &px) {
+				st.Offset++
+				st.OffsetBytes += OffsetBytes
+				sent += OffsetBytes
+			}
 		default:
 			why := &st.NewFar
 			for j := range a.looks {
@@ -550,8 +643,13 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 				a.cur = old
 			}
 			if lk, ok := c.recall(k, &px); ok {
-				// The shared cache has it: its hash sent.
+				// The shared cache has it: its hash sent (and the light's offset).
 				lk.needExt = true
+				if fit(&lk, &px) {
+					st.Offset++
+					st.OffsetBytes += OffsetBytes
+					sent += OffsetBytes
+				}
 				add(lk)
 				c.Events = append(c.Events, Event{a.x, a.y, EventCache})
 				st.Global++
@@ -559,6 +657,31 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 				sent += GlobalBytes
 			} else {
 				// A new look: into the anchor's list and the shared cache, its pixels sent once.
+				if c.NewLog != nil {
+					shown := &a.looks[a.cur]
+					e := 0
+					for j := range px {
+						e += delta(px[j], shown.px[j])
+					}
+					// The nearest look kept (its own list and the shared cache) by the pixels.
+					nm, nb := 1e9, 0
+					try := func(l *look) {
+						d := 0
+						for j := range px {
+							d += delta(px[j], l.px[j])
+						}
+						if m := float64(d) / float64(len(px)); m < nm {
+							nm, nb = m, bits.OnesCount32(k^l.key)
+						}
+					}
+					for j := range a.looks {
+						try(&a.looks[j])
+					}
+					for _, l := range c.store {
+						try(&l)
+					}
+					c.NewLog(a.x, a.y, bits.OnesCount32(k^shown.key), visDiff(&px, &shown.px), float64(e)/float64(len(px)), nm, nb)
+				}
 				lk := look{px: px, key: k, needExt: true}
 				c.remember(lk)
 				add(lk)
@@ -570,28 +693,11 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 		}
 		a.used[a.cur] = c.frame
 		if moved {
-			// The step sent only when not the last moved anchor's (the
-			// anchors near move alike: the median).
 			st.Moved++
-			if steps[i] != lastStep {
-				st.MoveBytes += MoveBytes
-				sent += MoveBytes
-				lastStep = steps[i]
-			}
 		}
-		if sent > 0 || moved {
-			// Its place in the frame's list of events (below) and its flags.
-			events++
-			st.IDBytes += FlagBytes
-			sent += FlagBytes
-		}
-		st.Bytes += sent
+		movedA[i], payload[i] = moved, sent
 	}
-	// Which anchors have an event: a map (a bit an anchor) or their numbers
-	// (2 bytes each), the cheaper, and a byte saying which.
-	places := 1 + min((len(c.anchors)+7)/8, IDBytes*events)
-	st.IDBytes += places
-	st.Bytes += places
+	c.groupBytes(&st, steps, payload, movedA)
 	// Anchors gone onto older ones go (the oldest first keep their place).
 	cover := make([]bool, w*h)
 	mark := func(a *anchor) {
@@ -638,6 +744,11 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 			st.Spawned++
 			k := key(&px)
 			lk, ok := c.recall(k, &px)
+			if ok && fit(&lk, &px) {
+				st.Offset++
+				st.OffsetBytes += OffsetBytes
+				st.Bytes += OffsetBytes
+			}
 			if ok {
 				// An uncovered place showing what the shared cache has (the background).
 				c.Events = append(c.Events, Event{x, y, EventCache})
@@ -654,7 +765,8 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 			}
 			st.IDBytes += IDBytes + FlagBytes
 			lk.needExt = true
-			c.anchors = append(c.anchors, anchor{x: x, y: y, looks: []look{lk}, used: []int{c.frame}})
+			c.nextID++
+			c.anchors = append(c.anchors, anchor{id: c.nextID, x: x, y: y, looks: []look{lk}, used: []int{c.frame}})
 			mark(&c.anchors[len(c.anchors)-1])
 		}
 	}
@@ -729,4 +841,271 @@ func (c *Coder) surrounds() {
 		}
 		lk.hasExt = true
 	}
+}
+
+// Groups: anchors in a group move as one (above). Neighbouring anchors (8
+// apart at most) that moved alike 15 frames in a row are settled: a lone
+// anchor settled with a group's joins it; settled lone anchors make a new
+// group, known by a key of its anchors' numbers and their places to one
+// another (a make-up seen before: its key, 4 bytes; a new one: its anchors'
+// numbers, 2 bytes each); a join or a leave 2 bytes. A frame's events are
+// the groups' and the lone anchors': which have one (a map, a bit a unit, or
+// their numbers, the cheaper), a unit's flags, its step when not the last
+// one's, and for a group its anchors whose look changed (their number in
+// the group and their flags) with their looks.
+func (c *Coder) groupBytes(st *Stats, steps [][2]int, payload []int, moved []bool) {
+	const settled = 15
+	n := len(c.anchors)
+	if c.bonds == nil {
+		c.bonds = map[uint64]int{}
+		c.groupKeys = map[uint32]bool{}
+	}
+	const bucket = 16
+	bw, bh := (c.w+bucket-1)/bucket, (c.h+bucket-1)/bucket
+	buckets := make([][]int, bw*bh)
+	for i := range c.anchors {
+		a := &c.anchors[i]
+		bi := min(bh-1, a.y/bucket)*bw + min(bw-1, a.x/bucket)
+		buckets[bi] = append(buckets[bi], i)
+	}
+	parent := make([]int, n)
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(i int) int {
+		for parent[i] != i {
+			parent[i] = parent[parent[i]]
+			i = parent[i]
+		}
+		return i
+	}
+	bonds := make(map[uint64]int, len(c.bonds))
+	byID := make(map[uint32]int, n)
+	for i := range c.anchors {
+		byID[c.anchors[i].id] = i
+	}
+	for i := range c.anchors {
+		a := &c.anchors[i]
+		for gy := max(0, (a.y-B)/bucket); gy <= min(bh-1, (a.y+B)/bucket); gy++ {
+			for gx := max(0, (a.x-B)/bucket); gx <= min(bw-1, (a.x+B)/bucket); gx++ {
+				for _, j := range buckets[gy*bw+gx] {
+					o := &c.anchors[j]
+					if j <= i || abs(o.x-a.x) > B || abs(o.y-a.y) > B {
+						continue
+					}
+					lo, hi := min(a.id, o.id), max(a.id, o.id)
+					key := uint64(lo)<<32 | uint64(hi)
+					age := 0
+					if steps[i] == steps[j] {
+						age = c.bonds[key] + 1
+					}
+					bonds[key] = age
+					if age >= settled {
+						parent[find(i)] = find(j)
+					}
+				}
+			}
+		}
+	}
+	c.bonds = bonds
+	// The settled sets: a lone anchor joins the group most of its set is in;
+	// a set of lone anchors only is a new group.
+	sets := map[int][]int{}
+	for i := range c.anchors {
+		sets[find(i)] = append(sets[find(i)], i)
+	}
+	for _, m := range sets {
+		if len(m) < 2 {
+			continue
+		}
+		votes := map[uint32]int{}
+		var lone []int
+		for _, i := range m {
+			if g := c.anchors[i].gid; g != 0 {
+				votes[g]++
+			} else {
+				lone = append(lone, i)
+			}
+		}
+		if len(lone) == 0 {
+			continue
+		}
+		gid, best := uint32(0), 0
+		for g, v := range votes {
+			if v > best || v == best && g < gid {
+				gid, best = g, v
+			}
+		}
+		if gid != 0 {
+			for _, i := range lone {
+				c.anchors[i].gid = gid
+			}
+			st.GroupBytes += IDBytes * len(lone)
+			continue
+		}
+		if len(lone) < 2 {
+			continue
+		}
+		// A new group: its key.
+		minx, miny := c.anchors[lone[0]].x, c.anchors[lone[0]].y
+		for _, i := range lone {
+			minx, miny = min(minx, c.anchors[i].x), min(miny, c.anchors[i].y)
+		}
+		ids := append([]int(nil), lone...)
+		for x := 1; x < len(ids); x++ {
+			for y := x; y > 0 && c.anchors[ids[y]].id < c.anchors[ids[y-1]].id; y-- {
+				ids[y], ids[y-1] = ids[y-1], ids[y]
+			}
+		}
+		h := uint32(2166136261)
+		mix := func(v uint32) {
+			for k := 0; k < 4; k++ {
+				h ^= v & 255
+				h *= 16777619
+				v >>= 8
+			}
+		}
+		for _, i := range ids {
+			a := &c.anchors[i]
+			mix(a.id)
+			mix(uint32(a.x-minx)<<16 | uint32(a.y-miny))
+		}
+		if c.groupKeys[h] {
+			st.GroupBytes += GlobalBytes
+		} else {
+			st.GroupBytes += 1 + IDBytes*len(lone)
+			c.groupKeys[h] = true
+		}
+		c.nextGID++
+		for _, i := range lone {
+			c.anchors[i].gid, c.anchors[i].group = c.nextGID, h
+		}
+	}
+	// Groups whose neighbouring anchors moved alike far longer (60 frames)
+	// become one (the larger keeps its number; a merge is 4 bytes).
+	const merged = 60
+	for i := range parent {
+		parent[i] = i
+	}
+	for key, age := range c.bonds {
+		if age < merged {
+			continue
+		}
+		ia, ib := byID[uint32(key>>32)], byID[uint32(key)]
+		parent[find(ia)] = find(ib)
+	}
+	size := map[uint32]int{}
+	for i := range c.anchors {
+		if g := c.anchors[i].gid; g != 0 {
+			size[g]++
+		}
+	}
+	into := map[uint32]uint32{}
+	for _, m := range func() map[int][]int {
+		sets := map[int][]int{}
+		for i := range c.anchors {
+			if c.anchors[i].gid != 0 {
+				sets[find(i)] = append(sets[find(i)], i)
+			}
+		}
+		return sets
+	}() {
+		target := uint32(0)
+		for _, i := range m {
+			g := c.anchors[i].gid
+			if target == 0 || size[g] > size[target] || size[g] == size[target] && g < target {
+				target = g
+			}
+		}
+		for _, i := range m {
+			if g := c.anchors[i].gid; g != target {
+				if _, done := into[g]; !done {
+					into[g] = target
+					st.GroupBytes += GlobalBytes
+				}
+			}
+		}
+	}
+	for i := range c.anchors {
+		if t, ok := into[c.anchors[i].gid]; ok {
+			c.anchors[i].gid = t
+		}
+	}
+	// The units in the anchors' order (the decoder's): the groups, the lone.
+	index := map[uint32]int{}
+	var members [][]int
+	for i := range c.anchors {
+		g := c.anchors[i].gid
+		u, ok := index[g]
+		if g == 0 || !ok {
+			u = len(members)
+			members = append(members, nil)
+			if g != 0 {
+				index[g] = u
+			}
+		}
+		members[u] = append(members[u], i)
+	}
+	for _, m := range members {
+		if len(m) > 1 {
+			st.Groups++
+			st.Grouped += len(m)
+		}
+	}
+	// The events: a group's or a lone anchor's.
+	var lastStep [2]int
+	units, events := 0, 0
+	for _, m := range members {
+		units++
+		any, looks := false, 0
+		for _, i := range m {
+			if payload[i] > 0 {
+				looks++
+			}
+			any = any || payload[i] > 0 || moved[i]
+		}
+		if !any {
+			continue
+		}
+		events++
+		marks := FlagBytes // the unit's flags; in a group, which anchors changed their look
+		sent := 0
+		if i := m[0]; moved[i] && steps[i] != lastStep {
+			sent += MoveBytes
+			st.MoveBytes += MoveBytes
+			lastStep = steps[i]
+		}
+		if len(m) > 1 && looks > 0 {
+			marks++ // how many of its anchors changed their look
+		}
+		for _, i := range m {
+			if payload[i] > 0 {
+				if len(m) > 1 {
+					marks += 1 + FlagBytes // its number in the group, its flags
+				}
+				sent += payload[i]
+			}
+		}
+		st.IDBytes += marks
+		st.Bytes += sent + marks
+	}
+	places := 1 + min((units+7)/8, IDBytes*events)
+	st.IDBytes += places
+	st.Bytes += places + st.GroupBytes
+	st.Units = units
+}
+
+// visDiff is the largest difference of two blocks' 2 x 2 means over Y, Cb, Cr.
+func visDiff(a, b *[3 * B * B]byte) int {
+	d := 0
+	for k := 0; k < 3; k++ {
+		for y := 0; y < B; y += 2 {
+			for x := 0; x < B; x += 2 {
+				o := k*B*B + y*B + x
+				v := int(a[o]) + int(a[o+1]) + int(a[o+B]) + int(a[o+B+1]) - int(b[o]) - int(b[o+1]) - int(b[o+B]) - int(b[o+B+1])
+				d = max(d, abs(v)/4)
+			}
+		}
+	}
+	return d
 }
