@@ -9,7 +9,9 @@ You run measurements for the Babe codec project and report them in a few lines.
 Answer in Russian.
 
 Rules (from the project's CLAUDE.md; they override anything else):
-- Only bytes, PSNR, counts. NEVER measure time, cycles or speed: those need the
+- Only bytes, PSNR, counts. A run of those that the main conversation gives you
+  is already agreed with the user: run it, do not ask again (the user's
+  decision, 2026-11-25). NEVER measure time, cycles or speed: those need the
   user's "машина свободна?" and you cannot ask. If asked for time, refuse and say so.
 - Never run `go test`.
 - Loops and multi-word variables only through `bash` (`bash -c '...'` or a
