@@ -30,6 +30,7 @@ const (
 const (
 	OffsetBytes = 3
 	GlobalBytes = 4 // a look of the shared cache: its 32-bit hash
+	NearBytes   = 1 // a look of the picture before a few pixels off: the offset
 	IDBytes     = 2
 	FlagBytes   = 1
 	MoveBytes   = 1
@@ -81,13 +82,16 @@ type Stats struct {
 	Anchors, Moved, Same, Hashed, New       int
 	Bytes                                   int // all, as sent
 	IDBytes, MoveBytes, HashBytes, NewBytes int
-	Groups, Grouped, Units, GroupBytes      int // groups, anchors in them, groups and lone anchors; the groups' make-up sent
-	Global, GlobalBytes                     int // looks taken from the shared cache
-	Phase, PhaseBytes                       int // looks taken a pixel off within their surround
-	SameOff                                 int // the same look by the hash, its mean error to the block beyond 12
-	Uncovered                               int // pixels under no anchor after the new ones (the picture before stays there)
-	Dropped                                 int // anchors gone onto older ones
-	Spawned                                 int // new anchors on the uncovered cells (of them by a hash near: SpawnHashed)
+	Groups, Grouped, Units, GroupBytes      int     // groups, anchors in them, groups and lone anchors; the groups' make-up sent
+	Global, GlobalBytes                     int     // looks taken from the shared cache
+	OffSame, OffSwitch, OffRecall, OffDrift int     // offsets by where from; the held look's drift summed (Y)
+	Near, NearBytes                         int     // looks taken from the picture before a few pixels off (a byte: the offset)
+	Layers                                  float64 // anchors over a covered pixel, on average (after the spare ones went)
+	Phase, PhaseBytes                       int     // looks taken a pixel off within their surround
+	SameOff                                 int     // the same look by the hash, its mean error to the block beyond 12
+	Uncovered                               int     // pixels under no anchor after the new ones (the picture before stays there)
+	Dropped                                 int     // anchors gone onto older ones
+	Spawned                                 int     // new anchors on the uncovered cells (of them by a hash near: SpawnHashed)
 	SpawnHashed                             int
 	// Why an old anchor's look was new: (NewColour unused) a look of its
 	// own within 2 bits past the radius; a neighbour (within 16) has it; none.
@@ -129,6 +133,7 @@ type Coder struct {
 	nextID       uint32
 	nextGID      uint32
 	bonds        map[uint64]int  // two neighbouring anchors' frames moving alike in a row
+	layers       []uint8         // anchors over each pixel
 	groupKeys    map[uint32]bool // the groups' keys seen (a group formed again is its key)
 	store        map[uint32]look
 	storeOrder   []uint32
@@ -214,6 +219,10 @@ func key(px *[3 * B * B]byte) uint32 {
 	return out
 }
 
+// OffsetMin: a look's mean Y, Cb, Cr off the block's by more than this
+// gets an offset (the light).
+var OffsetMin = 6
+
 // Radius: two keys within this many bits are the same look.
 const Radius = 3
 
@@ -229,7 +238,7 @@ func near(a, b uint32) (bool, int) {
 // decoder moves it alike). It says whether it moved it.
 func fit(lk *look, px *[3 * B * B]byte) bool {
 	mb, ml := means(px), means(&lk.px)
-	if abs(mb[0]-ml[0]) <= 3 && abs(mb[1]-ml[1]) <= 3 && abs(mb[2]-ml[2]) <= 3 {
+	if abs(mb[0]-ml[0]) <= OffsetMin && abs(mb[1]-ml[1]) <= OffsetMin && abs(mb[2]-ml[2]) <= OffsetMin {
 		return false
 	}
 	for ch := 0; ch < 3; ch++ {
@@ -240,6 +249,67 @@ func fit(lk *look, px *[3 * B * B]byte) bool {
 	}
 	lk.needExt = true
 	return true
+}
+
+// nearby finds the block in the picture shown before, up to 4 pixels off
+// the anchor's place, whose hash is the block's (within Radius): what moved
+// a little is there already (the decoder cuts it alike).
+func (c *Coder) nearby(a *anchor, k uint32, cur *[3 * B * B]byte) (look, bool) {
+	const reach, keep = 4, 3
+	// The block's luma less its mean: the places nearest in shape (by the
+	// pixels, cheap) are the only ones hashed.
+	var t [B * B]int
+	m := 0
+	for i := range t {
+		t[i] = int(cur[i])
+		m += t[i]
+	}
+	m /= B * B
+	for i := range t {
+		t[i] -= m
+	}
+	type cand struct{ x, y, d int }
+	var best [keep]cand
+	for i := range best {
+		best[i].d = 1 << 30
+	}
+	for dy := -reach; dy <= reach; dy++ {
+		for dx := -reach; dx <= reach; dx++ {
+			x, y := a.x+dx, a.y+dy
+			if dx == 0 && dy == 0 || x < 0 || y < 0 || x+B > c.w || y+B > c.h {
+				continue
+			}
+			sm := 0
+			for j := 0; j < B; j++ {
+				for _, v := range c.shown[0][(y+j)*c.w+x:][:B] {
+					sm += int(v)
+				}
+			}
+			sm /= B * B
+			d := 0
+			for j := 0; j < B && d < best[keep-1].d; j++ {
+				for i, v := range c.shown[0][(y+j)*c.w+x:][:B] {
+					d += abs(int(v) - sm - t[j*B+i])
+				}
+			}
+			if d < best[keep-1].d {
+				best[keep-1] = cand{x, y, d}
+				for i := keep - 1; i > 0 && best[i].d < best[i-1].d; i-- {
+					best[i], best[i-1] = best[i-1], best[i]
+				}
+			}
+		}
+	}
+	for _, b := range best {
+		if b.d == 1<<30 {
+			break
+		}
+		px := c.block(c.shown, b.x, b.y)
+		if kk := key(&px); bits.OnesCount32(k^kk) <= Radius {
+			return look{px: px, key: kk, needExt: true}, true
+		}
+	}
+	return look{}, false
 }
 
 // remember puts a new look into the shared cache.
@@ -501,7 +571,8 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 		a.vx, a.vy = x-a.x, y-a.y
 		steps[i] = [2]int{a.vx, a.vy}
 	}
-	payload := make([]int, len(c.anchors)) // an anchor's look bytes this frame
+	payload := make([]int, len(c.anchors))  // an anchor's look bytes this frame
+	groupPay := make([]int, len(c.anchors)) // a group's own bytes (its light), on its first anchor
 	movedA := make([]bool, len(c.anchors))
 	for i := range c.anchors {
 		a := &c.anchors[i]
@@ -560,7 +631,10 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 			// the offset (Y, Cb, Cr sent; the decoder shifts it alike).
 			lk := &a.looks[a.cur]
 			mb, ml := means(&px), means(&lk.px)
-			if abs(mb[0]-ml[0]) > 3 || abs(mb[1]-ml[1]) > 3 || abs(mb[2]-ml[2]) > 3 {
+			drift := abs(mb[0]-ml[0]) > OffsetMin || abs(mb[1]-ml[1]) > OffsetMin || abs(mb[2]-ml[2]) > OffsetMin
+			if drift {
+				st.OffSame++
+				st.OffDrift += abs(mb[0] - ml[0])
 				for ch := 0; ch < 3; ch++ {
 					d := mb[ch] - ml[ch]
 					for i := ch * B * B; i < (ch+1)*B*B; i++ {
@@ -588,6 +662,7 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 			st.HashBytes += HashBytes
 			sent += HashBytes
 			if fit(&a.looks[a.cur], &px) {
+				st.OffSwitch++
 				st.Offset++
 				st.OffsetBytes += OffsetBytes
 				sent += OffsetBytes
@@ -642,10 +717,25 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 				a.looks[old] = lk
 				a.cur = old
 			}
-			if lk, ok := c.recall(k, &px); ok {
+			if lk, ok := c.nearby(a, k, &px); ok {
+				// The picture before has it a few pixels off (a mouth's corner,
+				// an eyelid moved a little): its offset sent (a byte), and the
+				// light's offset when its brightness is not the block's.
+				if fit(&lk, &px) {
+					st.Offset++
+					st.OffsetBytes += OffsetBytes
+					sent += OffsetBytes
+				}
+				add(lk)
+				c.Events = append(c.Events, Event{a.x, a.y, EventCache})
+				st.Near++
+				st.NearBytes += NearBytes
+				sent += NearBytes
+			} else if lk, ok := c.recall(k, &px); ok {
 				// The shared cache has it: its hash sent (and the light's offset).
 				lk.needExt = true
 				if fit(&lk, &px) {
+					st.OffRecall++
 					st.Offset++
 					st.OffsetBytes += OffsetBytes
 					sent += OffsetBytes
@@ -697,35 +787,63 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 		}
 		movedA[i], payload[i] = moved, sent
 	}
-	c.groupBytes(&st, steps, payload, movedA)
-	// Anchors gone onto older ones go (the oldest first keep their place).
-	cover := make([]bool, w*h)
-	mark := func(a *anchor) {
+	c.groupBytes(&st, steps, payload, movedA, groupPay)
+	// Layers: how many anchors cover each pixel. From the newest, an anchor
+	// every pixel of which another covers too goes (no hole is made; the
+	// older keep their place and their looks).
+	if len(c.layers) != w*h {
+		c.layers = make([]uint8, w*h)
+	}
+	layers := c.layers
+	clear(layers)
+	add := func(a *anchor, d int) {
 		for j := 0; j < B; j++ {
-			for x := 0; x < B; x++ {
-				cover[(a.y+j)*w+a.x+x] = true
+			row := layers[(a.y+j)*w+a.x:][:B]
+			for x := range row {
+				row[x] = uint8(int(row[x]) + d)
 			}
+		}
+	}
+	for i := range c.anchors {
+		add(&c.anchors[i], 1)
+	}
+	gone := make([]bool, len(c.anchors))
+	for i := len(c.anchors) - 1; i >= 0; i-- {
+		a := &c.anchors[i]
+		spare := true
+		for j := 0; j < B && spare; j++ {
+			for _, v := range layers[(a.y+j)*w+a.x:][:B] {
+				if v < 2 {
+					spare = false
+					break
+				}
+			}
+		}
+		if spare {
+			add(a, -1)
+			gone[i] = true
+			st.Dropped++
 		}
 	}
 	kept := c.anchors[:0]
 	for i := range c.anchors {
-		a := &c.anchors[i]
-		under := 0
-		for j := 0; j < B; j++ {
-			for x := 0; x < B; x++ {
-				if cover[(a.y+j)*w+a.x+x] {
-					under++
-				}
-			}
+		if !gone[i] {
+			kept = append(kept, c.anchors[i])
 		}
-		if under == B*B {
-			st.Dropped++
-			continue
-		}
-		mark(a)
-		kept = append(kept, *a)
 	}
 	c.anchors = kept
+	cover := make([]bool, w*h)
+	for i, v := range layers {
+		cover[i] = v > 0
+	}
+	mark := func(a *anchor) {
+		for j := 0; j < B; j++ {
+			for x := 0; x < B; x++ {
+				cover[(a.y+j)*w+a.x+x] = true
+				layers[(a.y+j)*w+a.x+x]++
+			}
+		}
+	}
 	// The cells of the grid more than half uncovered: a new anchor each.
 	for y := 0; y+B <= h; y += B {
 		for x := 0; x+B <= w; x += B {
@@ -774,6 +892,16 @@ func (c *Coder) Encode(src [3][]byte, w, h int) [3][]byte {
 		if !v {
 			st.Uncovered++
 		}
+	}
+	{
+		sum, n := 0, 0
+		for _, v := range layers {
+			if v > 0 {
+				sum += int(v)
+				n++
+			}
+		}
+		st.Layers = float64(sum) / float64(max(1, n))
 	}
 	st.Anchors = len(c.anchors)
 	// The decoder: every anchor's look at its place, as a soft ball: its
@@ -853,7 +981,7 @@ func (c *Coder) surrounds() {
 // their numbers, the cheaper), a unit's flags, its step when not the last
 // one's, and for a group its anchors whose look changed (their number in
 // the group and their flags) with their looks.
-func (c *Coder) groupBytes(st *Stats, steps [][2]int, payload []int, moved []bool) {
+func (c *Coder) groupBytes(st *Stats, steps [][2]int, payload []int, moved []bool, groupPay []int) {
 	const settled = 15
 	n := len(c.anchors)
 	if c.bonds == nil {
@@ -1057,19 +1185,20 @@ func (c *Coder) groupBytes(st *Stats, steps [][2]int, payload []int, moved []boo
 	units, events := 0, 0
 	for _, m := range members {
 		units++
-		any, looks := false, 0
+		any, looks, own := false, 0, 0
 		for _, i := range m {
 			if payload[i] > 0 {
 				looks++
 			}
-			any = any || payload[i] > 0 || moved[i]
+			own += groupPay[i]
+			any = any || payload[i] > 0 || moved[i] || groupPay[i] > 0
 		}
 		if !any {
 			continue
 		}
 		events++
 		marks := FlagBytes // the unit's flags; in a group, which anchors changed their look
-		sent := 0
+		sent := own        // the group's own: its light
 		if i := m[0]; moved[i] && steps[i] != lastStep {
 			sent += MoveBytes
 			st.MoveBytes += MoveBytes
