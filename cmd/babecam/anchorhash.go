@@ -25,9 +25,9 @@ func (v *anchorHashVideo) stop() { *v = anchorHashVideo{} }
 func (v *anchorHashVideo) panel() string {
 	s := v.c.Stats
 	a := max(1, s.Anchors)
-	return fmt.Sprintf("Якоря на блоках 8×8, хеш 32 бита, общий кеш; без сжатия\n\nЯкорей: %d\nСдвинулись: %d (%.0f%%)\nТот же вид: %d (%.0f%%)\nПрежний вид по хешу: %d (%.0f%%)\nПоправка яркости и цвета: %d\nВид соседа: %d\nИз общего кеша: %d\nНовый вид: %d (%.0f%%)\n\nКадр: %d Б\n  номера и флаги: %d Б\n  сдвиги: %d Б\n  хеши: %d Б\n  поправки цвета: %d Б\n  виды соседей: %d Б\n  новые виды: %d Б",
-		s.Anchors, s.Moved, 100*float64(s.Moved)/float64(a), s.Same, 100*float64(s.Same)/float64(a), s.Hashed, 100*float64(s.Hashed)/float64(a), s.Offset, s.Shared, s.Global, s.New, 100*float64(s.New)/float64(a),
-		s.Bytes, s.IDBytes, s.MoveBytes, s.HashBytes, s.OffsetBytes, s.SharedBytes, s.NewBytes)
+	return fmt.Sprintf("Якоря на блоках 8×8, хеш 32 бита, общий кеш; без сжатия\n\nЯкорей: %d\nСдвинулись: %d (%.0f%%)\nТот же вид: %d (%.0f%%)\nПрежний вид по хешу: %d (%.0f%%)\nПоправка яркости и цвета: %d\nВид соседа: %d\nИз общего кеша: %d\nНовый вид: %d (%.0f%%)\nГрупп: %d (якорей в них %d), единиц событий %d\n\nКадр: %d Б\n  номера и флаги: %d Б\n  сдвиги: %d Б\n  хеши: %d Б\n  поправки цвета: %d Б\n  виды соседей: %d Б\n  новые виды: %d Б\n  состав групп: %d Б",
+		s.Anchors, s.Moved, 100*float64(s.Moved)/float64(a), s.Same, 100*float64(s.Same)/float64(a), s.Hashed, 100*float64(s.Hashed)/float64(a), s.Offset, s.Shared, s.Global, s.New, 100*float64(s.New)/float64(a), s.Groups, s.Grouped, s.Units,
+		s.Bytes, s.IDBytes, s.MoveBytes, s.HashBytes, s.OffsetBytes, s.SharedBytes, s.NewBytes, s.GroupBytes)
 }
 
 // cacheMap is the picture with what the anchors did this frame tinted: red
@@ -78,7 +78,7 @@ func (v *anchorHashVideo) run(frame *image.YCbCr, _ *image.RGBA, _ int) (*image.
 	if v.dark {
 		v.c = anchorhash.Coder{}
 	}
-	v.c.StayRadius, v.c.Phases = 3, true
+	v.c.StayRadius, v.c.Phases, v.c.RecallRadius = 4, true, 2
 	shown := v.c.Encode(v.src, w, h)
 	if v.c.Stats.New == v.c.Stats.Anchors {
 		v.dark = sum < 24*w*h

@@ -30,6 +30,14 @@ func main() {
 	var c anchorhash.Coder
 	c.StayRadius, _ = strconv.Atoi(os.Getenv("STAY"))
 	c.Phases = os.Getenv("PHASES") == "1"
+	c.RecallRadius, _ = strconv.Atoi(os.Getenv("RECALL"))
+	c.Quiet, _ = strconv.Atoi(os.Getenv("QUIET"))
+	frameNo := 0
+	if os.Getenv("NEWLOG") == "1" {
+		c.NewLog = func(x, y, bits, vis int, mean float64, nearMean float64, nearBits int) {
+			fmt.Printf("new f%d (%d,%d) bits %d vis %d mean %.1f near %.1f nearbits %d\n", frameNo, x, y, bits, vis, mean, nearMean, nearBits)
+		}
+	}
 	var sum anchorhash.Stats
 	var psnr float64
 	var window []float64
@@ -44,10 +52,12 @@ func main() {
 			src[0][i], src[1][i], src[2][i] = data[4+3*i], data[5+3*i], data[6+3*i]
 		}
 		data = data[4+w*h*3:]
+		frameNo = f
 		shown := c.Encode(src, w, h)
 		s := c.Stats
 		if os.Getenv("PERFRAME") == "1" && f > 0 {
-			fmt.Printf("f%d: %d B, moved %d, new %d (new anchors %d, gone %d), anchors %d\n", f, s.Bytes, s.Moved, s.New, s.Spawned, s.Dropped, s.Anchors)
+			fmt.Printf("f%d: %d B, moved %d, new %d (new anchors %d, gone %d), anchors %d, groups %d (make-up %d B) | places and flags %d, steps %d, hashes %d, offsets %d (%d), cache %d, cuts %d, new looks %d\n", f, s.Bytes, s.Moved, s.New, s.Spawned, s.Dropped, s.Anchors, s.Groups, s.GroupBytes,
+				s.IDBytes, s.MoveBytes, s.HashBytes, s.OffsetBytes, s.Offset, s.GlobalBytes, s.PhaseBytes, s.NewBytes)
 		}
 		if f == 0 {
 			key = s.Bytes
@@ -76,6 +86,10 @@ func main() {
 			sum.Offset += s.Offset
 			sum.Phase += s.Phase
 			sum.Global += s.Global
+			sum.Groups += s.Groups
+			sum.Grouped += s.Grouped
+			sum.Units += s.Units
+			sum.GroupBytes += s.GroupBytes
 			sum.GlobalBytes += s.GlobalBytes
 			sum.Shared += s.Shared
 			sum.OffsetBytes += s.OffsetBytes
@@ -122,6 +136,8 @@ func main() {
 	fmt.Printf("   an anchor a frame: moved %.1f%% · the same look %.1f%% · an earlier look by its hash %.1f%% · a new look %.1f%% (%.1f a frame)\n",
 		100*float64(sum.Moved)/fn/a, 100*float64(sum.Same)/fn/a, 100*float64(sum.Hashed)/fn/a, 100*float64(sum.New)/fn/a, float64(sum.New)/fn)
 	fmt.Printf("   anchors gone onto older ones %.1f a frame; new on uncovered cells %.1f a frame (by a hash near %.1f)\n", float64(sum.Dropped)/fn, float64(sum.Spawned)/fn, float64(sum.SpawnHashed)/fn)
+	fmt.Printf("   groups %.0f a frame holding %.0f anchors; units (groups and lone anchors) %.0f; the groups' make-up %.0f B a frame\n",
+		float64(sum.Groups)/fn, float64(sum.Grouped)/fn, float64(sum.Units)/fn, float64(sum.GroupBytes)/fn)
 	fmt.Printf("   a look a pixel off in its surround %.1f a frame; from the shared cache %.1f a frame (%.0f B)\n", float64(sum.Phase)/fn, float64(sum.Global)/fn, float64(sum.GlobalBytes)/fn)
 	fmt.Printf("   a look by the hash and a colour offset %.1f a frame (%.0f B), a neighbour's look %.1f a frame (%.0f B)\n",
 		float64(sum.Offset)/fn, float64(sum.OffsetBytes)/fn, float64(sum.Shared)/fn, float64(sum.SharedBytes)/fn)
