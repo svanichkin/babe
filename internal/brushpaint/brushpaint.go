@@ -25,10 +25,11 @@ const (
 	kOval  // 1 : 2
 	kLine  // 1 : 4
 	kEdge  // one side of a soft round window
+	kHex   // a hexagon (flat top and bottom), no turn
 	kinds
 )
 
-var kindName = []string{"круглое пятно", "овал", "линия", "край"}
+var kindName = []string{"круглое пятно", "овал", "линия", "край", "шестиугольник"}
 
 const turns = 64
 
@@ -66,6 +67,8 @@ func mask(st *stamp, cs, sn, dx, dy float64) float64 {
 	switch st.kind {
 	case kRound:
 		m = fall(math.Hypot(u, v)/a, st.hard)
+	case kHex:
+		m = fall(math.Max(math.Abs(u), math.Abs(u)/2+math.Abs(v)*math.Sqrt(3)/2)/a, st.hard)
 	case kOval:
 		m = fall(math.Hypot(u/math.Max(0.5, a/2), v/a), st.hard)
 	case kLine:
@@ -114,6 +117,7 @@ func makeTables() {
 	for lvl := range radii {
 		for hard := 0; hard < 2; hard++ {
 			add(kRound, lvl, 0, hard)
+			add(kHex, lvl, 0, hard)
 			for ang := 0; ang < turns; ang++ {
 				add(kOval, lvl, ang, hard)
 				add(kLine, lvl, ang, hard)

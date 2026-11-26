@@ -28,6 +28,8 @@ type Video struct {
 	Sub       bool    // sizes of r >= 4 choose among their probes on every other pixel (the winner then exact)
 	SmallTurn bool    // sizes of r < 4 try the found turn only (no ±1)
 	Sparse    bool    // big brushes' places looked at every quarter cell; motion found on every other pixel
+	Hex       bool    // hexagons in place of round dabs
+	Prio      int     // the order places get the work: 0 the most error, 1 error per sample of the window, 2 error per side
 	Gate      float64 // a place is tried only if one colour over its window or a half of it takes away Gate x a stamp's price; 0: no gate
 
 	w, h       int
@@ -48,8 +50,17 @@ type vcell struct {
 	evaluated bool
 }
 
+// Stamp as sent: kind (round, oval, line, edge), size (0 the largest of 9),
+// turn of 64, hardness, half opacity, the place, the colour (Y in steps of
+// 4, Cb and Cr of 8, as levels).
+type Stamp struct {
+	Kind, Size, Turn, Hard, Half, X, Y int
+	Col                                [3]int
+}
+
 // VStats of a frame.
 type VStats struct {
+	Laid          []Stamp // the frame's stamps as sent, in the order laid
 	Bytes, Stamps int
 	ByKind        [kinds]int
 	MotionBytes   int
@@ -371,7 +382,11 @@ func (v *Video) probes(p []stamp, lvl, ag, x, y int) []stamp {
 	}
 	for hard := 0; hard < 2; hard++ {
 		for half := 0; half < 2; half++ {
-			p = append(p, stamp{kind: kRound, lvl: lvl, hard: hard, half: half, x: x, y: y})
+			kr := kRound
+			if v.Hex {
+				kr = kHex
+			}
+			p = append(p, stamp{kind: kr, lvl: lvl, hard: hard, half: half, x: x, y: y})
 		}
 		for _, d := range ds {
 			p = append(p, stamp{kind: kOval, lvl: lvl, hard: hard, ang: ag + d, x: x, y: y},
@@ -523,6 +538,75 @@ func (v *Video) paint(st *VStats) {
 	type job struct{ lvl, ci int }
 	var todo []job
 	scanWork := make([]int64, len(radii))
+	// lay: the evaluated places' best stamps worth more than lambda a byte,
+	// the most gain first (fresh: a new round, nothing painted under them yet)
+	lay := func(lambda float64, fresh bool) {
+		var cands []stamp
+		var gains []float64
+		for lvl := range v.cells {
+			for ci := range v.cells[lvl] {
+				if c := &v.cells[lvl][ci]; c.evaluated && c.bv > lambda*StampBytes && c.bg > lambda*StampBytes {
+					cands = append(cands, c.best)
+					gains = append(gains, c.bg)
+				}
+			}
+		}
+		idx := make([]int, len(cands))
+		for i := range idx {
+			idx[i] = i
+		}
+		sort.SliceStable(idx, func(a, b int) bool { return gains[idx[a]] > gains[idx[b]] })
+		if fresh {
+			clear(dirty)
+			clear(touched)
+		}
+		for _, i := range idx {
+			s := cands[i]
+			g := gains[i]
+			rr := boxR(s.lvl)
+			// looked at again only where a stamp of this round has painted
+			// under it (else its colour and gain stand)
+			hit := false
+			for y := max(0, s.y-rr); y <= min(h-1, s.y+rr) && !hit; y++ {
+				for x := max(0, s.x-rr); x <= min(w-1, s.x+rr); x++ {
+					if touched[y*w+x] != 0 {
+						hit = true
+						break
+					}
+				}
+			}
+			if hit {
+				var wk int
+				g, wk = cv.evalFast(&s)
+				work += int64(wk)
+			}
+			if g <= lambda*StampBytes {
+				continue
+			}
+			cv.apply(&s)
+			for y := max(0, s.y-rr); y <= min(h-1, s.y+rr); y++ {
+				for x := max(0, s.x-rr); x <= min(w-1, s.x+rr); x++ {
+					o := y*w + x
+					dirty[o], touched[o] = 1, 1
+					var e float64
+					for k := 0; k < 3; k++ {
+						d := cv.t[k][o] - cv.c[k][o]
+						b.res[k][o] = d
+						e += wt[k] * d * d
+					}
+					errm[o] = e
+				}
+			}
+			st.Bytes += StampBytes
+			st.Stamps++
+			st.ByKind[s.kind]++
+			st.Laid = append(st.Laid, Stamp{s.kind, s.lvl, s.ang, s.hard, s.half, s.x, s.y,
+				[3]int{int(s.col[0]) / 4, int(s.col[1]) / 8, int(s.col[2]) / 8}})
+			if st.Bytes+StampBytes > v.MaxB {
+				break
+			}
+		}
+	}
 	for round := 0; st.Bytes+StampBytes <= v.MaxB && lambda >= lmin && !out(); round++ {
 		integralInto(b.ie, errm, w, h)
 		ie := b.ie
@@ -583,9 +667,18 @@ func (v *Video) paint(st *VStats) {
 		}
 		// the places with the most error first; as many as the work left
 		// allows (counted before, so the same whatever the threads do)
-		sort.SliceStable(todo, func(a, b int) bool {
-			return v.cells[todo[a].lvl][todo[a].ci].bv > v.cells[todo[b].lvl][todo[b].ci].bv
-		})
+		key := func(j job) float64 {
+			bv := v.cells[j.lvl][j.ci].bv
+			side := float64(2*boxR(j.lvl) + 1)
+			switch v.Prio {
+			case 1:
+				return bv / (side * side)
+			case 2:
+				return bv / side
+			}
+			return bv
+		}
+		sort.SliceStable(todo, func(a, b int) bool { return key(todo[a]) > key(todo[b]) })
 		n := 0
 		for n < len(todo) && (v.Work == 0 || work < v.Work) {
 			lvl := todo[n].lvl
@@ -625,69 +718,14 @@ func (v *Video) paint(st *VStats) {
 			}
 			c.best, c.bg, c.evaluated = best, bg, true
 		})
-		var cands []stamp
-		var gains []float64
-		for lvl := range v.cells {
-			for ci := range v.cells[lvl] {
-				if c := &v.cells[lvl][ci]; c.evaluated && c.bv > lambda*StampBytes && c.bg > lambda*StampBytes {
-					cands = append(cands, c.best)
-					gains = append(gains, c.bg)
-				}
-			}
-		}
-		idx := make([]int, len(cands))
-		for i := range idx {
-			idx[i] = i
-		}
-		sort.SliceStable(idx, func(a, b int) bool { return gains[idx[a]] > gains[idx[b]] })
-		clear(dirty)
-		clear(touched)
-		for _, i := range idx {
-			s := cands[i]
-			g := gains[i]
-			rr := boxR(s.lvl)
-			// looked at again only where a stamp of this round has painted
-			// under it (else its colour and gain stand)
-			hit := false
-			for y := max(0, s.y-rr); y <= min(h-1, s.y+rr) && !hit; y++ {
-				for x := max(0, s.x-rr); x <= min(w-1, s.x+rr); x++ {
-					if touched[y*w+x] != 0 {
-						hit = true
-						break
-					}
-				}
-			}
-			if hit {
-				var wk int
-				g, wk = cv.evalFast(&s)
-				work += int64(wk)
-			}
-			if g <= lambda*StampBytes {
-				continue
-			}
-			cv.apply(&s)
-			for y := max(0, s.y-rr); y <= min(h-1, s.y+rr); y++ {
-				for x := max(0, s.x-rr); x <= min(w-1, s.x+rr); x++ {
-					o := y*w + x
-					dirty[o], touched[o] = 1, 1
-					var e float64
-					for k := 0; k < 3; k++ {
-						d := cv.t[k][o] - cv.c[k][o]
-						b.res[k][o] = d
-						e += wt[k] * d * d
-					}
-					errm[o] = e
-				}
-			}
-			st.Bytes += StampBytes
-			st.Stamps++
-			st.ByKind[s.kind]++
-			if st.Bytes+StampBytes > v.MaxB {
-				break
-			}
-		}
+		lay(lambda, true)
 		st.Lambda = lambda
 		lambda /= 2
+	}
+	if out() && st.Bytes+StampBytes <= v.MaxB {
+		// the work is spent: what was evaluated is still laid, down to the
+		// least price (no new evaluations)
+		lay(lmin, false)
 	}
 	v.lastLambda = st.Lambda
 	// a new frame: every place is looked at again
