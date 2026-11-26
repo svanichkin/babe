@@ -17,7 +17,14 @@ func delta(a, b byte) int {
 // Reject a bad patch locally: a small moving feature should not disappear
 // into the average error of an otherwise still large element.
 func matches(a, b pixels, t int) bool {
+	if a.w == 1 && a.h == 1 {
+		return delta(a.p[0][0], b.p[0][0]) <= t && delta(a.p[1][0], b.p[1][0]) <= t && delta(a.p[2][0], b.p[2][0]) <= t
+	}
 	if t == 0 {
+		if a.w == a.stride && b.w == b.stride {
+			n := a.w * a.h
+			return bytes.Equal(a.p[0][:n], b.p[0][:n]) && bytes.Equal(a.p[1][:n], b.p[1][:n]) && bytes.Equal(a.p[2][:n], b.p[2][:n])
+		}
 		for k := range a.p {
 			for y := 0; y < a.h; y++ {
 				if !bytes.Equal(a.p[k][y*a.stride:][:a.w], b.p[k][y*b.stride:][:b.w]) {
@@ -28,6 +35,17 @@ func matches(a, b pixels, t int) bool {
 		return true
 	}
 	peak := max(8, 2*t)
+	if a.w == 2 && a.h == 2 {
+		for k := range a.p {
+			l, r := a.p[k], b.p[k]
+			d0, d1 := delta(l[0], r[0]), delta(l[1], r[1])
+			d2, d3 := delta(l[a.stride], r[b.stride]), delta(l[a.stride+1], r[b.stride+1])
+			if max(d0, d1, d2, d3) > peak || d0+d1+d2+d3 > 4*t {
+				return false
+			}
+		}
+		return true
+	}
 	for k := range a.p {
 		for y := 0; y < a.h; y += 4 {
 			bh := min(4, a.h-y)
@@ -59,11 +77,12 @@ func matches(a, b pixels, t int) bool {
 type thumbnail [27]byte
 
 func signature(p pixels) (s thumbnail) {
-	for k := range p.p {
-		for j := 0; j < 3; j++ {
-			for i := 0; i < 3; i++ {
-				s[k*9+j*3+i] = p.p[k][((2*j+1)*p.h/6)*p.stride+(2*i+1)*p.w/6]
-			}
+	x0, x1, x2 := p.w/6, p.w/2, 5*p.w/6
+	for j := range 3 {
+		row := ((2*j + 1) * p.h / 6) * p.stride
+		for k, plane := range p.p {
+			i := k*9 + j*3
+			s[i], s[i+1], s[i+2] = plane[row+x0], plane[row+x1], plane[row+x2]
 		}
 	}
 	return
@@ -239,27 +258,43 @@ func (e *RegionEncoder) thermalMean(r image.Rectangle) (pixels, bool) {
 	return avg, true
 }
 
-// TemperatureMap shows change frequency and verified, acknowledged areas.
+// Bright green marks dictionary references in this frame. Dark green marks
+// the same reconstructed colour at the same position in a confirmed sample.
 func (e *RegionEncoder) TemperatureMap() *image.RGBA {
-	if len(e.thermalAge) == 0 {
+	if len(e.thermalAge) == 0 || e.shown == nil {
 		return nil
 	}
 	if e.thermalImage == nil || e.thermalImage.Rect != e.bounds {
 		e.thermalImage = image.NewRGBA(e.bounds)
 	}
-	for i := range e.thermalAge {
-		hot := min(255, int(e.thermalActivity[i])*255/thermalDisplayHotFrames)
-		e.thermalImage.Pix[4*i+0] = byte(hot)
-		e.thermalImage.Pix[4*i+1] = byte(min(255, 40+(255-hot)/2))
-		e.thermalImage.Pix[4*i+2] = byte(255 - hot)
-		e.thermalImage.Pix[4*i+3] = 255
-		if e.usedCache != nil && e.usedCache[i] != 0 {
-			e.thermalImage.Pix[4*i], e.thermalImage.Pix[4*i+1], e.thermalImage.Pix[4*i+2] = 0, 220, 0
+	shown := planes(e.shown)
+	var snapshots [atlasSlots]pixels
+	n := 0
+	for _, slot := range e.atlas {
+		if slot.confirmed && !e.DisableCache {
+			snapshots[n] = planes(slot.frame)
+			n++
 		}
 	}
-	// Confirmed cache entries are painted green over the heat map. Pending
-	// definitions stay visible as heat until the decoder acknowledges them.
-	w := e.bounds.Dx()
+	out := e.thermalImage.Pix
+	covered := 0
+	for i := range e.thermalAge {
+		hot := min(255, int(e.thermalActivity[i])*255/thermalDisplayHotFrames)
+		r, g, b := byte(hot), byte(40+(255-hot)/2), byte(255-hot)
+		if e.usedCache != nil && dictionarySource(e.usedCache[i]) {
+			r, g, b = 0, 220, 0
+			covered++
+		} else {
+			for _, src := range snapshots[:n] {
+				if sameColor(shown, i, src, i) {
+					r, g, b = 0, 112, 0
+					covered++
+					break
+				}
+			}
+		}
+		out[4*i], out[4*i+1], out[4*i+2], out[4*i+3] = r, g, b, 255
+	}
 	for i := range e.slots {
 		slot := &e.slots[i]
 		if !slot.ack || !slot.visible {
@@ -268,12 +303,24 @@ func (e *RegionEncoder) TemperatureMap() *image.RGBA {
 		r := slot.rect().Intersect(e.bounds)
 		for y := r.Min.Y; y < r.Max.Y; y++ {
 			for x := r.Min.X; x < r.Max.X; x++ {
-				i := y*w + x
-				e.thermalImage.Pix[4*i+0] = 0
-				e.thermalImage.Pix[4*i+1] = 220
-				e.thermalImage.Pix[4*i+2] = 0
+				pos := y*shown.w + x
+				// The heat ramp always has at least one nonzero red/blue channel.
+				if out[4*pos] == 0 && out[4*pos+2] == 0 {
+					continue
+				}
+				j := (y-slot.at.Y)*slot.px.stride + x - slot.at.X
+				if sameColor(shown, pos, slot.px, j) {
+					out[4*pos], out[4*pos+1], out[4*pos+2] = 0, 112, 0
+					covered++
+				}
 			}
 		}
 	}
+	e.Stats.MapCoveredPixels = covered
+	e.Stats.MapPixels = len(e.thermalAge)
 	return e.thermalImage
+}
+
+func sameColor(a pixels, i int, b pixels, j int) bool {
+	return a.p[0][i] == b.p[0][j] && a.p[1][i] == b.p[1][j] && a.p[2][i] == b.p[2][j]
 }

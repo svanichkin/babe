@@ -60,10 +60,10 @@ func TestVariantDictionaryKeepsCollisionsAndOldIDs(t *testing.T) {
 	p := patch(3)
 	for i := range p.p[0] {
 		p.p[0][i] += 2
-	} // cross the 95/96 luminance bucket boundary
+	} // preserve the learned hash under a change in brightness
 	v := e.variants.find(p, 4, noiseRange{})
 	if v == nil || v.id != 4 || !v.confirmed {
-		t.Fatal("old pose not found across the hash boundary")
+		t.Fatal("old pose not found after a shift in brightness")
 	}
 	other := r.Add(image.Pt(side, 0))
 	if len(e.saveVariant(nil, other, p)) != 0 {
@@ -138,5 +138,180 @@ func TestVariantPendingAndAtomicEviction(t *testing.T) {
 	}
 	if len(d.variants) != 1 || d.variants[v.id].id != 0 || d.variantBytes != e.variants.bytes {
 		t.Fatal("dictionary eviction diverged")
+	}
+}
+
+func TestRegionTintedPrototypeAtNewPosition(t *testing.T) {
+	base := cacheFrame(48, 32, -20, -20)
+	r := image.Rect(4, 5, 16, 17)
+	dst := r.Add(image.Pt(20, 0))
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			base.Y[y*base.YStride+x] = byte(80 + (x*13+y*19)%130)
+		}
+	}
+	var e RegionEncoder
+	var d RegionDecoder
+	b, err := e.Encode(base, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Decode(b); err != nil {
+		t.Fatal(err)
+	}
+	// Install a reconstructed texture once, exactly as storeVariant does in a frame.
+	b = append([]byte(nil), b[:regionHeader]...)
+	b[12] = 0
+	le.PutUint64(b[4:], 2)
+	b = e.saveVariant(b, r, view(e.work, r))
+	ack, err := d.Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.seq = 2
+	e.Acknowledge(ack)
+	frame := copyFrame(nil, e.Picture())
+	putTint(view(planes(frame), dst), view(e.work, r), [3]int{16, -8, 12})
+	e.source = planes(frame)
+	e.prev = planes(e.Picture())
+	edit := e.tinted(dst, 4)
+	if len(edit.data) == 0 || edit.data[0] != tintVariant || edit.id == 0 || e.Stats.HashHits != 1 {
+		t.Fatal("learned hash did not select the moved, recoloured prototype")
+	}
+	packet := append([]byte(nil), b[:regionHeader]...)
+	le.PutUint64(packet[4:], 3)
+	packet = append(packet, edit.data...)
+	if _, err := d.Decode(packet[:len(packet)-1]); err == nil || d.Sequence() != 2 {
+		t.Fatal("accepted incomplete colour parameters")
+	}
+	if _, err := d.Decode(packet); err != nil {
+		t.Fatal(err)
+	}
+	if !matches(view(planes(d.Picture()), dst), view(planes(frame), dst), 0) {
+		t.Fatal("recoloured prototype differs across peers")
+	}
+}
+
+func TestRegionPackedCommandsCommitAtomically(t *testing.T) {
+	const w, h = 32, 24
+	var e RegionEncoder
+	var d RegionDecoder
+	frame := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio444)
+	key, err := e.Encode(frame, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.Decode(key); err != nil {
+		t.Fatal(err)
+	}
+	raw := append([]byte(nil), key[:regionHeader]...)
+	le.PutUint64(raw[4:], 2)
+	raw[12] = 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			raw = append(raw, command(solidRegion, image.Rect(x, y, x+1, y+1), w)...)
+			raw = append(raw, 100, 110, 120)
+		}
+	}
+	packet := e.packCommands(raw)
+	if packet[regionHeader] != packedCommands || len(packet) >= len(raw) {
+		t.Fatal("repeated command stream was not packed")
+	}
+	if _, err = d.Decode(packet[:len(packet)-1]); err == nil || d.Sequence() != 1 || d.Picture().Y[0] != 0 {
+		t.Fatal("partial packed frame was committed")
+	}
+	if _, err = d.Decode(packet); err != nil {
+		t.Fatal(err)
+	}
+	for i, y := range d.Picture().Y {
+		if y != 100 || d.Picture().Cb[i] != 110 || d.Picture().Cr[i] != 120 {
+			t.Fatal("packed frame lost commands")
+		}
+	}
+}
+
+func TestRegionQuantizerLevels(t *testing.T) {
+	for step := 4; step <= 24; step++ {
+		src := image.NewYCbCr(image.Rect(0, 0, 39, 14), image.YCbCrSubsampleRatio444)
+		for i := range src.Y {
+			src.Y[i] = byte(i)
+			src.Cb[i] = byte(174 + i%11)
+			src.Cr[i] = 255
+		}
+		p := quantized(planes(src), step)
+		b := levelPaint(make([]byte, 3*p.w*p.h), p, nil, step)
+		dst := planes(image.NewYCbCr(src.Rect, image.YCbCrSubsampleRatio444))
+		if _, err := readLevels(b[:len(b)-1], dst); err == nil {
+			t.Fatal("accepted truncated quantizer levels")
+		}
+		rest, err := readLevels(b, dst)
+		if err != nil || len(rest) != 0 || !matches(p, dst, 0) {
+			t.Fatalf("quantizer step %d failed round trip", step)
+		}
+	}
+}
+
+func TestRegionReusesTileInsidePaint(t *testing.T) {
+	const width, height = 48, 24
+	r := image.Rect(10, 6, 34, 22)
+	tile := image.Rect(19, 9, 27, 17)
+	sample := image.Rect(1, 1, 9, 9)
+	frame := image.NewYCbCr(image.Rect(0, 0, width, height), image.YCbCrSubsampleRatio444)
+	texture := view(planes(frame), sample)
+	for k := range texture.p {
+		for y := 0; y < texture.h; y++ {
+			for x := 0; x < texture.w; x++ {
+				texture.p[k][y*texture.stride+x] = byte(4 * (14 + (x*17+y*29+x*y*11+k*9)%40))
+			}
+		}
+	}
+
+	var enc RegionEncoder
+	var dec RegionDecoder
+	b, err := enc.Encode(frame, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dec.Decode(b); err != nil {
+		t.Fatal(err)
+	}
+	header := append([]byte(nil), b[:regionHeader]...)
+	header[12] = 0
+	le.PutUint64(header[4:], 2)
+	definition := enc.saveVariant(append([]byte(nil), header...), sample, view(enc.work, sample))
+	ack, err := dec.Decode(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc.seq = 2
+	enc.Acknowledge(ack)
+
+	enc.prev = planes(enc.Picture())
+	enc.work = planes(copyFrame(nil, enc.Picture()))
+	enc.source = planes(copyFrame(nil, enc.Picture()))
+	dst := view(enc.source, r)
+	for k, plane := range dst.p {
+		for y := 0; y < dst.h; y++ {
+			for x := 0; x < dst.w; x++ {
+				plane[y*dst.stride+x] = byte(4 * (10 + (x*17+y*19+x*y*3+k*5)%50))
+			}
+		}
+	}
+	view(enc.source, tile).put(view(enc.prev, sample))
+	enc.tilePhase = image.Pt(3, 1)
+	le.PutUint64(header[4:], 3)
+	whole := enc.paintEdit(r, quantized(dst, 4), 4, false)
+	if skipped := enc.reuseTiles(header, whole, []regionEdit{}, 4, 4); len(skipped) != regionHeader || enc.Stats.TileHits != 0 {
+		t.Fatal("tile references replaced a zero-byte prediction")
+	}
+	packet := enc.reuseTiles(header, whole, nil, 4, 4)
+	if enc.Stats.TileHits != 1 || len(packet)-regionHeader >= len(whole.data) {
+		t.Fatalf("expected a cheaper tile reference, got %d hits, %d vs %d bytes", enc.Stats.TileHits, len(packet)-regionHeader, len(whole.data))
+	}
+	if _, err := dec.Decode(packet); err != nil {
+		t.Fatal(err)
+	}
+	if !matches(planes(dec.Picture()), enc.work, 0) || !matches(view(enc.work, r), dst, 0) {
+		t.Fatal("patch borders or referenced texture reconstructed incorrectly")
 	}
 }

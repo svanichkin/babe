@@ -46,9 +46,19 @@ func (c *regionVideo) panel() string {
 	p := s.Payload
 	confirmed, visible := c.enc.CacheState()
 	groups, variants := c.enc.VariantState()
-	return fmt.Sprintf("Словарь: %d групп · %d вариантов · %d попаданий\nТрекинг: %d занято · %d подтверждено · %d видно\nЗаписей %d · из обновлений %d · объединений %d\nЗамен %d · удалений %d\nТепловая карта: %d/%d · холодных пикселей %d\nПакет: %d Б · ответы: %d Б\nСсылки на кеш: %d Б (%d пикс., горячих %d) · всего %d ссылок\nПиксели: %d Б · сдвиги: %d Б\nЗаписи: %d Б · уточнения: %d Б",
-		groups, variants, s.VariantHits, s.Entries, confirmed, visible, s.Saves, s.Learned, s.Merged, s.Replaced, s.Expired,
-		s.ThermalFrames, pyr.ThermalFrames, s.ColdPixels, c.bytes, c.replies,
+	coverage := "Изменений в декодированном кадре нет"
+	if p.UpdatedPixels != 0 {
+		hits := p.DictionaryUpdates()
+		coverage = fmt.Sprintf("По ссылкам: %d из %d изменённых пикс. (%.2f%%)", hits, p.UpdatedPixels, 100*float64(hits)/float64(p.UpdatedPixels))
+	} else if c.bytes > 0 && c.enc.Sequence() == c.lastKey {
+		coverage = "Загрузка опорного кадра"
+	}
+	if s.MapPixels > 0 {
+		coverage += fmt.Sprintf("\nПокрытие кадра %.1f%% · ярко-зелёный — ссылка сейчас, тёмно-зелёный — есть в кеше", 100*float64(s.MapCoveredPixels)/float64(s.MapPixels))
+	}
+	return fmt.Sprintf("Словарь: %d групп · %d вариантов · %d попаданий (%d по нейрохешу)\n%s\nОбласти %d · текстура и цвет %d · цвета %d · каналы %d · сдвиги %d\nПредсказания: %d · из словаря %d\nТрекинг: %d занято · %d подтверждено · %d видно\nЗаписей %d · из обновлений %d · объединений %d\nЗамен %d · удалений %d\nТепловая карта: %d/%d · холодных пикселей %d\nПакет: %d Б · ответы: %d Б\nГруппировка адресов сэкономила %d Б · упаковка %d Б\nКоманды до упаковки\nСсылки на кеш: %d Б (%d пикс., горячих %d) · всего %d ссылок\nПиксели: %d Б · сдвиги: %d Б\nЗаписи: %d Б · уточнения: %d Б",
+		groups, variants, s.VariantHits, s.HashHits, coverage, p.CachedUpdates, p.ShapeUpdates, p.ColorUpdates, p.ChannelUpdates, p.MotionUpdates, s.Predicted, s.PredictionHits, s.Entries, confirmed, visible, s.Saves, s.Learned, s.Merged, s.Replaced, s.Expired,
+		s.ThermalFrames, pyr.ThermalFrames, s.ColdPixels, c.bytes, c.replies, p.AddressSavings, p.PackingSavings,
 		p.References, p.ReferencedPixels, p.HotReferencedPixels, s.Uses, p.Pixels, p.Moves, p.Definitions, p.Refinements)
 }
 func (c *regionVideo) netStatus() string {
@@ -141,6 +151,9 @@ func (c *regionVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA
 	}
 	if len(b) > 0 {
 		c.bytes = len(b)
+		if b[12] == 1 {
+			c.lastKey = c.enc.Sequence()
+		}
 		if c.path == nil {
 			ack, err := c.dec.Decode(b)
 			if err != nil {
@@ -150,9 +163,6 @@ func (c *regionVideo) run(frame *image.YCbCr, _ *image.RGBA, q int) (*image.RGBA
 			c.replies = 9
 			c.display(frame.Y, now)
 		} else {
-			if b[12] == 1 {
-				c.lastKey = c.enc.Sequence()
-			}
 			if at, ok := c.path.send(now, len(b)); ok {
 				c.forward = append(c.forward, blockDgram{at: at, sentAt: now, seq: int(c.enc.Sequence()), data: b, src: append([]byte(nil), frame.Y...)})
 			}

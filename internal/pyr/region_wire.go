@@ -30,7 +30,48 @@ const (
 	useVariant
 	defineVariant
 	forgetVariant
+	tintVariant
+	solidRegion
+	packedCommands // wraps an entire sequence of region commands
+	paintPoint
+	paintLevels
+	atlasRegion0
+	atlasRegion1
+	atlasPoint0
+	atlasPoint1
+	cropVariant
+	refreshAtlas0
+	refreshAtlas1
+	atlasBatch0
+	atlasBatch1
+	localRegion0
+	localRegion1
+	localPoint0
+	localPoint1
 )
+
+// Local motion vectors fit in the opcode. A point has implicit dimensions.
+const (
+	nearMoveBase  byte = 64
+	nearPointBase byte = 128
+	nearMoveCodes      = 7 * 7
+)
+
+func localMoveOpcode(op byte) bool {
+	return op >= nearMoveBase && op < nearMoveBase+nearMoveCodes || op >= nearPointBase && op < nearPointBase+nearMoveCodes
+}
+
+func moveCommand(r image.Rectangle, src image.Point, width int) []byte {
+	off := src.Sub(r.Min)
+	if abs(off.X) > 3 || abs(off.Y) > 3 {
+		return binary.AppendUvarint(command(moveRegion, r, width), uint64(src.Y*width+src.X))
+	}
+	code := byte((off.Y+3)*7 + off.X + 3)
+	if r.Dx() == 1 && r.Dy() == 1 {
+		return binary.AppendUvarint([]byte{nearPointBase + code}, uint64(r.Min.Y*width+r.Min.X))
+	}
+	return command(nearMoveBase+code, r, width)
+}
 
 var ErrRegionSequence = errors.New("pyr: missing region frame")
 var errRegion = errors.New("pyr: invalid region packet")
@@ -80,6 +121,8 @@ type RegionDecoder struct {
 	prediction   regionPrediction
 	variants     map[uint64]regionSample
 	variantBytes int
+	atlas        [atlasSlots]*image.YCbCr
+	palette      [atlasSlots]*atlasPalette
 }
 
 func (d *RegionDecoder) Sequence() uint64      { return d.seq }
@@ -119,6 +162,21 @@ func (d *RegionDecoder) Decode(packet []byte) ([]byte, error) {
 	if len(b) == 0 {
 		return nil, errRegion
 	}
+	if b[0] == packedCommands {
+		n, used := binary.Uvarint(b[1:])
+		if used <= 0 || n == 0 || n > uint64(commandLimit(w, h)) {
+			return nil, errRegion
+		}
+		decoder, err := d.zstdDecoder()
+		if err != nil {
+			return nil, err
+		}
+		b, err = decoder.DecodeAll(b[1+used:], make([]byte, 0, int(n)))
+		if err != nil || len(b) != int(n) {
+			return nil, errRegion
+		}
+	}
+	refreshSlot := -1
 	first := true
 	read := func() (uint64, bool) {
 		v, n := binary.Uvarint(b)
@@ -131,6 +189,27 @@ func (d *RegionDecoder) Decode(packet []byte) ([]byte, error) {
 	for len(b) > 0 {
 		op := b[0]
 		b = b[1:]
+		if op == atlasBatch0 || op == atlasBatch1 {
+			slot := op - atlasBatch0
+			if key || d.atlas[slot] == nil {
+				return nil, errRegion
+			}
+			src, pal := d.atlasSource(slot)
+			var err error
+			b, err = readAtlasBatch(b, dst, src, pal)
+			if err != nil {
+				return nil, err
+			}
+			first = false
+			continue
+		}
+		if op == refreshAtlas0 || op == refreshAtlas1 {
+			if key || first || len(b) != 0 {
+				return nil, errRegion
+			}
+			refreshSlot = int(op - refreshAtlas0)
+			break
+		}
 		if op == forgetVariant {
 			id, ok := read()
 			old := variants.get(id)
@@ -142,12 +221,17 @@ func (d *RegionDecoder) Decode(packet []byte) ([]byte, error) {
 			continue
 		}
 		pos, ok := read()
-		if !ok || pos >= uint64(w*h) || len(b) < 2 {
+		if !ok || pos >= uint64(w*h) {
 			return nil, errRegion
 		}
 		x, y := int(pos)%w, int(pos)/w
-		width, wok := read()
-		height, hok := read()
+		width, height := uint64(1), uint64(1)
+		wok, hok := true, true
+		local := localMoveOpcode(op)
+		if op != paintPoint && op != atlasPoint0 && op != atlasPoint1 && op != localPoint0 && op != localPoint1 && !(local && op >= nearPointBase) {
+			width, wok = read()
+			height, hok = read()
+		}
 		if !wok || !hok || width == 0 || height == 0 || width > uint64(w-x) || height > uint64(h-y) {
 			return nil, errRegion
 		}
@@ -158,13 +242,76 @@ func (d *RegionDecoder) Decode(packet []byte) ([]byte, error) {
 		first = false
 		area := dst.at(x, y, rw, rh)
 		var id uint64
-		if op == saveRegion || op == useRegion || op == defineRegion || op == cropRegion || op == useVariant || op == storeVariant || op == defineVariant {
+		if op == saveRegion || op == useRegion || op == defineRegion || op == cropRegion || op == cropVariant || op == useVariant || op == storeVariant || op == defineVariant {
 			id, ok = read()
 			if !ok || id == 0 {
 				return nil, errRegion
 			}
 		}
+		if local {
+			code := int(op % nearMoveBase)
+			sx, sy := x+code%7-3, y+code/7-3
+			if key || sx < 0 || sy < 0 || sx+rw > w || sy+rh > h {
+				return nil, errRegion
+			}
+			area.put(prev.at(sx, sy, rw, rh))
+			continue
+		}
 		switch op {
+		case atlasRegion0, atlasRegion1, atlasPoint0, atlasPoint1, localRegion0, localRegion1, localPoint0, localPoint1:
+			slot := (op - atlasRegion0) % atlasSlots
+			if op >= localRegion0 {
+				slot = (op - localRegion0) % atlasSlots
+			}
+			if key || d.atlas[slot] == nil {
+				return nil, errRegion
+			}
+			src, pal := d.atlasSource(slot)
+			var err error
+			b, err = readAtlas(b, dst, src, pal, image.Rect(x, y, x+rw, y+rh), op >= localRegion0)
+			if err != nil {
+				return nil, err
+			}
+		case paintLevels:
+			var err error
+			b, err = readLevels(b, area)
+			if err != nil {
+				return nil, err
+			}
+		case paintPoint:
+			if len(b) < 3 {
+				return nil, errRegion
+			}
+			for k := range area.p {
+				area.p[k][0] = b[k]
+			}
+			b = b[3:]
+		case solidRegion:
+			if len(b) < 3 {
+				return nil, errRegion
+			}
+			putSolid(area, [3]byte{b[0], b[1], b[2]})
+			b = b[3:]
+		case tintVariant:
+			source, ok := read()
+			if !ok || len(b) < 3 {
+				return nil, errRegion
+			}
+			var base pixels
+			if source == 0 {
+				if key {
+					return nil, errRegion
+				}
+				base = prev.at(x, y, rw, rh)
+			} else {
+				s := variants.get(source)
+				if s.id != source || s.px.w != rw || s.px.h != rh {
+					return nil, errRegion
+				}
+				base = s.px
+			}
+			putTint(area, base, [3]int{int(int8(b[0])), int(int8(b[1])), int(int8(b[2]))})
+			b = b[3:]
 		case patchRegion, meanPatchRegion:
 			size, ok := read()
 			if !ok || size == 0 || size > uint64(len(b)) {
@@ -190,8 +337,11 @@ func (d *RegionDecoder) Decode(packet []byte) ([]byte, error) {
 				return nil, errRegion
 			}
 			area.put(s.px)
-		case cropRegion:
+		case cropRegion, cropVariant:
 			s := slots[id%regionSlots]
+			if op == cropVariant {
+				s = variants.get(id)
+			}
 			off, ok := read()
 			if !ok || s.id != id || off >= uint64(s.px.w*s.px.h) {
 				return nil, errRegion
@@ -278,8 +428,28 @@ func (d *RegionDecoder) Decode(packet []byte) ([]byte, error) {
 	}
 	d.variants, d.variantBytes = variants.commit(), variants.bytes
 	d.frame, d.seq, d.slots = next, seq, slots
+	if key {
+		clear(d.atlas[:])
+		clear(d.palette[:])
+	}
+	if key || seq%atlasInterval == 0 {
+		refreshSlot = int((seq / atlasInterval) % atlasSlots)
+	}
+	if refreshSlot >= 0 {
+		d.atlas[refreshSlot] = next
+		d.palette[refreshSlot] = nil
+	}
 	d.prediction.update(next, key)
 	return le.AppendUint64(nil, seq), nil
+}
+
+func (d *RegionDecoder) atlasSource(slot byte) (pixels, *atlasPalette) {
+	src := planes(d.atlas[slot])
+	if d.palette[slot] == nil {
+		d.palette[slot] = new(atlasPalette)
+		d.palette[slot].build(src)
+	}
+	return src, d.palette[slot]
 }
 
 func command(op byte, r image.Rectangle, w int) []byte {
@@ -319,4 +489,29 @@ func slotCapacity(i int) int {
 	default:
 		return 4096
 	}
+}
+
+// Even tiny edits carry positions and dimensions. Coding them together lets
+// neighbouring edits share symbols without changing their reconstruction.
+func commandLimit(w, h int) int { return min(32<<20, 64*w*h+256) }
+
+func (e *RegionEncoder) packCommands(packet []byte) []byte {
+	commands := packet[regionHeader:]
+	if len(commands) < 256 || len(commands) > commandLimit(e.bounds.Dx(), e.bounds.Dy()) {
+		return packet
+	}
+	if e.commandEncoder == nil {
+		z, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithWindowSize(128<<10))
+		if err != nil {
+			return packet
+		}
+		e.commandEncoder = z
+	}
+	out := append([]byte(nil), packet[:regionHeader]...)
+	out = binary.AppendUvarint(append(out, packedCommands), uint64(len(commands)))
+	out = e.commandEncoder.EncodeAll(commands, out)
+	if len(out) >= len(packet) {
+		return packet
+	}
+	return out
 }

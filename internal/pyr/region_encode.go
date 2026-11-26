@@ -4,22 +4,32 @@ import (
 	"encoding/binary"
 	"errors"
 	"image"
+	"math/bits"
 	"slices"
 	"sort"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 type RegionStats struct {
-	Saves, Uses, Moves, Refined, Entries, Bytes int
-	ThermalFrames, ColdPixels                   int
-	Replaced, Expired, Merged, Learned          int
-	VariantHits, VariantEvictions               int
-	Payload                                     RegionPayload
+	MapCoveredPixels, MapPixels                  int
+	Saves, Uses, Moves, Refined, Entries, Bytes  int
+	ThermalFrames, ColdPixels                    int
+	Replaced, Expired, Merged, Learned           int
+	VariantHits, VariantEvictions, HashHits      int
+	TileHits, TileSavings                        int
+	Predicted, PredictionHits, PredictionSavings int
+	Payload                                      RegionPayload
 }
 
-// RegionPayload counts bytes and referenced pixels in the current packet.
+// Command byte counts precede packet compression. PackingSavings is the net
+// reduction in the transmitted packet, including the wrapper.
 type RegionPayload struct {
-	Pixels, References, Definitions, Moves, Refinements int
-	ReferencedPixels, HotReferencedPixels               int
+	AddressSavings                                                                          int
+	UpdatedPixels, CachedUpdates, ColorUpdates, MotionUpdates, ShapeUpdates, ChannelUpdates int
+	WrittenPixels, AtlasBlockPixels, AtlasSinglePixels, AtlasLiterals                       int
+	Pixels, References, Definitions, Moves, Refinements                                     int
+	ReferencedPixels, HotReferencedPixels, PackingSavings                                   int
 }
 
 const ThermalFrames = thermalFrames
@@ -28,12 +38,15 @@ const cacheTTL = 10 * thermalFrames
 type localRegion struct {
 	regionSample
 	sig          thumbnail
+	hash         uint16
 	ack, visible bool
 	at           image.Point
 	last, uses   uint64
 	created      uint64
 }
 type RegionEncoder struct {
+	atlasSpans         []atlasSpan
+	atlasScratch       []byte
 	DisableCache       bool // A/B control; motion, quantization and refinements stay enabled
 	Stats              RegionStats
 	bounds             image.Rectangle
@@ -64,6 +77,13 @@ type RegionEncoder struct {
 	heatCounts         thermalCounts
 	merge              regionMerge
 	variants           variantCache
+	history            variantHistory
+	tilePhase          image.Point
+	tileLearnBudget    int
+	commandEncoder     *zstd.Encoder
+	atlas              [atlasSlots]atlasSlot
+	atlasIndex         int
+	search             *atlasSearch
 }
 
 func (e *RegionEncoder) Picture() *image.YCbCr { return e.shown }
@@ -90,9 +110,15 @@ func (e *RegionEncoder) Acknowledge(b []byte) {
 		return
 	}
 	seq := le.Uint64(b)
+	for i := range e.atlas {
+		if e.atlas[i].seq == seq && seq != 0 {
+			e.atlas[i].confirmed = true
+		}
+	}
 	for _, id := range e.variants.pending[seq] {
-		if v := e.variants.byID[id]; v != nil {
+		if v := e.variants.byID[id]; v != nil && !v.confirmed {
 			v.confirmed = true
+			e.variants.indexFragments(v)
 		}
 	}
 	delete(e.variants.pending, seq)
@@ -130,8 +156,8 @@ type regionEdit struct {
 	id   uint64
 }
 
-func (e *RegionEncoder) shortlist(p pixels, t int) []*localRegion {
-	sig := signature(p)
+func (e *RegionEncoder) shortlist(p pixels) []*localRegion {
+	hash := regionHash(p)
 	var best [4]*localRegion
 	var scores [4]int
 	for i := range e.slots {
@@ -139,8 +165,8 @@ func (e *RegionEncoder) shortlist(p pixels, t int) []*localRegion {
 		if s.id == 0 || s.px.w != p.w || s.px.h != p.h {
 			continue
 		}
-		v := distance(sig, s.sig)
-		if v > len(sig)*(2*t+2) {
+		v := bits.OnesCount16(hash ^ s.hash)
+		if v > 1 {
 			continue
 		}
 		for j := range best {
@@ -190,7 +216,7 @@ func quantized(p pixels, step int) pixels {
 }
 func (e *RegionEncoder) plan(r image.Rectangle, t, variantTolerance int, shift image.Point) regionEdit {
 	p := view(e.source, r)
-	if e.prev.w != 0 && matches(p, view(e.work, r), t) {
+	if e.prev.w != 0 && matches(p, view(e.work, r), variantTolerance) {
 		return regionEdit{}
 	}
 	var best regionEdit
@@ -198,15 +224,19 @@ func (e *RegionEncoder) plan(r image.Rectangle, t, variantTolerance int, shift i
 		if v := e.variants.find(p, variantTolerance, e.cameraNoise.region(r)); v != nil {
 			best = e.variantEdit(r, v)
 			if v.confirmed {
-				if variantTolerance > t && matches(p, view(e.work, r), variantTolerance) {
-					return regionEdit{}
-				}
+				e.Stats.HashHits++
 				return best
 			}
 		}
 	}
+	if !e.DisableCache {
+		if f := e.fragment(r, variantTolerance); len(f.data) > 0 {
+			e.Stats.HashHits++
+			return f
+		}
+	}
 	if !e.DisableCache && e.Stats.Entries > 0 {
-		for _, s := range e.shortlist(p, t) {
+		for _, s := range e.shortlist(p) {
 			if matches(p, s.px, t) {
 				c := e.reuse(r, s)
 				if len(best.data) == 0 || len(c.data) < len(best.data) {
@@ -239,14 +269,19 @@ func (e *RegionEncoder) plan(r image.Rectangle, t, variantTolerance int, shift i
 	if e.prev.w != 0 {
 		if src := r.Sub(shift); shift != (image.Point{}) && src.In(e.bounds) {
 			if q := view(e.prev, src); matches(p, q, t) {
-				data := binary.AppendUvarint(command(moveRegion, r, e.bounds.Dx()), uint64(src.Min.Y*e.bounds.Dx()+src.Min.X))
+				data := moveCommand(r, src.Min, e.bounds.Dx())
 				if len(best.data) == 0 || len(data) < len(best.data) {
 					return regionEdit{r, data, q, 0}
 				}
 				return best
 			}
 		}
-		sig := signature(p)
+		// On tiny rectangles the full comparison costs less than sampling 27 values.
+		tiny := p.w*p.h <= 9
+		var sig thumbnail
+		if !tiny {
+			sig = signature(p)
+		}
 	search:
 		for d := 1; d <= 3; d++ {
 			for dx := -d; dx <= d; dx++ {
@@ -255,8 +290,8 @@ func (e *RegionEncoder) plan(r image.Rectangle, t, variantTolerance int, shift i
 					src := r.Add(image.Pt(dx, sign*dy))
 					if src.In(e.bounds) {
 						q := view(e.prev, src)
-						if distance(sig, signature(q)) <= len(sig)*(2*t+2) && matches(p, q, t) {
-							b := binary.AppendUvarint(command(moveRegion, r, e.bounds.Dx()), uint64(src.Min.Y*e.bounds.Dx()+src.Min.X))
+						if (tiny || distance(sig, signature(q)) <= len(sig)*(2*t+2)) && matches(p, q, t) {
+							b := moveCommand(r, src.Min, e.bounds.Dx())
 							if len(best.data) == 0 || len(b) < len(best.data) {
 								best = regionEdit{r, b, q, 0}
 							}
@@ -273,33 +308,63 @@ func (e *RegionEncoder) plan(r image.Rectangle, t, variantTolerance int, shift i
 	if len(best.data) > 0 {
 		return best
 	}
+	if ed := e.tinted(r, variantTolerance); len(ed.data) > 0 {
+		return ed
+	}
 	return regionEdit{r: r}
 }
 
 func (e *RegionEncoder) apply(b []byte, edit regionEdit) []byte {
+	e.Stats.Payload.WrittenPixels += edit.r.Dx() * edit.r.Dy()
+	opcode := edit.data[0]
+	if e.search != nil && e.atlasIndex >= 0 && (opcode == paintRaw || opcode == paintPacked || opcode == paintLevels || opcode == solidRegion || opcode == paintPoint || localMoveOpcode(opcode) || opcode == moveRegion || opcode == tintVariant && edit.id == 0) {
+		if out, ok := e.applyAtlas(b, edit, view(e.source, edit.r), max(4, (100-e.quality)*12/100), -1); ok {
+			return out
+		}
+	}
 	view(e.work, edit.r).put(edit.px)
-	cached := edit.data[0] == useVariant || edit.data[0] == useRegion || edit.data[0] == cropRegion
-	if cached && e.usedCache == nil {
+	cached := (edit.data[0] == tintVariant && edit.id != 0) || edit.data[0] == useVariant || edit.data[0] == useRegion || edit.data[0] == cropRegion || edit.data[0] == cropVariant
+	motion := localMoveOpcode(opcode) || opcode == moveRegion || (opcode == tintVariant && edit.id == 0)
+	if (cached || motion) && e.usedCache == nil {
 		e.usedCache = make([]byte, len(e.mask))
 	}
 	if e.usedCache != nil {
 		w := e.bounds.Dx()
 		for y := edit.r.Min.Y; y < edit.r.Max.Y; y++ {
 			row := e.usedCache[y*w+edit.r.Min.X : y*w+edit.r.Max.X]
-			if cached {
+			if cached || motion {
+				kind := regionSource
+				if motion {
+					kind = motionSource
+				} else if edit.r.Dx()*edit.r.Dy() == 1 {
+					kind = colorSource
+				}
 				for i := range row {
-					row[i] = 1
+					row[i] = kind
 				}
 			} else {
 				clear(row)
 			}
 		}
 	}
-	switch edit.data[0] {
-	case useVariant, defineVariant:
+	op := edit.data[0]
+	if localMoveOpcode(op) {
+		op = moveRegion
+	}
+	switch op {
+	case tintVariant:
+		if edit.id == 0 {
+			e.Stats.Moves++
+			e.Stats.Payload.Moves += len(edit.data)
+		} else {
+			v := e.variants.byID[edit.id]
+			e.variants.recent.MoveToFront(v.recent)
+			e.Stats.VariantHits++
+		}
+	case useVariant, defineVariant, cropVariant:
 		v := e.variants.byID[edit.id]
 		e.variants.recent.MoveToFront(v.recent)
-		if edit.data[0] == useVariant {
+		if edit.data[0] != defineVariant {
 			e.Stats.VariantHits++
 		}
 		if edit.data[0] == defineVariant {
@@ -322,7 +387,7 @@ func (e *RegionEncoder) apply(b []byte, edit regionEdit) []byte {
 	case moveRegion:
 		e.Stats.Moves++
 		e.Stats.Payload.Moves += len(edit.data)
-	case paintRaw, paintPacked:
+	case paintRaw, paintPacked, solidRegion, paintPoint, paintLevels:
 		e.Stats.Payload.Pixels += len(edit.data)
 	}
 	if cached {
@@ -353,21 +418,48 @@ func (e *RegionEncoder) encodeUpdate(b []byte, r image.Rectangle, t, step int, s
 		return e.apply(b, edit)
 	}
 	if !key {
+		if flat := solidEdit(view(e.source, r), r, e.bounds.Dx(), t); len(flat.data) > 0 {
+			return e.apply(b, flat)
+		}
 		if a, c, ok := e.splitUpdate(r); ok {
 			b = e.encodeUpdate(b, a, t, step, shift, false)
 			return e.encodeUpdate(b, c, t, step, shift, false)
 		}
 	}
 	p := quantized(view(e.source, r), step)
-	b = e.apply(b, regionEdit{r, paint(r, e.bounds.Dx(), p, 0), p, 0})
+	edit = e.paintEdit(r, p, step, key)
+	if key {
+		b = e.apply(b, edit)
+	} else {
+		prediction := e.predictPaint(edit, t, step, shift)
+		if !e.DisableCache && r.Dx()*r.Dy() >= 128 {
+			b = e.reuseTiles(b, edit, prediction, t, step)
+		} else {
+			b = e.applyPrediction(b, edit, prediction)
+		}
+	}
 	if !e.DisableCache {
 		if key {
 			b = e.save(b, r, p)
-		} else if e.tree == nil && r.Dx()*r.Dy() >= 16 && min(r.Dx(), r.Dy()) >= 2 {
-			b = e.saveVariant(b, r, p)
+		} else if r.Dx()*r.Dy() >= 16 && min(r.Dx(), r.Dy()) >= 2 {
+			b = e.learnRecurring(b, r, view(e.work, r))
 		}
 	}
 	return b
+}
+
+func (e *RegionEncoder) paintEdit(r image.Rectangle, p pixels, step int, key bool) regionEdit {
+	var data []byte
+	if !key && p.w == 1 && p.h == 1 {
+		data = binary.AppendUvarint([]byte{paintPoint}, uint64(r.Min.Y*e.bounds.Dx()+r.Min.X))
+		data = append(data, p.p[0][0], p.p[1][0], p.p[2][0])
+	} else {
+		data = paint(r, e.bounds.Dx(), p, 0)
+		if !key && p.w*p.h >= 8 {
+			data = levelPaint(data, p, command(paintLevels, r, e.bounds.Dx()), step)
+		}
+	}
+	return regionEdit{r: r, data: data, px: p}
 }
 
 func (e *RegionEncoder) save(b []byte, r image.Rectangle, p pixels) []byte {
@@ -423,7 +515,7 @@ func (e *RegionEncoder) saveSnapshot(b []byte, r image.Rectangle, p pixels, keep
 	e.serial++
 	id := e.serial*regionSlots + uint64(slot)
 	px := compact(p.bytes(), p.w, p.h)
-	e.slots[slot] = localRegion{regionSample: regionSample{id, px}, sig: signature(px), at: r.Min, last: e.tick, created: e.tick, visible: true}
+	e.slots[slot] = localRegion{regionSample: regionSample{id, px}, sig: signature(px), hash: regionHash(px), at: r.Min, last: e.tick, created: e.tick, visible: true}
 	e.pending[e.seq+1] = append(e.pending[e.seq+1], id)
 	e.Stats.Saves++
 	definition := binary.AppendUvarint(command(saveRegion, r, e.bounds.Dx()), id)
@@ -470,15 +562,22 @@ func (e *RegionEncoder) improve(b []byte, noise int) []byte {
 				e.watchlist = append(e.watchlist, c)
 				continue
 			}
-			b = append(b, edit...)
-			dst.put(avg)
-			if e.usedCache != nil {
-				for y := part.Min.Y; y < part.Max.Y; y++ {
-					clear(e.usedCache[y*e.work.w+part.Min.X : y*e.work.w+part.Max.X])
-				}
+			reused := false
+			if e.search != nil && e.atlasIndex >= 0 {
+				b, reused = e.applyAtlas(b, regionEdit{r: part, data: edit, px: avg}, avg, refineTolerance, e.credit-32)
 			}
+			if !reused {
+				b = append(b, edit...)
+				dst.put(avg)
+				if e.usedCache != nil {
+					for y := part.Min.Y; y < part.Max.Y; y++ {
+						clear(e.usedCache[y*e.work.w+part.Min.X : y*e.work.w+part.Max.X])
+					}
+				}
+				e.Stats.Payload.Refinements += len(edit)
+			}
+			e.Stats.Payload.WrittenPixels += part.Dx() * part.Dy()
 			e.Stats.Refined++
-			e.Stats.Payload.Refinements += len(edit)
 		}
 		if part.Max.Y < c.r.Max.Y {
 			c.nextRow = part.Max.Y - c.r.Min.Y
@@ -499,9 +598,12 @@ func (e *RegionEncoder) Encode(im *image.YCbCr, q int) ([]byte, error) {
 	q = max(0, min(q, 100))
 	key := e.shown == nil || e.bounds.Dx() != w || e.bounds.Dy() != h
 	if key {
-		*e = RegionEncoder{DisableCache: e.DisableCache, seq: e.seq, serial: e.serial, bounds: image.Rect(0, 0, w, h), mask: make([]byte, w*h), pending: make(map[uint64][]uint64)}
+		*e = RegionEncoder{commandEncoder: e.commandEncoder, DisableCache: e.DisableCache, seq: e.seq, serial: e.serial, bounds: image.Rect(0, 0, w, h), mask: make([]byte, w*h), pending: make(map[uint64][]uint64)}
 	}
+	e.selectAtlas()
+	e.atlasSpans = e.atlasSpans[:0]
 	clear(e.usedCache)
+	e.Stats.MapPixels = 0
 	e.Stats.Bytes = 0
 	e.Stats.Payload = RegionPayload{}
 	if q != e.quality {
@@ -524,6 +626,8 @@ func (e *RegionEncoder) Encode(im *image.YCbCr, q int) ([]byte, error) {
 			e.cameraNoise.observe(e.source, prev)
 		}
 	}
+	e.tilePhase = image.Pt((e.tilePhase.X+shift.X)&(regionTileSide-1), (e.tilePhase.Y+shift.Y)&(regionTileSide-1))
+	e.tileLearnBudget = 96
 	e.observeThermal(e.source, noise)
 	e.updateTree()
 	next := image.NewYCbCr(e.bounds, image.YCbCrSubsampleRatio444)
@@ -589,7 +693,71 @@ func (e *RegionEncoder) Encode(im *image.YCbCr, q int) ([]byte, error) {
 	}
 	le.PutUint16(b[13:], uint16(w))
 	le.PutUint16(b[15:], uint16(h))
+	if !key {
+		e.countChangedSources()
+	}
 	e.shown = next
+	if key || e.seq%atlasInterval == 0 {
+		e.atlas[(e.seq/atlasInterval)%atlasSlots] = atlasSlot{frame: next, seq: e.seq}
+	} else if !e.DisableCache && e.refreshForMisses() {
+		slot := 0
+		if e.atlas[1].seq < e.atlas[0].seq {
+			slot = 1
+		}
+		b = append(b, refreshAtlas0+byte(slot))
+		e.Stats.Payload.Definitions++
+		e.atlas[slot] = atlasSlot{frame: next, seq: e.seq}
+	}
+	b = e.batchAtlas(b)
+	rawLen := len(b)
+	b = e.packCommands(b)
+	e.Stats.Payload.PackingSavings = rawLen - len(b)
 	e.Stats.Bytes = len(b)
 	return b, nil
+}
+
+// Count each changed output pixel once, after later commands and refinements
+// have overwritten earlier ones. An unchanged background contributes nothing.
+func (e *RegionEncoder) countChangedSources() {
+	p := &e.Stats.Payload
+	for i, v := range e.work.p[0] {
+		if v == e.prev.p[0][i] && e.work.p[1][i] == e.prev.p[1][i] && e.work.p[2][i] == e.prev.p[2][i] {
+			continue
+		}
+		p.UpdatedPixels++
+		if e.usedCache != nil {
+			switch e.usedCache[i] {
+			case regionSource:
+				p.CachedUpdates++
+			case colorSource:
+				p.ColorUpdates++
+			case motionSource:
+				p.MotionUpdates++
+			case textureSource:
+				p.ShapeUpdates++
+			case channelSource:
+				p.ChannelUpdates++
+			}
+		}
+	}
+}
+
+func (p RegionPayload) DictionaryUpdates() int {
+	return p.CachedUpdates + p.ShapeUpdates + p.ColorUpdates + p.ChannelUpdates
+}
+
+// A newly revealed scene can exhaust the old sample space in one packet.
+// Install that decoded result straight away, preserving the acknowledged
+// slot while the new snapshot is in flight.
+func (e *RegionEncoder) refreshForMisses() bool {
+	p := e.Stats.Payload
+	if p.UpdatedPixels-p.DictionaryUpdates()-p.MotionUpdates <= max(32, p.UpdatedPixels/100) {
+		return false
+	}
+	for _, s := range e.atlas {
+		if s.frame != nil && !s.confirmed {
+			return false
+		}
+	}
+	return true
 }
