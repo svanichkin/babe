@@ -36,17 +36,25 @@ func (p *regionPrediction) update(frame *image.YCbCr, reset bool) {
 	}
 }
 
-func (d *RegionDecoder) applyPatch(area pixels, code []byte, base pixels) error {
+func (d *RegionDecoder) zstdDecoder() (*zstd.Decoder, error) {
 	if d.patchDecoder == nil {
 		decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
 			zstd.WithDecoderMaxMemory(32<<20), zstd.WithDecodeAllCapLimit(true))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		d.patchDecoder = decoder
 	}
+	return d.patchDecoder, nil
+}
+
+func (d *RegionDecoder) applyPatch(area pixels, code []byte, base pixels) error {
+	decoder, err := d.zstdDecoder()
+	if err != nil {
+		return err
+	}
 	n := 3 * area.w * area.h
-	diff, err := d.patchDecoder.DecodeAll(code, make([]byte, 0, n))
+	diff, err := decoder.DecodeAll(code, make([]byte, 0, n))
 	if err != nil || len(diff) != n {
 		return errRegion
 	}

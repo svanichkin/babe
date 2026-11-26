@@ -16,18 +16,19 @@ type variantKey struct {
 type regionVariant struct {
 	regionSample
 	sig       thumbnail
+	hash      regionHashKey
 	landmarks [9]variantPoint
-	key       variantKey
 	confirmed bool
 	recent    *list.Element
 }
 type variantCache struct {
-	byID    map[uint64]*regionVariant
-	buckets map[variantKey][]*regionVariant
-	recent  list.List
-	bytes   int
-	next    uint64
-	pending map[uint64][]uint64
+	fragments *fragmentIndex
+	byID      map[uint64]*regionVariant
+	byHash    map[regionHashKey][]*regionVariant
+	recent    list.List
+	bytes     int
+	next      uint64
+	pending   map[uint64][]uint64
 }
 
 // Account for pixel data and a metadata allowance per dictionary entry.
@@ -111,50 +112,49 @@ func (k variantKey) bucket() variantKey {
 	return k
 }
 
+// Visit exact and one-bit neighbours with the same region dimensions.
+func (c *variantCache) hashGroups(key regionHashKey, visit func([]*regionVariant) bool) {
+	if visit(c.byHash[key]) {
+		return
+	}
+	for bit := range regionHashBits {
+		neighbour := key
+		neighbour.hash ^= 1 << bit
+		if visit(c.byHash[neighbour]) {
+			return
+		}
+	}
+}
+
 func (c *variantCache) find(p pixels, t int, noise noiseRange) *regionVariant {
 	if len(c.byID) == 0 || p.w*p.h < 16 {
 		return nil
 	}
-	sig, key := variantFeatures(p)
-	return c.lookup(p, t, sig, key, noise)
+	sig, _ := variantFeatures(p)
+	return c.lookup(p, t, sig, regionHashKey{p.w, p.h, regionHash(p)}, noise)
 }
 
-func (c *variantCache) lookup(p pixels, t int, sig thumbnail, key variantKey, noise noiseRange) *regionVariant {
-	center := key.bucket()
+func (c *variantCache) lookup(p pixels, t int, sig thumbnail, key regionHashKey, noise noiseRange) *regionVariant {
 	d := max(8, 2*t, noise[0], noise[1], noise[2])
-	var pending *regionVariant
-	check := func(k variantKey) *regionVariant {
-		group := c.buckets[k]
+	var pending, confirmed *regionVariant
+	c.hashGroups(key, func(group []*regionVariant) bool {
 		for i := len(group) - 1; i >= 0; i-- {
 			v := group[i]
 			if !v.plausible(p, sig, d) || !noise.matches(p, v.px, t) {
 				continue
 			}
 			if v.confirmed {
-				return v
+				confirmed = v
+				return true
 			}
-			pending = v
-		}
-		return nil
-	}
-	if v := check(center); v != nil {
-		return v
-	}
-	// The mean of a valid match can cross a quantizer boundary. Probe every
-	// neighbouring bucket reachable within the maximum allowed pixel error.
-	for y := max(0, key.y-d) / 16; y <= min(255, key.y+d)/16; y++ {
-		for cb := max(0, key.cb-d) / 32; cb <= min(255, key.cb+d)/32; cb++ {
-			for cr := max(0, key.cr-d) / 32; cr <= min(255, key.cr+d)/32; cr++ {
-				for contrast := max(0, key.contrast-d) / 32; contrast <= min(255, key.contrast+d)/32; contrast++ {
-					k := variantKey{key.w, key.h, y, cb, cr, contrast}
-					if k != center {
-						if v := check(k); v != nil {
-							return v
-						}
-					}
-				}
+			if pending == nil {
+				pending = v
 			}
 		}
+		return false
+	})
+	if confirmed != nil {
+		return confirmed
 	}
 	return pending
 }
@@ -162,7 +162,8 @@ func (c *variantCache) lookup(p pixels, t int, sig thumbnail, key variantKey, no
 func (e *RegionEncoder) saveVariant(b []byte, r image.Rectangle, p pixels) []byte {
 	c := &e.variants
 	t := max(4, (100-e.quality)*16/100)
-	sig, key := variantFeatures(p)
+	sig, _ := variantFeatures(p)
+	key := regionHashKey{p.w, p.h, regionHash(p)}
 	if v := c.lookup(p, t, sig, key, e.cameraNoise.region(r)); v != nil {
 		c.recent.MoveToFront(v.recent)
 		return b
@@ -174,20 +175,20 @@ func (e *RegionEncoder) saveVariant(b []byte, r image.Rectangle, p pixels) []byt
 	start := len(b)
 	if c.byID == nil {
 		c.byID = make(map[uint64]*regionVariant)
-		c.buckets = make(map[variantKey][]*regionVariant)
+		c.byHash = make(map[regionHashKey][]*regionVariant)
 		c.pending = make(map[uint64][]uint64)
 	}
 	for c.bytes+cost > variantBudget {
 		v := c.recent.Back().Value.(*regionVariant)
 		c.recent.Remove(v.recent)
 		delete(c.byID, v.id)
-		group := c.buckets[v.key]
+		group := c.byHash[v.hash]
 		i := slices.Index(group, v)
 		group = slices.Delete(group, i, i+1)
 		if len(group) == 0 {
-			delete(c.buckets, v.key)
+			delete(c.byHash, v.hash)
 		} else {
-			c.buckets[v.key] = group
+			c.byHash[v.hash] = group
 		}
 		c.bytes -= variantCost(v.px.w, v.px.h)
 		e.Stats.VariantEvictions++
@@ -195,10 +196,10 @@ func (e *RegionEncoder) saveVariant(b []byte, r image.Rectangle, p pixels) []byt
 	}
 	c.next++
 	px := compact(p.bytes(), p.w, p.h)
-	v := &regionVariant{regionSample: regionSample{c.next, px}, sig: sig, landmarks: landmarks(px), key: key.bucket()}
+	v := &regionVariant{regionSample: regionSample{c.next, px}, sig: sig, landmarks: landmarks(px), hash: key}
 	v.recent = c.recent.PushFront(v)
 	c.byID[v.id] = v
-	c.buckets[v.key] = append(c.buckets[v.key], v)
+	c.byHash[v.hash] = append(c.byHash[v.hash], v)
 	c.bytes += cost
 	c.pending[e.seq+1] = append(c.pending[e.seq+1], v.id)
 	b = append(b, command(storeVariant, r, e.bounds.Dx())...)
@@ -251,5 +252,5 @@ func (a *variantEdits) commit() map[uint64]regionSample {
 }
 
 func (e *RegionEncoder) VariantState() (groups, variants int) {
-	return len(e.variants.buckets), len(e.variants.byID)
+	return len(e.variants.byHash), len(e.variants.byID)
 }

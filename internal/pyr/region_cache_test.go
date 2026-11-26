@@ -201,8 +201,13 @@ func TestRegionLearnsRepeatingHotUpdates(t *testing.T) {
 	}
 	step(base)
 	first := step(moving)
-	if enc.Stats.Learned == 0 || enc.Stats.ThermalFrames >= thermalFrames {
-		t.Fatal("hot variation did not enter the cache")
+	if enc.Stats.Learned != 0 {
+		t.Fatal("first observation created a shared prototype")
+	}
+	step(base)
+	step(moving)
+	if enc.Stats.Learned == 0 {
+		t.Fatal("recurring hot variation was never promoted")
 	}
 	step(base)
 	repeated := step(moving)
@@ -399,7 +404,7 @@ func TestRegionCacheReusesNoisyPanWithoutResidual(t *testing.T) {
 			}
 			enc.Acknowledge(ack)
 			accounted := regionHeader + payload.Pixels + payload.References +
-				payload.Definitions + payload.Moves + payload.Refinements
+				payload.Definitions + payload.Moves + payload.Refinements - payload.PackingSavings
 			if len(b) != accounted {
 				t.Fatalf("packet is %d bytes, accounted for %d", len(b), accounted)
 			}
@@ -542,5 +547,95 @@ func TestThermalHierarchyRetainsAndReusesHotRegion(t *testing.T) {
 	}
 	if enc.tree.hot || enc.tree.children[0] != nil {
 		t.Fatal("cooled children did not coalesce")
+	}
+}
+
+func TestRegionNoisyStaticBlinkAndSlowChange(t *testing.T) {
+	const w, h = 96, 64
+	im := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio444)
+	rng := rand.New(rand.NewPCG(387, 11))
+	var enc RegionEncoder
+	var dec RegionDecoder
+	eye := image.Rect(31, 22, 44, 25)
+	drift := image.Rect(54, 39, 72, 54)
+	frame := func(closed bool, offset int) int {
+		t.Helper()
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				v := 100
+				if closed && image.Pt(x, y).In(eye) {
+					v -= 48
+				}
+				if image.Pt(x, y).In(drift) {
+					v += offset
+				}
+				i := y*w + x
+				im.Y[i] = byte(v + rng.IntN(17) - 8)
+				im.Cb[i] = byte(128 + rng.IntN(9) - 4)
+				im.Cr[i] = 128
+			}
+		}
+		b, err := enc.Encode(im, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > 0 {
+			ack, err := dec.Decode(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			enc.Acknowledge(ack)
+		}
+		if !matches(planes(enc.Picture()), planes(dec.Picture()), 0) {
+			t.Fatal("decoder diverged")
+		}
+		return len(b)
+	}
+	for range thermalFrames {
+		frame(false, 0)
+	}
+	before := enc.Stats.Learned
+	var sent int
+	for range thermalFrames {
+		sent += frame(false, 0)
+	}
+	if sent > 512 || enc.Stats.Learned != before {
+		t.Fatalf("static camera noise: %d bytes, %d new variants", sent, enc.Stats.Learned-before)
+	}
+	frame(true, 0)
+	if dec.Picture().Y[23*w+37] > 66 {
+		t.Fatal("blink was missed")
+	}
+	frame(false, 0)
+	if dec.Picture().Y[23*w+37] < 85 {
+		t.Fatal("reopening was missed")
+	}
+	for offset := 1; offset <= 32; offset++ {
+		frame(false, offset)
+	}
+	if dec.Picture().Y[46*w+62] < 117 {
+		t.Fatal("slow change was missed")
+	}
+}
+
+func TestRegionDictionaryIgnoresLocalCameraNoise(t *testing.T) {
+	r := image.Rect(0, 0, 16, 16)
+	e := RegionEncoder{bounds: r, quality: 100, cameraNoise: cameraNoise{stride: 1, levels: [][3]uint16{{20 * 16, 0, 0}}}}
+	im := image.NewYCbCr(r, image.YCbCrSubsampleRatio444)
+	for i := range im.Y {
+		im.Y[i] = 100
+	}
+	e.saveVariant(nil, r, planes(im))
+	im.Y[5*16+5] += 16
+	if b := e.saveVariant(nil, r, planes(im)); len(b) != 0 {
+		t.Fatal("isolated noise became a dictionary variant")
+	}
+	for y := 4; y < 8; y++ {
+		for x := 4; x < 8; x++ {
+			im.Y[y*16+x] = 116
+		}
+	}
+	if b := e.saveVariant(nil, r, planes(im)); len(b) == 0 {
+		t.Fatal("coherent change was lost")
 	}
 }

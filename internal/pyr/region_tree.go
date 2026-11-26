@@ -158,9 +158,11 @@ func (e *RegionEncoder) encodeTree(b []byte, n *thermalRegion, t, step int, shif
 	if group && !e.DisableCache && area >= 32 && (n.lastSave == 0 || e.tick-n.lastSave >= 12) {
 		n.lastSave = e.tick
 		p := view(e.work, n.r)
-		b = e.saveVariant(b, n.r, p)
-		// The working set also tracks crops and partial matches across frames.
-		b = e.save(b, n.r, p)
+		start := len(b)
+		b = e.learnRecurring(b, n.r, p)
+		if len(b) > start {
+			b = e.save(b, n.r, p)
+		}
 	}
 	return b
 }
