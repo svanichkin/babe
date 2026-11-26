@@ -78,7 +78,9 @@ func (v *anchorHashVideo) run(frame *image.YCbCr, _ *image.RGBA, _ int) (*image.
 	if v.dark {
 		v.c = anchorhash.Coder{}
 	}
-	v.c.StayRadius, v.c.Phases, v.c.RecallRadius = 4, true, 2
+	v.c.StayRadius, v.c.Phases, v.c.RecallRadius, v.c.EyeGuard, v.c.Layers = 4, true, 1, 20, true // the experiment: the cache within 1 bit, the eye's guard; two layers' motion
+	v.c.StoreVariants, v.c.StoreGate, v.c.Persist, v.c.Palette = 4, 28, 4, 28                     // the experiment: looks chosen by what the decoder shows; a stuck look renewed; the place's palette
+	v.c.Correct, v.c.PackEvents, v.c.Brush, v.c.Strokes = 48, true, true, 2                       // the experiment: a new look as a known one (or a flat colour), learned brush strokes and a correction; the events packed; soft brushes
 	shown := v.c.Encode(v.src, w, h)
 	if v.c.Stats.New == v.c.Stats.Anchors {
 		v.dark = sum < 24*w*h
