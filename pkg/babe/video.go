@@ -1,6 +1,7 @@
 package babe
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -366,6 +367,12 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	}
 	if dw != w || dh != h {
 		return nil, nil, nil, nil, fmt.Errorf("video: decoded %dx%d of %dx%d", dw, dh, w, h)
+	}
+	// Every block copied the frame before as it was: nothing to send (as
+	// a skipped frame; no new reference).
+	if v.SkipUnchanged && !key && !refresh && !recovering && refID == v.prev && q == v.lastQ &&
+		bytes.Equal(y, ref[0]) && bytes.Equal(cb, ref[1]) && bytes.Equal(cr, ref[2]) {
+		return nil, ref[0], ref[1], ref[2], nil
 	}
 	id := v.id
 	if len(b) < bsm3HeaderSize {
