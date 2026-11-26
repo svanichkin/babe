@@ -55,6 +55,14 @@ func main() {
 		Hex:       os.Getenv("HEX") == "1",
 	}
 	nf := int(env("FRAMES", 300))
+	if os.Getenv("BLUE") == "1" {
+		blue(fh, w, h, nf)
+		return
+	}
+	if os.Getenv("MESH") == "1" {
+		mesh(fh, w, h, nf)
+		return
+	}
 	if pf := os.Getenv("CPUPROF"); pf != "" {
 		o, _ := os.Create(pf)
 		pprof.StartCPUProfile(o)
@@ -241,4 +249,132 @@ func traffic(laid [][]brushpaint.Stamp, w, h int, fn float64, sum brushpaint.VSt
 	fmt.Printf("a stamp: sent 6 B; carries about %.2f B (fields %.2f bits + place %.2f bits): stamps %.0f B a frame -> about %.0f B (%.0f%%)\n",
 		est, fields, place, 6*float64(n)/fn, est*float64(n)/fn, 100*est/6)
 	_ = h
+}
+
+// mesh: brushpaint.Mesh over the recording (MESH=1): the same counts.
+func mesh(fh *os.File, w, h, nf int) {
+	m := brushpaint.Mesh{MaxB: int(env("MAXB", 4000)), LambdaMin: env("LMIN", 0.5), Motion: os.Getenv("MOTION") == "1"}
+	buf := make([]byte, 3*w*h)
+	var sum brushpaint.MStats
+	var psnr float64
+	n := 0
+	var first brushpaint.MStats
+	for f := 0; f < nf; f++ {
+		if _, err := fh.ReadAt(buf, int64(f*(4+3*w*h)+4)); err != nil {
+			break
+		}
+		var src [3][]byte
+		for k := range src {
+			src[k] = make([]byte, w*h)
+			for j := range src[k] {
+				src[k][j] = buf[3*j+k]
+			}
+		}
+		shown, st := m.Frame(src, w, h)
+		if f == 0 {
+			first = st
+		} else {
+			n++
+			sum.Bytes += st.Bytes
+			sum.Fixed += st.Fixed
+			sum.Split += st.Split
+			sum.Rebuilt += st.Rebuilt
+			sum.Points += st.Points
+			sum.MotionBytes += st.MotionBytes
+			sum.TreeBits += st.TreeBits
+			sum.NewBits += st.NewBits
+			sum.FixBits += st.FixBits
+			psnr += st.PSNR
+		}
+		if dir := os.Getenv("CROPS"); dir != "" && (f == 60 || f == 150 || f == 240) {
+			im := image.NewRGBA(image.Rect(0, 0, 2*w, h))
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					i := y*w + x
+					r, g, b := color.YCbCrToRGB(src[0][i], src[1][i], src[2][i])
+					im.SetRGBA(x, y, color.RGBA{r, g, b, 255})
+					r, g, b = color.YCbCrToRGB(shown[0][i], shown[1][i], shown[2][i])
+					im.SetRGBA(w+x, y, color.RGBA{r, g, b, 255})
+				}
+			}
+			base := filepath.Base(os.Args[1])
+			name := strings.TrimSuffix(base, filepath.Ext(base))
+			out, _ := os.Create(filepath.Join(dir, fmt.Sprintf("%s_brushvideo_f%03d.png", name, f)))
+			png.Encode(out, im)
+			out.Close()
+		}
+	}
+	fn := float64(n)
+	fmt.Printf("first frame %d B %d points %.2f dB\n", first.Bytes, first.Points, first.PSNR)
+	fmt.Printf("then a frame: %.0f B (motion %.1f, tree %.0f, new points %.0f, new colours %.0f), points %.0f, new colours %.1f, cells split %.1f, roots afresh %.1f, Y PSNR %.2f dB\n",
+		float64(sum.Bytes)/fn, float64(sum.MotionBytes)/fn, float64(sum.TreeBits)/8/fn, float64(sum.NewBits)/8/fn, float64(sum.FixBits)/8/fn, float64(sum.Points)/fn, float64(sum.Fixed)/fn, float64(sum.Split)/fn, float64(sum.Rebuilt)/fn, psnr/fn)
+}
+
+// blue: brushpaint.Blue over the recording (BLUE=1): the same counts.
+func blue(fh *os.File, w, h, nf int) {
+	m := brushpaint.Blue{MaxB: int(env("MAXB", 4000)), LambdaMin: env("LMIN", 0.5), Motion: os.Getenv("MOTION") == "1"}
+	buf := make([]byte, 3*w*h)
+	var sum brushpaint.BStats
+	var psnr float64
+	n := 0
+	var first brushpaint.BStats
+	for f := 0; f < nf; f++ {
+		if _, err := fh.ReadAt(buf, int64(f*(4+3*w*h)+4)); err != nil {
+			break
+		}
+		var src [3][]byte
+		for k := range src {
+			src[k] = make([]byte, w*h)
+			for j := range src[k] {
+				src[k][j] = buf[3*j+k]
+			}
+		}
+		shown, st := m.Frame(src, w, h)
+		if f == 0 {
+			first = st
+		} else {
+			n++
+			sum.Bytes += st.Bytes
+			sum.Fixed += st.Fixed
+			sum.Added += st.Added
+			sum.Dropped += st.Dropped
+			sum.Raised += st.Raised
+			sum.Lowered += st.Lowered
+			sum.Points += st.Points
+			sum.MotionBytes += st.MotionBytes
+			sum.MapBits += st.MapBits
+			sum.NewBits += st.NewBits
+			sum.FixBits += st.FixBits
+			psnr += st.PSNR
+		}
+		if dir := os.Getenv("CROPS"); dir != "" && (f == 60 || f == 150 || f == 240) {
+			im := image.NewRGBA(image.Rect(0, 0, 2*w, h))
+			for y := 0; y < h; y++ {
+				for x := 0; x < w; x++ {
+					i := y*w + x
+					r, g, b := color.YCbCrToRGB(src[0][i], src[1][i], src[2][i])
+					im.SetRGBA(x, y, color.RGBA{r, g, b, 255})
+					r, g, b = color.YCbCrToRGB(shown[0][i], shown[1][i], shown[2][i])
+					im.SetRGBA(w+x, y, color.RGBA{r, g, b, 255})
+				}
+			}
+			base := filepath.Base(os.Args[1])
+			name := strings.TrimSuffix(base, filepath.Ext(base))
+			out, _ := os.Create(filepath.Join(dir, fmt.Sprintf("%s_brushvideo_f%03d.png", name, f)))
+			if os.Getenv("MARKS") == "1" {
+				for _, mk := range m.Marks() {
+					x, y := int(mk.X+0.5), int(mk.Y+0.5)
+					if x >= 0 && y >= 0 && x < w && y < h {
+						im.SetRGBA(w+x, y, color.RGBA{0, 220, 0, 255})
+					}
+				}
+			}
+			png.Encode(out, im)
+			out.Close()
+		}
+	}
+	fn := float64(n)
+	fmt.Printf("first frame %d B %d points %.2f dB\n", first.Bytes, first.Points, first.PSNR)
+	fmt.Printf("then a frame: %.0f B (motion %.1f, map %.0f, new points %.0f, new colours %.0f), points %.0f, new colours %.1f, added %.1f, dropped %.1f, raised %.1f, lowered %.1f, Y PSNR %.2f dB\n",
+		float64(sum.Bytes)/fn, float64(sum.MotionBytes)/fn, float64(sum.MapBits)/8/fn, float64(sum.NewBits)/8/fn, float64(sum.FixBits)/8/fn, float64(sum.Points)/fn, float64(sum.Fixed)/fn, float64(sum.Added)/fn, float64(sum.Dropped)/fn, float64(sum.Raised)/fn, float64(sum.Lowered)/fn, psnr/fn)
 }

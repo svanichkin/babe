@@ -190,13 +190,11 @@ func (v *Video) wash() int {
 	return 3 * nx * ny
 }
 
-// move: a vector a node (found from the frame before to this one: coarse on
-// a half-size picture, then a pixel's step), kept where it fits better than
-// none; the canvas then moves by the blended field. Bytes: 1 (moved or
-// not), then a bit a node and a byte a moving node.
-func (v *Video) move() (int, int) {
-	cv, w, h := &v.cv, v.w, v.h
-	nx, ny := (w+MotionStep-1)/MotionStep+1, (h+MotionStep-1)/MotionStep+1
+// motionField: a vector a node every MotionStep pixels (from prev to cur:
+// coarse on a half-size picture, then a pixel's step), kept where it fits
+// better than none.
+func motionField(cur, prev []float64, w, h int, sparse bool) (vx, vy []int, nx, ny int) {
+	nx, ny = (w+MotionStep-1)/MotionStep+1, (h+MotionStep-1)/MotionStep+1
 	hw, hh := w/2, h/2
 	half := func(p []float64) []float64 {
 		o := make([]float64, hw*hh)
@@ -208,7 +206,6 @@ func (v *Video) move() (int, int) {
 		}
 		return o
 	}
-	cur, prev := cv.t[0], v.prevY
 	ch, ph := half(cur), half(prev)
 	// sad: cur(x) against prev(x - d) over the node's window (every other
 	// pixel), in a picture of pw x pph with the node at (cx, cy).
@@ -234,7 +231,7 @@ func (v *Video) move() (int, int) {
 		}
 		return s / float64(n)
 	}
-	vx, vy := make([]int, nx*ny), make([]int, nx*ny)
+	vx, vy = make([]int, nx*ny), make([]int, nx*ny)
 	var wg sync.WaitGroup
 	for j := 0; j < ny; j++ {
 		wg.Add(1)
@@ -244,7 +241,7 @@ func (v *Video) move() (int, int) {
 				cx, cy := min(w-1, i*MotionStep), min(h-1, j*MotionStep)
 				r := MotionStep
 				cs := 1
-				if v.Sparse {
+				if sparse {
 					cs = 2
 				}
 				best, bdx, bdy := sad(ch, ph, hw, hh, cx/2, cy/2, r/2, 0, 0, cs), 0, 0
@@ -275,6 +272,28 @@ func (v *Video) move() (int, int) {
 		}(j)
 	}
 	wg.Wait()
+	return vx, vy, nx, ny
+}
+
+// fieldAt: the field at (x, y), blended between its nodes.
+func fieldAt(vx, vy []int, nx, ny int, x, y float64) (float64, float64) {
+	fy := y / MotionStep
+	j := max(0, min(ny-2, int(fy)))
+	ty := fy - float64(j)
+	fx := x / MotionStep
+	i := max(0, min(nx-2, int(fx)))
+	tx := fx - float64(i)
+	a, b, c, d := j*nx+i, j*nx+i+1, (j+1)*nx+i, (j+1)*nx+i+1
+	dx := (1-ty)*((1-tx)*float64(vx[a])+tx*float64(vx[b])) + ty*((1-tx)*float64(vx[c])+tx*float64(vx[d]))
+	dy := (1-ty)*((1-tx)*float64(vy[a])+tx*float64(vy[b])) + ty*((1-tx)*float64(vy[c])+tx*float64(vy[d]))
+	return dx, dy
+}
+
+// move: the field found (see motionField), the canvas moved by it. Bytes: 1
+// (moved or not), then a bit a node and a byte a moving node.
+func (v *Video) move() (int, int) {
+	cv, w, h := &v.cv, v.w, v.h
+	vx, vy, nx, ny := motionField(cv.t[0], v.prevY, w, h, v.Sparse)
 	moved := 0
 	for n := range vx {
 		if vx[n] != 0 || vy[n] != 0 {
