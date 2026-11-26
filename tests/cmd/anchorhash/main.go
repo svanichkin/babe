@@ -32,6 +32,24 @@ func main() {
 	c.Phases = os.Getenv("PHASES") == "1"
 	c.RecallRadius, _ = strconv.Atoi(os.Getenv("RECALL"))
 	c.Quiet, _ = strconv.Atoi(os.Getenv("QUIET"))
+	c.HardDraw = os.Getenv("HARD") == "1"
+	c.NoNearby = os.Getenv("NONEARBY") == "1"
+	c.EyeGuard, _ = strconv.Atoi(os.Getenv("EYEGUARD"))
+	c.Mesh = os.Getenv("MESH") == "1"
+	c.Layers = os.Getenv("LAYERS") == "1"
+	c.StoreVariants, _ = strconv.Atoi(os.Getenv("VARIANTS"))
+	c.StoreGate, _ = strconv.Atoi(os.Getenv("STOREGATE"))
+	c.Persist, _ = strconv.Atoi(os.Getenv("PERSIST"))
+	c.Palette, _ = strconv.Atoi(os.Getenv("PALETTE"))
+	c.Denoise = os.Getenv("DENOISE") == "1"
+	c.Correct, _ = strconv.Atoi(os.Getenv("CORRECT"))
+	c.PackEvents = os.Getenv("PACK") == "1"
+	c.Brush = os.Getenv("BRUSH") == "1"
+	c.Strokes, _ = strconv.Atoi(os.Getenv("STROKES"))
+	c.LayerHide = os.Getenv("LAYERHIDE") == "1"
+	if v, err := strconv.Atoi(os.Getenv("RADIUS")); err == nil {
+		anchorhash.Radius = v
+	}
 	if v, err := strconv.Atoi(os.Getenv("OFFMIN")); err == nil {
 		anchorhash.OffsetMin = v
 	}
@@ -45,6 +63,8 @@ func main() {
 	var psnr float64
 	var window []float64
 	var key, n int
+	var cleanPSNR float64
+	var cleanN, events int
 	var layersSum float64
 	for f := 0; len(data) >= 4 && f < maxF; f++ {
 		w, h := int(binary.LittleEndian.Uint16(data)), int(binary.LittleEndian.Uint16(data[2:]))
@@ -57,8 +77,23 @@ func main() {
 		}
 		data = data[4+w*h*3:]
 		frameNo = f
+		keysBefore := anchorhash.KeysComputed
 		shown := c.Encode(src, w, h)
+		if cl := c.Cleaned(); cl[0] != nil && f > 0 {
+			se := 0.0
+			for i := range src[0] {
+				d := float64(src[0][i]) - float64(cl[0][i])
+				se += d * d
+			}
+			cleanPSNR += 10 * math.Log10(255*255/math.Max(se/float64(w*h), 1e-9))
+			cleanN++
+		}
+		events += len(c.Events)
 		s := c.Stats
+		if os.Getenv("GROWTH") == "1" && f > 0 && f%150 == 0 {
+			looks, stored := c.Sizes()
+			fmt.Printf("growth f%d: anchors %d, their looks %d, the shared cache %d, hashes this frame %d, %d B\n", f, s.Anchors, looks, stored, anchorhash.KeysComputed-keysBefore, s.Bytes)
+		}
 		if os.Getenv("PERFRAME") == "1" && f > 0 {
 			fmt.Printf("f%d: %d B, moved %d, new %d (new anchors %d, gone %d), anchors %d, groups %d (make-up %d B) | places and flags %d, steps %d, hashes %d, offsets %d (%d), cache %d, cuts %d, new looks %d\n", f, s.Bytes, s.Moved, s.New, s.Spawned, s.Dropped, s.Anchors, s.Groups, s.GroupBytes,
 				s.IDBytes, s.MoveBytes, s.HashBytes, s.OffsetBytes, s.Offset, s.GlobalBytes, s.PhaseBytes, s.NewBytes)
@@ -92,6 +127,12 @@ func main() {
 			sum.Phase += s.Phase
 			sum.Global += s.Global
 			sum.Near += s.Near
+			sum.Pal += s.Pal
+			sum.Corr += s.Corr
+			sum.CorrBytes += s.CorrBytes
+			sum.Strk += s.Strk
+			sum.StrkStrokes += s.StrkStrokes
+			sum.PalBytes += s.PalBytes
 			layersSum += s.Layers
 			sum.Groups += s.Groups
 			sum.Grouped += s.Grouped
@@ -154,6 +195,14 @@ func main() {
 		float64(sum.NewStill)/fn, float64(sum.NewStillTiny)/fn, float64(sum.NewStillFlatEdge)/fn)
 	fmt.Printf("   the same look by the hash but its mean error beyond 12: %.1f%% of those\n", 100*float64(sum.SameOff)/float64(max(1, sum.Same)))
 	fmt.Printf("   anchors over a covered pixel %.2f on average\n", layersSum/fn)
+	fmt.Printf("   events a frame %.1f", float64(events)/fn)
+	if cleanN > 0 {
+		fmt.Printf("; the cleaned frame against the source: Y PSNR %.2f dB", cleanPSNR/float64(cleanN))
+	}
+	fmt.Println()
+	fmt.Printf("   looks from the place's palette %.1f a frame (%.0f B); new looks as a base and a correction %.1f a frame (%.0f B)\n", float64(sum.Pal)/fn, float64(sum.PalBytes)/fn, float64(sum.Corr)/fn, float64(sum.CorrBytes)/fn)
+	fmt.Printf("   new looks the strokes missed, by the worst 2 x 2 part reached (steps of 16): %v\n", anchorhash.StrokeMiss)
+	fmt.Printf("   of those with brush strokes %.1f a frame, strokes %.1f a frame\n", float64(sum.Strk)/fn, float64(sum.StrkStrokes)/fn)
 	fmt.Printf("   Y PSNR %.2f dB; by 50 frames:", psnr/fn)
 	for _, v := range window {
 		fmt.Printf(" %.1f", v)
