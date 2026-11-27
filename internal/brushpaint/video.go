@@ -43,6 +43,14 @@ type Video struct {
 	// price (lambda x its coded bytes), and laid only when its gain is
 	// over its own price (else every stamp priced 6 B)
 	RDChoice bool
+	// HexWash (0: the nodes' wash): the first frame begins from hexagons
+	// this many pixels apart, each its cell's mean colour; HexSmooth: the
+	// colours blended between the cells' centres (else flat)
+	HexWash   float64
+	HexSmooth bool
+	// DownWash (0: none): the first frame begins from the frame made this
+	// many times smaller each way, sent, and stretched back (bilinear)
+	DownWash int
 	// Debug: count what the stamps' areas become (VStats.Dbg*); nothing sent changes
 	Debug   bool
 	owner   []int32 // the stamp that last covered a pixel (+1)
@@ -100,7 +108,8 @@ type VStats struct {
 	MotionBytes   int
 	Moved         int // nodes moved
 	WashBytes     int
-	StampBytes    int // the stamps' bytes as counted (6 B each, or coded)
+	WashPSNR      float64 // the wash alone (Y)
+	StampBytes    int     // the stamps' bytes as counted (6 B each, or coded)
 	// Debug: the stamps' covered area laid; still theirs at the frame's end;
 	// for the stamps laid 10 frames ago, their area then and still theirs;
 	// the stamps by gain over their price (<1.5, 1.5-3, 3-10, more); laid
@@ -154,8 +163,15 @@ func (v *Video) Frame(src [3][]byte, w, h int) ([3][]byte, VStats) {
 	}
 	var st VStats
 	switch {
+	case !v.started && v.Wash && v.DownWash > 0:
+		st.WashBytes = v.downWash(v.DownWash)
+		st.WashPSNR = cv.psnrY()
+	case !v.started && v.Wash && v.HexWash > 0:
+		st.WashBytes = v.hexWash(v.HexWash, v.HexSmooth)
+		st.WashPSNR = cv.psnrY()
 	case !v.started && v.Wash:
 		st.WashBytes = v.wash()
+		st.WashPSNR = cv.psnrY()
 	case !v.started:
 		for k := 0; k < 3; k++ {
 			var m float64
@@ -753,19 +769,23 @@ func (v *Video) paint(st *VStats) {
 					st.DbgMoving++
 				}
 			}
-			for y := max(0, s.y-rr); y <= min(h-1, s.y+rr); y++ {
-				for x := max(0, s.x-rr); x <= min(w-1, s.x+rr); x++ {
-					o := y*w + x
-					dirty[o], touched[o] = 1, 1
-					var e float64
-					for k := 0; k < 3; k++ {
-						d := cv.t[k][o] - cv.c[k][o]
-						b.res[k][o] = d
-						e += wt[k] * d * d
+			touch := func(s *stamp) {
+				rr := boxR(s.lvl)
+				for y := max(0, s.y-rr); y <= min(h-1, s.y+rr); y++ {
+					for x := max(0, s.x-rr); x <= min(w-1, s.x+rr); x++ {
+						o := y*w + x
+						dirty[o], touched[o] = 1, 1
+						var e float64
+						for k := 0; k < 3; k++ {
+							d := cv.t[k][o] - cv.c[k][o]
+							b.res[k][o] = d
+							e += wt[k] * d * d
+						}
+						errm[o] = e * wq(o)
 					}
-					errm[o] = e * wq(o)
 				}
 			}
+			touch(&s)
 			st.Bytes += StampBytes
 			spent += costs[i]
 			st.Stamps++
@@ -1063,4 +1083,171 @@ func (v *Video) stampPixels(s *stamp, f func(o int)) {
 			}
 		}
 	}
+}
+
+// psnrY: the canvas's luma against the frame's.
+func (cv *canvas) psnrY() float64 {
+	var se float64
+	for i := range cv.t[0] {
+		d := cv.t[0][i] - math.Round(cv.c[0][i])
+		se += d * d
+	}
+	return 10 * math.Log10(255*255/math.Max(se/float64(len(cv.t[0])), 1e-9))
+}
+
+// hexWash: the canvas from a hexagons' lattice step apart (rows step·√3/2
+// apart, every other one half a step over), each cell the mean colour of
+// the pixels nearest its centre (Y in 4s, Cb and Cr in 8s), told as each
+// one's difference from the cell before in raster order (adaptive). Flat,
+// or (smooth) blended between the near centres. The bytes it costs.
+func (v *Video) hexWash(step float64, smooth bool) int {
+	cv, w, h := &v.cv, v.w, v.h
+	rh := step * math.Sqrt(3) / 2
+	ny := int(float64(h)/rh) + 2
+	nx := int(float64(w)/step) + 2
+	centre := func(i, j int) (float64, float64) {
+		x := float64(i) * step
+		if j%2 == 1 {
+			x += step / 2
+		}
+		return x, float64(j) * rh
+	}
+	cell := make([]int, w*h)
+	var sum [3][]float64
+	for k := range sum {
+		sum[k] = make([]float64, nx*ny)
+	}
+	cnt := make([]float64, nx*ny)
+	for y := 0; y < h; y++ {
+		j0 := int(math.Round(float64(y) / rh))
+		for x := 0; x < w; x++ {
+			best, bd := 0, math.Inf(1)
+			for j := max(0, j0-1); j <= min(ny-1, j0+1); j++ {
+				i0 := int(math.Round(float64(x) / step))
+				for i := max(0, i0-1); i <= min(nx-1, i0+1); i++ {
+					cx, cy := centre(i, j)
+					if d := (cx-float64(x))*(cx-float64(x)) + (cy-float64(y))*(cy-float64(y)); d < bd {
+						best, bd = j*nx+i, d
+					}
+				}
+			}
+			cell[y*w+x] = best
+			for k := 0; k < 3; k++ {
+				sum[k][best] += cv.t[k][y*w+x]
+			}
+			cnt[best]++
+		}
+	}
+	var col [3][]float64
+	var m [3]adaptN
+	bits := 0.0
+	prev := [3]int{32, 16, 16}
+	for k := range col {
+		col[k] = make([]float64, nx*ny)
+	}
+	for n := range cnt {
+		if cnt[n] == 0 {
+			continue
+		}
+		for k, q := range [3]float64{4, 8, 8} {
+			l := int(math.Min(255/q, math.Max(0, math.Round(sum[k][n]/cnt[n]/q))))
+			r := colRange[k]
+			bits += m[k].bits(l-prev[k]+r, 2*r+1)
+			prev[k] = l
+			col[k][n] = float64(l) * q
+		}
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			o := y*w + x
+			if !smooth {
+				for k := 0; k < 3; k++ {
+					cv.c[k][o] = col[k][cell[o]]
+				}
+				continue
+			}
+			// the near centres weighed by (1 - d/step)^2
+			var acc [3]float64
+			var sw float64
+			j0 := int(math.Round(float64(y) / rh))
+			i0 := int(math.Round(float64(x) / step))
+			for j := max(0, j0-1); j <= min(ny-1, j0+1); j++ {
+				for i := max(0, i0-1); i <= min(nx-1, i0+1); i++ {
+					if cnt[j*nx+i] == 0 {
+						continue
+					}
+					cx, cy := centre(i, j)
+					d := math.Hypot(cx-float64(x), cy-float64(y)) / step
+					if d >= 1 {
+						continue
+					}
+					wt := (1 - d) * (1 - d)
+					for k := 0; k < 3; k++ {
+						acc[k] += wt * col[k][j*nx+i]
+					}
+					sw += wt
+				}
+			}
+			for k := 0; k < 3; k++ {
+				if sw > 0 {
+					cv.c[k][o] = acc[k] / sw
+				} else {
+					cv.c[k][o] = col[k][cell[o]]
+				}
+			}
+		}
+	}
+	return int(math.Ceil(bits / 8))
+}
+
+// downWash: the frame's f x f blocks' means (Y in 4s, Cb and Cr in 8s),
+// each told as its difference from the one before in raster order
+// (adaptive), the canvas from them stretched back (bilinear between the
+// blocks' centres). The bytes it costs.
+func (v *Video) downWash(f int) int {
+	cv, w, h := &v.cv, v.w, v.h
+	sw, sh := (w+f-1)/f, (h+f-1)/f
+	var small [3][]float64
+	var m [3]adaptN
+	bits := 0.0
+	prev := [3]int{32, 16, 16}
+	for k := range small {
+		small[k] = make([]float64, sw*sh)
+	}
+	for by := 0; by < sh; by++ {
+		for bx := 0; bx < sw; bx++ {
+			for k, q := range [3]float64{4, 8, 8} {
+				var sum float64
+				n := 0
+				for y := by * f; y < min(h, (by+1)*f); y++ {
+					for x := bx * f; x < min(w, (bx+1)*f); x++ {
+						sum += cv.t[k][y*w+x]
+						n++
+					}
+				}
+				l := int(math.Min(255/q, math.Max(0, math.Round(sum/float64(n)/q))))
+				r := colRange[k]
+				bits += m[k].bits(l-prev[k]+r, 2*r+1)
+				prev[k] = l
+				small[k][by*sw+bx] = float64(l) * q
+			}
+		}
+	}
+	for y := 0; y < h; y++ {
+		fy := math.Max(0, math.Min(float64(sh-1), (float64(y)+0.5)/float64(f)-0.5))
+		j := min(sh-1, int(fy))
+		j1 := min(sh-1, j+1)
+		ty := fy - float64(j)
+		for x := 0; x < w; x++ {
+			fx := math.Max(0, math.Min(float64(sw-1), (float64(x)+0.5)/float64(f)-0.5))
+			i := min(sw-1, int(fx))
+			i1 := min(sw-1, i+1)
+			tx := fx - float64(i)
+			for k := 0; k < 3; k++ {
+				s := small[k]
+				cv.c[k][y*w+x] = (1-ty)*((1-tx)*s[j*sw+i]+tx*s[j*sw+i1]) + ty*((1-tx)*s[j1*sw+i]+tx*s[j1*sw+i1])
+			}
+		}
+	}
+	return int(math.Ceil(bits / 8))
 }

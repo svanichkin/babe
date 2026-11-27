@@ -58,6 +58,9 @@ func main() {
 		PlaceCells:  os.Getenv("PLACECELLS") == "1",
 		RDChoice:    os.Getenv("RD") == "1",
 		Refine:      os.Getenv("REFINE") == "1",
+		DownWash:    int(env("DOWNWASH", 0)),
+		HexWash:     env("HEXWASH", 0),
+		HexSmooth:   os.Getenv("HEXSMOOTH") == "1",
 		Debug:       os.Getenv("DBG") == "1",
 		RefineEvery: int(env("REFINEEVERY", 8)),
 		RefineMax:   env("REFINEMAX", 16),
@@ -209,7 +212,7 @@ func main() {
 		fmt.Printf("coded stamps' bits by field: kind %.1f%%, size %.1f%%, turn %.1f%%, hard+half %.1f%%, place %.1f%%, colour %.1f%%; off the grid %d\n",
 			100*fb[0]/tot, 100*fb[1]/tot, 100*fb[2]/tot, 100*fb[3]/tot, 100*fb[4]/tot, 100*fb[5]/tot, off)
 	}
-	fmt.Printf("first frame %d B (wash %d) %d stamps %.2f dB work %d\n", first.Bytes, first.WashBytes, first.Stamps, first.PSNR, first.Work)
+	fmt.Printf("first frame %d B (wash %d B, %.2f dB alone) %d stamps %.2f dB work %d\n", first.Bytes, first.WashBytes, first.WashPSNR, first.Stamps, first.PSNR, first.Work)
 	fmt.Printf("then a frame: %.0f B (motion %.1f, nodes moved %.1f), stamps %.1f (round %.1f oval %.1f line %.1f edge %.1f hex %.1f), Y PSNR %.2f dB, work %.0f (max %d), price %.1f\n",
 		float64(sum.Bytes)/fn, float64(sum.MotionBytes)/fn, float64(sum.Moved)/fn, float64(sum.Stamps)/fn,
 		float64(sum.ByKind[0])/fn, float64(sum.ByKind[1])/fn, float64(sum.ByKind[2])/fn, float64(sum.ByKind[3])/fn, float64(sum.ByKind[4])/fn,
