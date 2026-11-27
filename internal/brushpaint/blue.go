@@ -38,6 +38,11 @@ type Blue struct {
 	// mostly still here takes its id back (its triangles come back); the
 	// decoder does the same from what it knows
 	Revive bool
+	// RangeMotion: the motion's corrections told by an adaptive range
+	// coder (a flag a tracking point in order, its context the
+	// neighbours; "as the nearest corrected neighbour's"; else the two
+	// parts), its bits the ideal code length
+	RangeMotion bool
 
 	w, h, bw, bh int
 	lvl          []int8
@@ -73,6 +78,7 @@ type Blue struct {
 	anchorAge    int
 	triangulated int
 	tmpl         map[uint32][]float64 // what each tracking point looks for (the coder's)
+	mm           motionModel          // the range coder's model of the motion (both ends)
 	recent       map[uint32]gonePoint // the points gone lately (Revive)
 	frameNo      int
 }
@@ -222,7 +228,7 @@ func (b *Blue) colourNew(x, y int, nb *int) [3]float64 {
 func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 	blueOnce.Do(makeBlue)
 	if w != b.w || h != b.h {
-		*b = Blue{LambdaMin: b.LambdaMin, MaxB: b.MaxB, Motion: b.Motion, RefreshLambda: b.RefreshLambda, NoColour: b.NoColour, Revive: b.Revive, w: w, h: h}
+		*b = Blue{LambdaMin: b.LambdaMin, MaxB: b.MaxB, Motion: b.Motion, RefreshLambda: b.RefreshLambda, NoColour: b.NoColour, Revive: b.Revive, RangeMotion: b.RangeMotion, w: w, h: h}
 		b.bw, b.bh = (w+blueBlock-1)/blueBlock, (h+blueBlock-1)/blueBlock
 		for k := 0; k < 3; k++ {
 			b.t[k], b.sm[k], b.c[k] = make([]float64, w*h), make([]float64, w*h), make([]float64, w*h)
@@ -810,6 +816,8 @@ func (b *Blue) movePoints(lambda float64, st *BStats) (int, int) {
 	sentQ := make([][2]int, n) // the corrections sent this frame (0, 0: none)
 	st.Trackers = len(trk)
 	bits, last := 1, -1
+	var rbits float64
+	prevCorr := false
 	for k, i := range trk {
 		p := &b.pts[i]
 		// the prediction: the tracking neighbours' new motions weighed by
@@ -830,14 +838,55 @@ func (b *Blue) movePoints(lambda float64, st *BStats) (int, int) {
 		}
 		vx, vy := px, py
 		qx, qy := int(math.Round((best[k][0]-px)*4)), int(math.Round((best[k][1]-py)*4))
+		// the range coder's context: the done neighbours corrected, the
+		// nearest one's correction, the one before in order
+		var fctx int
+		var nq [2]int
+		hasNq := false
+		if b.RangeMotion {
+			corr, bd := 0, math.Inf(1)
+			near(p.x, p.y, trackReach, func(j int) {
+				if done[j] && sentQ[j] != [2]int{} {
+					corr++
+					if d := math.Hypot(b.pts[j].x-p.x, b.pts[j].y-p.y); d < bd {
+						bd, nq, hasNq = d, sentQ[j], true
+					}
+				}
+			})
+			fctx = min(corr, 2)*2 + b2i(prevCorr)
+		}
+		// rmBits: the range coder's bits for this point with correction
+		// (cx, cy) (none: 0, 0); taken: the model learns it
+		rmBits := func(cx, cy int, taken bool) float64 {
+			m := &b.mm
+			if cx == 0 && cy == 0 {
+				return m.flag[fctx].bits(0, taken)
+			}
+			bits := m.flag[fctx].bits(1, taken)
+			if hasNq {
+				same := [2]int{cx, cy} == nq
+				bits += m.same.bits(b2i(same), taken)
+				if same {
+					return bits
+				}
+			}
+			return bits + m.qx.bits(cx, taken) + m.qy.bits(cy, taken)
+		}
 		if qx != 0 || qy != 0 {
 			nbits := expGolomb(uint(k-last-1)) + sgolomb(qx) + sgolomb(qy)
+			if b.RangeMotion {
+				nbits = int(math.Ceil(rmBits(qx, qy, false)))
+			}
 			ep := costT(tws[k], p, px, py)
 			// found where predicted within the noise: nothing to correct
 			// (on a still picture the noise pulled corrections a quarter
 			// pixel this way and that)
 			if ep/float64((2*r+1)*(2*r+1)) <= TrackStill {
 				nvx[i], nvy[i], done[i] = vx, vy, true
+				if b.RangeMotion {
+					rbits += rmBits(0, 0, true)
+					prevCorr = false
+				}
 				continue
 			}
 			area := float64((2*r + 1) * (2*r + 1))
@@ -850,6 +899,11 @@ func (b *Blue) movePoints(lambda float64, st *BStats) (int, int) {
 			// small corrections did not pay and the points slipped)
 			if gain > min(lambda, blueMotionPrice)*float64(nbits)/8 {
 				vx, vy = px+float64(qx)/4, py+float64(qy)/4
+				if b.RangeMotion {
+					rbits += rmBits(qx, qy, true)
+					prevCorr = true
+					nbits = 0
+				}
 				bits += nbits
 				// counted: what the motion's bits go to
 				st.TrkSent++
@@ -881,9 +935,17 @@ func (b *Blue) movePoints(lambda float64, st *BStats) (int, int) {
 				last = k
 			}
 		}
+		if b.RangeMotion && !(vx != px || vy != py) {
+			rbits += rmBits(0, 0, true)
+			prevCorr = false
+		}
 		nvx[i], nvy[i], done[i] = vx, vy, true
 	}
-	bits += expGolomb(0) // the list's end
+	if b.RangeMotion {
+		bits += int(math.Ceil(rbits)) // a flag each: no list's end
+	} else {
+		bits += expGolomb(0) // the list's end
+	}
 	// the others: the tracking points' motions near them, by distance
 	for i := range b.pts {
 		p := &b.pts[i]
@@ -966,6 +1028,61 @@ func (b *Blue) movePoints(lambda float64, st *BStats) (int, int) {
 // TrackStill: a tracking point found where predicted within this mean
 // squared error a pixel sends no correction.
 var TrackStill = 9.0
+
+// motionModel: the range coder's adaptive probabilities for the motion's
+// corrections (kept frame to frame, both ends).
+type motionModel struct {
+	flag   [6]adaptBit
+	same   adaptBit
+	qx, qy adaptSym
+}
+
+// adaptBit: an adaptive binary model; bits: the ideal code length of v
+// (then learnt when taken).
+type adaptBit struct{ c [2]float64 }
+
+func (a *adaptBit) bits(v int, taken bool) float64 {
+	p := (a.c[v] + 0.5) / (a.c[0] + a.c[1] + 1)
+	if taken {
+		a.c[v]++
+		if a.c[0]+a.c[1] > 4096 {
+			a.c[0], a.c[1] = a.c[0]/2, a.c[1]/2
+		}
+	}
+	return -math.Log2(p)
+}
+
+// adaptSym: an adaptive model of a correction's part (quarters, -16..16;
+// farther: an escape and an exp-Golomb code).
+type adaptSym struct{ c [34]float64 }
+
+func (a *adaptSym) bits(v int, taken bool) float64 {
+	i, extra := v+16, 0
+	if v < -16 || v > 16 {
+		i, extra = 33, sgolomb(v)
+	}
+	var tot float64
+	for _, c := range a.c {
+		tot += c
+	}
+	p := (a.c[i] + 0.2) / (tot + 0.2*34)
+	if taken {
+		a.c[i]++
+		if tot > 4096 {
+			for j := range a.c {
+				a.c[j] /= 2
+			}
+		}
+	}
+	return -math.Log2(p) + float64(extra)
+}
+
+func b2i(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
 
 // blueMotionPrice: the price of a byte of motion at the most (q60's).
 const blueMotionPrice = 375.0

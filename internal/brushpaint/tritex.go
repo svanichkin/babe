@@ -17,6 +17,8 @@ type TriTex struct {
 	Tol    float64
 	NoFlat bool // the experiment's switch: no one-colour cuts
 	NoDead bool // the experiment's switch: no cache of the gone triangles' cuts
+	// ChromaHalf: a cut's colour (Cb, Cr) sent by 2x2 blocks, its luma by pixels
+	ChromaHalf bool
 	// NoInherit: the experiment's switch: a new triangle gets a cut sent
 	// (else it takes the picture the screen shows under it, nothing sent)
 	NoInherit bool
@@ -904,10 +906,49 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 				}
 				nc.in[i] = true
 				for k := 0; k < 3; k++ {
+					if k > 0 && tt.ChromaHalf {
+						break // the colour by 2x2 blocks below
+					}
 					pr := float64(shown[k][y*w+x])
 					r := int(math.Round((float64(src[k][y*w+x]) - pr) / qstep[k]))
 					bits += float64(sgolomb(r))
 					nc.v[k][i] = math.Max(0, math.Min(255, pr+float64(r)*qstep[k]))
+				}
+			}
+		}
+		// the colour (Cb, Cr) at half the resolution: a block of 2x2 frame
+		// pixels (its ones inside) one difference of the means, put on the
+		// screen's pixels there
+		if !flat && tt.ChromaHalf {
+			for by := y0 &^ 1; by <= y1; by += 2 {
+				for bx := x0 &^ 1; bx <= x1; bx += 2 {
+					var sf, sp [3]float64
+					m := 0
+					for y := max(by, y0); y <= min(by+1, y1); y++ {
+						for x := max(bx, x0); x <= min(bx+1, x1); x++ {
+							if nc.in[(y-y0)*nc.bw+x-x0] {
+								for k := 1; k < 3; k++ {
+									sf[k] += float64(src[k][y*w+x])
+									sp[k] += float64(shown[k][y*w+x])
+								}
+								m++
+							}
+						}
+					}
+					if m == 0 {
+						continue
+					}
+					for k := 1; k < 3; k++ {
+						r := int(math.Round((sf[k] - sp[k]) / float64(m) / qstep[k]))
+						bits += float64(sgolomb(r))
+						for y := max(by, y0); y <= min(by+1, y1); y++ {
+							for x := max(bx, x0); x <= min(bx+1, x1); x++ {
+								if i := (y-y0)*nc.bw + x - x0; nc.in[i] {
+									nc.v[k][i] = math.Max(0, math.Min(255, float64(shown[k][y*w+x])+float64(r)*qstep[k]))
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -1037,3 +1078,6 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 	tt.pic = out
 	return out
 }
+
+// Picture: the picture shown after the last frame (YCbCr planes).
+func (tt *TriTex) Picture() [3][]byte { return tt.pic }
