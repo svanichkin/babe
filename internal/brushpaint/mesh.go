@@ -57,6 +57,8 @@ const (
 	MarkFixed          // a new colour sent
 	MarkSplit          // new: a cell split
 	MarkRebuilt        // new or put home: its root square split afresh
+	MarkRefresh        // drawn again once the motion stopped (Blue's refresh)
+	MarkTrack          // a tracking point: its motion measured (Blue)
 )
 
 // Mark: a point and what it did this frame.

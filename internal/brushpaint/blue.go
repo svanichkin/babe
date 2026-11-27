@@ -25,6 +25,11 @@ type Blue struct {
 	LambdaMin float64
 	MaxB      int
 	Motion    bool
+	// RefreshLambda (0: none): once a motion stops, the blocks that moved
+	// and have stood still blueStill frames (their neighbours too) are drawn
+	// again at this price of a byte (denser, truer colours), once, until
+	// they move again (as split's and block's refresh).
+	RefreshLambda float64
 
 	w, h, bw, bh int
 	lvl          []int8
@@ -33,18 +38,37 @@ type Blue struct {
 	prevY        []float64
 	pw           []mweight
 	sup, supAt   []int32
+	supW         []float64 // each support entry's weight
 	started      bool
 	lastLambda   float64
 	madeAt       float64 // the least price the points were placed for
 	newMark      byte
+	// the blocks' motion: frames still, frames moving in a row, moved
+	// since their refresh, refreshed (held there until they move)
+	bstill, brun []uint16
+	rough, held  []bool
+	// kept from frame to frame, made again only where needed: the
+	// triangles (while no point comes or goes and none turns over), the
+	// blocks' detail (where the picture moved)
+	tri       [][3]int
+	triSign   float64
+	det       [][blueLevels]float64
+	lvlBefore []int8
+	// the anchor frame of the motion, the field applied since it, its age
+	anchorY      []float64
+	appX, appY   []float64
+	anchorAge    int
+	triangulated int
 }
 
 type bpoint struct {
-	x, y  float64
-	col   [3]float64
-	sp    float64 // the spacing it was made at
-	fixed bool    // the frame's border: never moves
-	mark  byte
+	x, y   float64
+	vx, vy float64 // its motion the frame before (both ends)
+	col    [3]float64
+	sp     float64 // the spacing it was made at
+	fixed  bool    // the frame's border: never moves
+	trk    bool    // a tracking point this frame
+	mark   byte
 }
 
 // BStats of a frame.
@@ -52,8 +76,21 @@ type BStats struct {
 	Bytes, Points, Fixed, Added, Dropped, Raised, Lowered int
 	MotionBytes, Moved                                    int
 	MapBits, NewBits, FixBits                             int
+	Refreshed                                             int // blocks drawn again after a motion
+	Rough, MovingBlocks                                   int // blocks waiting for a refresh; moving now
+	Triangulated                                          int // times the triangles were made again
 	Lambda, PSNR                                          float64
 }
+
+// blueMoveMean: a block moves when one of its 8 x 8s' luma differs from the
+// frame before by more than this a pixel on average; blueMoveRun: it is
+// rough once it has moved this many frames in a row; blueStill: refreshed
+// once it has stood still this many (as split video's).
+const (
+	blueMoveMean = 4
+	blueMoveRun  = 3
+	blueStill    = 3
+)
 
 const (
 	blueTile   = 64
@@ -146,7 +183,7 @@ func (b *Blue) colourNew(x, y int, nb *int) [3]float64 {
 func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 	blueOnce.Do(makeBlue)
 	if w != b.w || h != b.h {
-		*b = Blue{LambdaMin: b.LambdaMin, MaxB: b.MaxB, Motion: b.Motion, w: w, h: h}
+		*b = Blue{LambdaMin: b.LambdaMin, MaxB: b.MaxB, Motion: b.Motion, RefreshLambda: b.RefreshLambda, w: w, h: h}
 		b.bw, b.bh = (w+blueBlock-1)/blueBlock, (h+blueBlock-1)/blueBlock
 		for k := 0; k < 3; k++ {
 			b.t[k], b.sm[k], b.c[k] = make([]float64, w*h), make([]float64, w*h), make([]float64, w*h)
@@ -158,22 +195,18 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 		for i := range b.t[k] {
 			b.t[k][i] = float64(src[k][i])
 		}
+		// 3 x 3 means by an integral (whole numbers: the same sums)
+		ii := integral(b.t[k], w, h)
 		for y := 0; y < h; y++ {
+			y0, y1 := max(0, y-1), min(h-1, y+1)
 			for x := 0; x < w; x++ {
-				var s float64
-				n := 0
-				for yy := max(0, y-1); yy <= min(h-1, y+1); yy++ {
-					for xx := max(0, x-1); xx <= min(w-1, x+1); xx++ {
-						s += b.t[k][yy*w+xx]
-						n++
-					}
-				}
-				b.sm[k][y*w+x] = s / float64(n)
+				x0, x1 := max(0, x-1), min(w-1, x+1)
+				b.sm[k][y*w+x] = rectSum(ii, w, h, x0, y0, x1, y1) / float64((x1-x0+1)*(y1-y0+1))
 			}
 		}
 	}
 	for i := range b.pts {
-		b.pts[i].mark = MarkStill
+		b.pts[i].mark, b.pts[i].trk = MarkStill, false
 	}
 	// another quality: the points placed afresh for it (they only ever
 	// get denser by themselves)
@@ -189,6 +222,8 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 	lmin := max(0.5, b.LambdaMin)
 	if !b.started {
 		b.lvl = make([]int8, b.bw*b.bh)
+		b.bstill, b.brun = make([]uint16, b.bw*b.bh), make([]uint16, b.bw*b.bh)
+		b.rough, b.held = make([]bool, b.bw*b.bh), make([]bool, b.bw*b.bh)
 		b.pts = b.pts[:0]
 		for k := 0; k < 3; k++ {
 			clear(b.c[k])
@@ -217,44 +252,89 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 			addFixed(0, y)
 			addFixed(w-1, y)
 		}
+		b.tri = nil
+		b.detail(nil)
 		copy(b.lvl, b.levels(lmin, 1))
 		st.MapBits += 3 * len(b.lvl)
 		nb += 3 * len(b.lvl)
 		b.started = true
 		b.madeAt = b.LambdaMin
 	} else if b.Motion {
-		fx, fy, fnx, fny, mb := subField(b.t[0], b.prevY, w, h)
-		moved := 0
-		for n := range fx {
-			if fx[n] != 0 || fy[n] != 0 {
-				moved++
+		var mbits int
+		st.Moved, mbits = b.movePoints(lambda)
+		st.MotionBytes = (mbits + 7) / 8
+		nb += mbits
+	}
+	// the blocks' motion (the camera's frame against the one before), and
+	// the refresh: the rough ones still long enough, their neighbours too
+	var refresh []bool
+	var mv []bool // the blocks moving now (nil: the first frame)
+	if st.MapBits == 0 {
+		anyMoving := false
+		mv = make([]bool, b.bw*b.bh)
+		for by := 0; by < b.bh; by++ {
+			for bx := 0; bx < b.bw; bx++ {
+				i := by*b.bw + bx
+				for sy := by * blueBlock; sy < min(h, (by+1)*blueBlock) && !mv[i]; sy += 8 {
+					for sx := bx * blueBlock; sx < min(w, (bx+1)*blueBlock) && !mv[i]; sx += 8 {
+						var sum float64
+						n := 0
+						for y := sy; y < min(h, sy+8); y++ {
+							for x := sx; x < min(w, sx+8); x++ {
+								sum += math.Abs(b.t[0][y*w+x] - b.prevY[y*w+x])
+								n++
+							}
+						}
+						mv[i] = sum > blueMoveMean*float64(n)
+					}
+				}
+				if mv[i] {
+					st.MovingBlocks++
+					anyMoving = true
+					b.bstill[i], b.held[i] = 0, false
+					if b.brun[i] < 1<<15 {
+						b.brun[i]++
+					}
+					b.rough[i] = b.rough[i] || b.brun[i] >= blueMoveRun
+				} else {
+					b.brun[i] = 0
+					if b.bstill[i] < 1<<15 {
+						b.bstill[i]++
+					}
+				}
 			}
 		}
-		st.MotionBytes, st.Moved = mb, moved
-		if moved > 0 {
-			for i := range b.pts {
-				p := &b.pts[i]
-				if p.fixed {
-					continue
-				}
-				dx, dy := fieldAtF(fx, fy, fnx, fny, p.x, p.y)
-				if math.Abs(dx) > 0.25 || math.Abs(dy) > 0.25 {
-					p.mark = MarkMoved
-				}
-				p.x, p.y = p.x+dx, p.y+dy
+		_ = anyMoving
+		for _, r := range b.rough {
+			if r {
+				st.Rough++
 			}
-			// the density map moves too: a block takes the level of where
-			// its centre came from
-			old := append([]int8(nil), b.lvl...)
-			for by := 0; by < b.bh; by++ {
-				for bx := 0; bx < b.bw; bx++ {
-					cx, cy := float64(bx*blueBlock+blueBlock/2), float64(by*blueBlock+blueBlock/2)
-					dx, dy := fieldAtF(fx, fy, fnx, fny, cx, cy)
-					b.lvl[by*b.bw+bx] = old[b.blockOf(cx-dx, cy-dy)]
+		}
+		if b.RefreshLambda > 0 && b.RefreshLambda < lmin {
+			// local: a rough block whose neighbours too have stood still
+			// long enough (the head stopped, a hand elsewhere may move)
+			calm := func(i int) bool {
+				bx, by := i%b.bw, i/b.bw
+				for y := max(0, by-1); y <= min(b.bh-1, by+1); y++ {
+					for x := max(0, bx-1); x <= min(b.bw-1, bx+1); x++ {
+						if b.bstill[y*b.bw+x] < blueStill {
+							return false
+						}
+					}
+				}
+				return true
+			}
+			for i := range b.rough {
+				if b.rough[i] && calm(i) {
+					if refresh == nil {
+						refresh = make([]bool, len(b.rough))
+					}
+					refresh[i] = true
+					b.rough[i], b.held[i] = false, true
+					st.Refreshed++
 				}
 			}
 		}
-		nb += 8 * st.MotionBytes
 	}
 	copy(b.prevY, b.t[0])
 	b.newMark = MarkSplit
@@ -262,7 +342,24 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 		// the density follows the frame's detail both ways: up to what the
 		// price asks for, down only once it asks for less even at half the
 		// price (no back and forth); the changed blocks sent
+		b.detail(b.grow1(mv)) // the detail anew where the picture moved
+		b.lvlBefore = append(b.lvlBefore[:0], b.lvl...)
 		up, keep := b.levels(lmin, 1), b.levels(lmin, 0.5)
+		if refresh != nil {
+			// a refreshed block: as dense as the refresh's price asks; held
+			// there (not lowered) until it moves
+			upR := b.levels(b.RefreshLambda, 1)
+			for i, r := range refresh {
+				if r {
+					up[i] = max(up[i], upR[i])
+				}
+			}
+		}
+		for i, hd := range b.held {
+			if hd {
+				keep[i] = max(keep[i], b.lvl[i], up[i])
+			}
+		}
 		last := -1
 		for i, l := range b.lvl {
 			nl := l
@@ -293,13 +390,52 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 			}
 		}
 	}
-	st.Dropped += b.drop()
-	b.geometry()
-	st.Added += b.add(&nb, &st)
-	b.geometry()
-	b.fix(&st, &nb, lambda, lmin)
+	// where gaps may be: blocks a point moved in or was dropped from, or
+	// whose density changed (both ends; nil: everywhere)
+	var gaps []bool
+	if mv != nil {
+		gaps = make([]bool, b.bw*b.bh)
+		for _, p := range b.pts {
+			if p.mark == MarkMoved {
+				gaps[b.blockOf(p.x, p.y)] = true
+			}
+		}
+	}
+	gone := b.drop()
+	st.Dropped += len(gone)
+	if gaps != nil {
+		for _, q := range gone {
+			gaps[b.blockOf(q.x, q.y)] = true
+		}
+		for i := range b.lvl {
+			if b.lvl[i] != b.lvlBefore[i] {
+				gaps[i] = true
+			}
+		}
+		gaps = b.grow1(gaps)
+	}
+	b.geometry(len(gone) > 0)
+	added := b.add(&nb, &st, gaps)
+	st.Added += added
+	if added > 0 {
+		b.geometry(true)
+	}
+	b.fix(&st, &nb, lambda, lmin, nil)
+	if refresh != nil {
+		// the refreshed blocks' points: new ones marked, colours made truer
+		// at the refresh's price
+		for i := range b.pts {
+			if p := &b.pts[i]; p.mark == MarkSplit && refresh[b.blockOf(p.x, p.y)] {
+				p.mark = MarkRefresh
+			}
+		}
+		keepL := b.lastLambda
+		b.fix(&st, &nb, lmin/2, b.RefreshLambda, refresh)
+		b.lastLambda = keepL
+	}
 	st.Bytes = (nb + 7) / 8
 	st.Points = len(b.pts)
+	st.Triangulated, b.triangulated = b.triangulated, 0
 	var out [3][]byte
 	for k := 0; k < 3; k++ {
 		out[k] = make([]byte, w*h)
@@ -321,29 +457,7 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 // spacing) no longer pays for the points a level more (margin: the price's
 // share asked).
 func (b *Blue) levels(lambda, margin float64) []int8 {
-	w, h := b.w, b.h
-	var ii [3][]float64
-	for k := 0; k < 3; k++ {
-		ii[k] = integral(b.t[k], w, h)
-	}
-	// the detail at each level, per block
-	det := make([][blueLevels]float64, b.bw*b.bh)
-	for l := int8(0); l < blueLevels; l++ {
-		r := max(1, int(math.Round(blueSpacing(l)/2)))
-		for y := 0; y < h; y++ {
-			for x := 0; x < w; x++ {
-				o := y*w + x
-				x0, y0, x1, y1 := max(0, x-r), max(0, y-r), min(w-1, x+r), min(h-1, y+r)
-				n := float64((x1 - x0 + 1) * (y1 - y0 + 1))
-				var e float64
-				for k := 0; k < 3; k++ {
-					d := b.t[k][o] - rectSum(ii[k], w, h, x0, y0, x1, y1)/n
-					e += wt[k] * d * d
-				}
-				det[(y/blueBlock)*b.bw+x/blueBlock][l] += e
-			}
-		}
-	}
+	det := b.det
 	out := make([]int8, b.bw*b.bh)
 	for i := range out {
 		l := int8(0)
@@ -359,6 +473,324 @@ func (b *Blue) levels(lambda, margin float64) []int8 {
 	}
 	return out
 }
+
+// detail: the blocks' detail at each level (the frame's error against its
+// own box mean over the level's spacing), made again for the blocks redo
+// marks (nil: all).
+func (b *Blue) detail(redo []bool) {
+	w, h := b.w, b.h
+	if len(b.det) != b.bw*b.bh {
+		b.det = make([][blueLevels]float64, b.bw*b.bh)
+		redo = nil
+	}
+	var ii [3][]float64
+	for k := 0; k < 3; k++ {
+		ii[k] = integral(b.t[k], w, h)
+	}
+	for bi := range b.det {
+		if redo != nil && !redo[bi] {
+			continue
+		}
+		b.det[bi] = [blueLevels]float64{}
+		bx, by := bi%b.bw, bi/b.bw
+		for l := int8(0); l < blueLevels; l++ {
+			r := max(1, int(math.Round(blueSpacing(l)/2)))
+			var e float64
+			for y := by * blueBlock; y < min(h, (by+1)*blueBlock); y++ {
+				for x := bx * blueBlock; x < min(w, (bx+1)*blueBlock); x++ {
+					o := y*w + x
+					x0, y0, x1, y1 := max(0, x-r), max(0, y-r), min(w-1, x+r), min(h-1, y+r)
+					n := float64((x1 - x0 + 1) * (y1 - y0 + 1))
+					for k := 0; k < 3; k++ {
+						d := b.t[k][o] - rectSum(ii[k], w, h, x0, y0, x1, y1)/n
+						e += wt[k] * d * d
+					}
+				}
+			}
+			b.det[bi][l] = e
+		}
+	}
+}
+
+// grow1: a block mask grown by a block each way.
+func (b *Blue) grow1(m []bool) []bool {
+	out := make([]bool, len(m))
+	for i, v := range m {
+		if !v {
+			continue
+		}
+		bx, by := i%b.bw, i/b.bw
+		for y := max(0, by-1); y <= min(b.bh-1, by+1); y++ {
+			for x := max(0, bx-1); x <= min(b.bw-1, bx+1); x++ {
+				out[y*b.bw+x] = true
+			}
+		}
+	}
+	return out
+}
+
+// movePoints: the points move with the picture, measured where it can be
+// seen. Both ends choose the tracking points from the canvas (a point with
+// detail every way around: the least eigenvalue of the structure tensor of
+// the canvas's luma in a 15 x 15 window over trackMin; the clearest first,
+// none within trackGap of another): the coder measures their motion (the
+// frame before's camera against this one's, a 17 x 17 window, whole pixels
+// near its motion before then quarters) and sends it as the difference from
+// the median of the tracking neighbours' already sent (within trackReach),
+// or else from its own motion before, where the error it takes away pays
+// for its bits (counted MoveLife times: it goes on for the frames after).
+// Every other point measures nothing and costs nothing: it takes the
+// tracking points' motions near it blended by distance (within trackReach),
+// or else goes on as it went. Returns the points moved and the bits.
+func (b *Blue) movePoints(lambda float64) (int, int) {
+	w, h := b.w, b.h
+	n := len(b.pts)
+	fw, fh := float64(w-1), float64(h-1)
+	at := func(pl []float64, x, y float64) float64 {
+		if x < 0 {
+			x = 0
+		} else if x > fw {
+			x = fw
+		}
+		if y < 0 {
+			y = 0
+		} else if y > fh {
+			y = fh
+		}
+		x0, y0 := int(x), int(y)
+		x1, y1 := x0+1, y0+1
+		if x1 > w-1 {
+			x1 = w - 1
+		}
+		if y1 > h-1 {
+			y1 = h - 1
+		}
+		fx, fy := x-float64(x0), y-float64(y0)
+		return (1-fy)*((1-fx)*pl[y0*w+x0]+fx*pl[y0*w+x1]) + fy*((1-fx)*pl[y1*w+x0]+fx*pl[y1*w+x1])
+	}
+	// the tracking points: by the canvas (both ends have it)
+	type cand struct {
+		i int
+		e float64
+	}
+	var cs []cand
+	for i, p := range b.pts {
+		if p.fixed {
+			continue
+		}
+		cx, cy := int(math.Round(p.x)), int(math.Round(p.y))
+		var gxx, gyy, gxy float64
+		for y := max(1, cy-7); y <= min(h-2, cy+7); y++ {
+			for x := max(1, cx-7); x <= min(w-2, cx+7); x++ {
+				o := y*w + x
+				gx := b.c[0][o+1] - b.c[0][o-1]
+				gy := b.c[0][o+w] - b.c[0][o-w]
+				gxx, gyy, gxy = gxx+gx*gx, gyy+gy*gy, gxy+gx*gy
+			}
+		}
+		tr, det := gxx+gyy, gxx*gyy-gxy*gxy
+		emin := tr/2 - math.Sqrt(math.Max(0, tr*tr/4-det))
+		if emin/225 > trackMin {
+			cs = append(cs, cand{i, emin})
+		}
+	}
+	sort.SliceStable(cs, func(a, c int) bool { return cs[a].e > cs[c].e })
+	cell := func(x, y float64) [2]int { return [2]int{int(x) / 16, int(y) / 16} }
+	tgrid := map[[2]int][]int{}
+	near := func(x, y, r float64, f func(j int)) {
+		c := cell(x, y)
+		k := int(math.Ceil(r / 16))
+		for dy := -k; dy <= k; dy++ {
+			for dx := -k; dx <= k; dx++ {
+				for _, j := range tgrid[[2]int{c[0] + dx, c[1] + dy}] {
+					if math.Hypot(b.pts[j].x-x, b.pts[j].y-y) < r {
+						f(j)
+					}
+				}
+			}
+		}
+	}
+	var trk []int
+	isTrk := make([]bool, n)
+	for _, c := range cs {
+		p := b.pts[c.i]
+		close := false
+		near(p.x, p.y, trackGap, func(int) { close = true })
+		if close {
+			continue
+		}
+		isTrk[c.i] = true
+		trk = append(trk, c.i)
+		k := cell(p.x, p.y)
+		tgrid[k] = append(tgrid[k], c.i)
+	}
+	sort.Ints(trk) // sent in the points' order
+	cost := func(p *bpoint, r int, dx, dy float64, step int) float64 {
+		var s float64
+		for j := -r; j <= r; j += step {
+			for i := -r; i <= r; i += step {
+				x, y := p.x+float64(i), p.y+float64(j)
+				d := at(b.t[0], x+dx, y+dy) - at(b.prevY, x, y)
+				s += d * d
+			}
+		}
+		return s
+	}
+	// the coder: each tracking point's motion (in parallel)
+	const r = 8
+	best := make([][2]float64, len(trk))
+	bestE := make([]float64, len(trk))
+	parallel(len(trk), func(k int) {
+		p := &b.pts[trk[k]]
+		// the frame before's window, once; this frame's around the start,
+		// once for every whole-pixel shift (the same samples as cost)
+		const side, reach = 2*r + 1, 4
+		var pw [side * side]float64
+		for j := -r; j <= r; j++ {
+			for i := -r; i <= r; i++ {
+				pw[(j+r)*side+i+r] = at(b.prevY, p.x+float64(i), p.y+float64(j))
+			}
+		}
+		costAt := func(x0, y0 float64, patch []float64, ps int, step int) float64 {
+			var s float64
+			for j := -r; j <= r; j += step {
+				for i := -r; i <= r; i += step {
+					var c float64
+					if patch != nil {
+						c = patch[(j+r+int(y0))*ps+i+r+int(x0)]
+					} else {
+						c = at(b.t[0], p.x+float64(i)+x0, p.y+float64(j)+y0)
+					}
+					d := c - pw[(j+r)*side+i+r]
+					s += d * d
+				}
+			}
+			return s
+		}
+		bx, by := p.vx, p.vy
+		be := costAt(bx, by, nil, 0, 2)
+		if z := costAt(0, 0, nil, 0, 2); z < be {
+			bx, by, be = 0, 0, z
+		}
+		cx, cy := bx, by
+		const ps = side + 2*reach
+		var patch [ps * ps]float64
+		for j := 0; j < ps; j++ {
+			for i := 0; i < ps; i++ {
+				patch[j*ps+i] = at(b.t[0], p.x+cx+float64(i-r-reach), p.y+cy+float64(j-r-reach))
+			}
+		}
+		for dy := -reach; dy <= reach; dy++ {
+			for dx := -reach; dx <= reach; dx++ {
+				if e := costAt(float64(dx+reach), float64(dy+reach), patch[:], ps, 2); e < be {
+					bx, by, be = cx+float64(dx), cy+float64(dy), e
+				}
+			}
+		}
+		be = costAt(bx, by, nil, 0, 1)
+		cx, cy = bx, by
+		for dy := -3; dy <= 3; dy++ {
+			for dx := -3; dx <= 3; dx++ {
+				if dx == 0 && dy == 0 {
+					continue
+				}
+				x, y := cx+float64(dx)/4, cy+float64(dy)/4
+				if e := costAt(x, y, nil, 0, 1); e < be {
+					bx, by, be = x, y, e
+				}
+			}
+		}
+		best[k], bestE[k] = [2]float64{bx, by}, be
+	})
+	// in order: the prediction, the difference sent where it pays
+	nvx, nvy := make([]float64, n), make([]float64, n)
+	done := make([]bool, n)
+	bits, last := 1, -1
+	med := func(v []float64) float64 {
+		sort.Float64s(v)
+		return v[len(v)/2]
+	}
+	for k, i := range trk {
+		p := &b.pts[i]
+		var xs, ys []float64
+		near(p.x, p.y, trackReach, func(j int) {
+			if done[j] {
+				xs, ys = append(xs, nvx[j]), append(ys, nvy[j])
+			}
+		})
+		px, py := p.vx, p.vy
+		if len(xs) > 0 {
+			px, py = med(xs), med(ys)
+		}
+		vx, vy := px, py
+		qx, qy := int(math.Round((best[k][0]-px)*4)), int(math.Round((best[k][1]-py)*4))
+		if qx != 0 || qy != 0 {
+			nbits := expGolomb(uint(k-last-1)) + sgolomb(qx) + sgolomb(qy)
+			ep := cost(p, r, px, py, 1)
+			area := float64((2*r + 1) * (2*r + 1))
+			// the area that takes this motion: the frame's share of a
+			// tracking point
+			share := float64(w*h) / float64(len(trk))
+			gain := (ep - bestE[k]) * share / area * MoveLife
+			if gain > lambda*float64(nbits)/8 {
+				vx, vy = px+float64(qx)/4, py+float64(qy)/4
+				bits += nbits
+				last = k
+			}
+		}
+		nvx[i], nvy[i], done[i] = vx, vy, true
+	}
+	bits += expGolomb(0) // the list's end
+	// the others: the tracking points' motions near them, by distance
+	for i := range b.pts {
+		p := &b.pts[i]
+		if p.fixed || isTrk[i] {
+			continue
+		}
+		var sw, sx, sy float64
+		near(p.x, p.y, trackReach, func(j int) {
+			d := math.Hypot(b.pts[j].x-p.x, b.pts[j].y-p.y)
+			wv := 1 / (1 + d*d)
+			sw, sx, sy = sw+wv, sx+wv*nvx[j], sy+wv*nvy[j]
+		})
+		if sw > 0 {
+			nvx[i], nvy[i] = math.Round(sx/sw*4)/4, math.Round(sy/sw*4)/4
+		} else {
+			nvx[i], nvy[i] = p.vx, p.vy
+		}
+	}
+	moved := 0
+	for i := range b.pts {
+		p := &b.pts[i]
+		if p.fixed {
+			continue
+		}
+		p.vx, p.vy = nvx[i], nvy[i]
+		if p.vx != 0 || p.vy != 0 {
+			p.x, p.y = p.x+p.vx, p.y+p.vy
+			p.mark = MarkMoved
+			moved++
+		}
+	}
+	for _, i := range trk {
+		b.pts[i].trk = true
+	}
+	return moved, bits
+}
+
+// trackMin: a tracking point's least structure eigenvalue a pixel (the
+// canvas's luma gradient squared); trackGap: none within this of another;
+// trackReach: the tracking points a point takes its motion from.
+const (
+	trackMin   = 40.0
+	trackGap   = 12.0
+	trackReach = 48.0
+)
+
+// MoveLife: a motion found keeps the points right for the frames after
+// (they go on by themselves), not this frame alone: its gain counted so
+// many times.
+var MoveLife = 1.0
 
 // grid: kept points by 4-pixel cells, for the near checks.
 type bgrid struct {
@@ -393,15 +825,15 @@ func (g *bgrid) near(pts []bpoint, x, y, r float64) bool {
 
 // drop: points out of the frame, or within half their spacing of an older
 // one, go (both ends, nothing sent).
-func (b *Blue) drop() int {
+func (b *Blue) drop() []bpoint {
 	g := newGrid(b.w, b.h)
 	kept := b.pts[:0]
-	dropped := 0
+	var gone []bpoint
 	for _, p := range b.pts {
 		if !p.fixed {
 			if p.x < 0 || p.y < 0 || p.x > float64(b.w-1) || p.y > float64(b.h-1) ||
 				g.near(kept, p.x, p.y, 0.5*p.sp) {
-				dropped++
+				gone = append(gone, p)
 				continue
 			}
 		}
@@ -409,12 +841,12 @@ func (b *Blue) drop() int {
 		g.cell[g.at(p.x, p.y)] = append(g.cell[g.at(p.x, p.y)], int32(len(kept)-1))
 	}
 	b.pts = kept
-	return dropped
+	return gone
 }
 
 // add: the mask's points of each block where no point is within 0.7 of
 // the block's spacing (both ends), their colours sent.
-func (b *Blue) add(nb *int, st *BStats) int {
+func (b *Blue) add(nb *int, st *BStats, only []bool) int {
 	g := newGrid(b.w, b.h)
 	for i, p := range b.pts {
 		g.cell[g.at(p.x, p.y)] = append(g.cell[g.at(p.x, p.y)], int32(i))
@@ -423,6 +855,9 @@ func (b *Blue) add(nb *int, st *BStats) int {
 	before := *nb
 	for by := 0; by < b.bh; by++ {
 		for bx := 0; bx < b.bw; bx++ {
+			if only != nil && !only[by*b.bw+bx] {
+				continue
+			}
 			for y := by * blueBlock; y < min(b.h, (by+1)*blueBlock); y++ {
 				for x := bx * blueBlock; x < min(b.w, (bx+1)*blueBlock); x++ {
 					sp := b.spacingAt(float64(x), float64(y))
@@ -443,42 +878,79 @@ func (b *Blue) add(nb *int, st *BStats) int {
 
 // geometry: the points' triangles (Delaunay), each pixel's three points and
 // weights, the canvas made; a pixel no triangle covers keeps its colour.
-func (b *Blue) geometry() {
+func (b *Blue) geometry(rebuild bool) {
 	w, h := b.w, b.h
 	ps := make([]point, len(b.pts))
 	for i, p := range b.pts {
 		ps[i] = point{p.x, p.y}
 	}
-	tri := delaunay(ps, float64(w), float64(h))
-	for i := range b.pw {
-		b.pw[i].n = 0
-	}
-	for _, t := range tri {
-		a, c1, c2 := ps[t[0]], ps[t[1]], ps[t[2]]
-		d := (c1.x-a.x)*(c2.y-a.y) - (c1.y-a.y)*(c2.x-a.x)
-		if math.Abs(d) < 1e-9 {
-			continue
-		}
-		x0, x1 := max(0, int(math.Floor(min(a.x, c1.x, c2.x)))), min(w-1, int(math.Ceil(max(a.x, c1.x, c2.x))))
-		y0, y1 := max(0, int(math.Floor(min(a.y, c1.y, c2.y)))), min(h-1, int(math.Ceil(max(a.y, c1.y, c2.y))))
-		for y := y0; y <= y1; y++ {
-			fy := float64(y)
-			for x := x0; x <= x1; x++ {
-				o := y*w + x
-				if b.pw[o].n > 0 {
-					continue
-				}
-				fx := float64(x)
-				la := ((c1.x-fx)*(c2.y-fy) - (c1.y-fy)*(c2.x-fx)) / d
-				lb := ((c2.x-fx)*(a.y-fy) - (c2.y-fy)*(a.x-fx)) / d
-				lc := 1 - la - lb
-				if la < -1e-6 || lb < -1e-6 || lc < -1e-6 {
-					continue
-				}
-				b.pw[o] = mweight{n: 3, p: [6]int32{int32(t[0]), int32(t[1]), int32(t[2])}, w: [6]float32{float32(la), float32(lb), float32(lc)}}
+	// the triangles kept while no point came or went and none turned over
+	// (the points only moved); else made again (Delaunay)
+	if !rebuild && b.tri != nil {
+		for _, t := range b.tri {
+			a, c1, c2 := ps[t[0]], ps[t[1]], ps[t[2]]
+			if ((c1.x-a.x)*(c2.y-a.y)-(c1.y-a.y)*(c2.x-a.x))*b.triSign <= 1e-9 {
+				rebuild = true
+				break
 			}
 		}
 	}
+	if rebuild || b.tri == nil {
+		b.triangulated++
+		b.tri = delaunay(ps, float64(w), float64(h))
+		b.triSign = 0
+		for _, t := range b.tri {
+			a, c1, c2 := ps[t[0]], ps[t[1]], ps[t[2]]
+			if d := (c1.x-a.x)*(c2.y-a.y) - (c1.y-a.y)*(c2.x-a.x); math.Abs(d) > 1e-9 {
+				b.triSign = math.Copysign(1, d)
+				break
+			}
+		}
+	}
+	tri := b.tri
+	// the triangles drawn by bands of rows in parallel: in a band they come
+	// in the same order (who takes a pixel the same as one after another)
+	const bands = 16 // parallel runs 16 and more on all cores
+	parallel(bands, func(band int) {
+		ry0, ry1 := band*h/bands, (band+1)*h/bands-1
+		for i := ry0 * w; i < (ry1+1)*w; i++ {
+			b.pw[i].n = 0
+		}
+		for _, t := range tri {
+			a, c1, c2 := ps[t[0]], ps[t[1]], ps[t[2]]
+			y0, y1 := max(ry0, int(math.Floor(min(a.y, c1.y, c2.y)))), min(ry1, int(math.Ceil(max(a.y, c1.y, c2.y))))
+			if y0 > y1 {
+				continue
+			}
+			d := (c1.x-a.x)*(c2.y-a.y) - (c1.y-a.y)*(c2.x-a.x)
+			if math.Abs(d) < 1e-9 {
+				continue
+			}
+			x0, x1 := max(0, int(math.Floor(min(a.x, c1.x, c2.x)))), min(w-1, int(math.Ceil(max(a.x, c1.x, c2.x))))
+			// the weights as planes in x, y (once a triangle)
+			id := 1 / d
+			la0, lax, lay := (c1.x*c2.y-c1.y*c2.x)*id, (c1.y-c2.y)*id, (c2.x-c1.x)*id
+			lb0, lbx, lby := (c2.x*a.y-c2.y*a.x)*id, (c2.y-a.y)*id, (a.x-c2.x)*id
+			for y := y0; y <= y1; y++ {
+				fy := float64(y)
+				ra, rb := la0+lay*fy, lb0+lby*fy
+				for x := x0; x <= x1; x++ {
+					o := y*w + x
+					if b.pw[o].n > 0 {
+						continue
+					}
+					fx := float64(x)
+					la := ra + lax*fx
+					lb := rb + lbx*fx
+					lc := 1 - la - lb
+					if la < -1e-6 || lb < -1e-6 || lc < -1e-6 {
+						continue
+					}
+					b.pw[o] = mweight{n: 3, p: [6]int32{int32(t[0]), int32(t[1]), int32(t[2])}, w: [6]float32{float32(la), float32(lb), float32(lc)}}
+				}
+			}
+		}
+	})
 	n := len(b.pts)
 	b.supAt = append(b.supAt[:0], make([]int32, n+1)...)
 	for _, pw := range b.pw {
@@ -490,26 +962,30 @@ func (b *Blue) geometry() {
 		b.supAt[i+1] += b.supAt[i]
 	}
 	b.sup = append(b.sup[:0], make([]int32, b.supAt[n])...)
+	b.supW = append(b.supW[:0], make([]float64, b.supAt[n])...)
 	fill := append([]int32(nil), b.supAt[:n]...)
 	for o, pw := range b.pw {
 		for e := int8(0); e < pw.n; e++ {
 			b.sup[fill[pw.p[e]]] = int32(o)
+			b.supW[fill[pw.p[e]]] = float64(pw.w[e])
 			fill[pw.p[e]]++
 		}
 	}
-	for o := range b.pw {
-		pw := &b.pw[o]
-		if pw.n == 0 {
-			continue
-		}
-		for k := 0; k < 3; k++ {
-			var s float64
-			for e := int8(0); e < pw.n; e++ {
-				s += float64(pw.w[e]) * b.pts[pw.p[e]].col[k]
+	parallel(bands, func(band int) {
+		for o := band * h / bands * w; o < (band+1)*h/bands*w; o++ {
+			pw := &b.pw[o]
+			if pw.n == 0 {
+				continue
 			}
-			b.c[k][o] = s
+			for k := 0; k < 3; k++ {
+				var s float64
+				for e := int8(0); e < pw.n; e++ {
+					s += float64(pw.w[e]) * b.pts[pw.p[e]].col[k]
+				}
+				b.c[k][o] = s
+			}
 		}
-	}
+	})
 }
 
 func (b *Blue) weight(o int, p int32) float64 {
@@ -525,10 +1001,30 @@ func (b *Blue) weight(o int, p int32) float64 {
 // fix: rounds with the price of a byte halving to lmin: points' colours
 // (each its best change over its pixels, kept where worth its bits), then
 // blocks whose error would pay for the points a level more get raised.
-func (b *Blue) fix(st *BStats, nb *int, lambda, lmin float64) {
+func (b *Blue) fix(st *BStats, nb *int, lambda, lmin float64, only []bool) {
 	maxBits := 8 * b.MaxB
 	if maxBits <= 0 {
 		maxBits = math.MaxInt32
+	}
+	n := len(b.pts)
+	// each point's best change, kept across the rounds until something
+	// under it changes (it or a neighbour by the triangles gets a colour):
+	// the same choices, the sums made again only there
+	type best struct {
+		ok   bool
+		skip bool // nothing to change
+		lv   [3]int
+		g    float64
+		cb   int
+	}
+	cache := make([]best, n)
+	nbr := make([][]int32, n)
+	for _, t := range b.tri {
+		for e := 0; e < 3; e++ {
+			a, c := t[e], t[(e+1)%3]
+			nbr[a] = append(nbr[a], int32(c))
+			nbr[c] = append(nbr[c], int32(a))
+		}
 	}
 	for ; lambda >= lmin && *nb < maxBits; lambda /= 2 {
 		st.Lambda = lambda
@@ -537,50 +1033,65 @@ func (b *Blue) fix(st *BStats, nb *int, lambda, lmin float64) {
 			if *nb >= maxBits {
 				break
 			}
-			var s1 [3]float64
-			var s2 float64
-			for _, o32 := range b.sup[b.supAt[p]:b.supAt[p+1]] {
-				o := int(o32)
-				wv := b.weight(o, int32(p))
-				s2 += wv * wv
-				for k := 0; k < 3; k++ {
-					s1[k] += wv * (b.t[k][o] - b.c[k][o])
+			if only != nil && !only[b.blockOf(b.pts[p].x, b.pts[p].y)] {
+				continue
+			}
+			cp := &cache[p]
+			if !cp.ok {
+				*cp = best{ok: true}
+				var s1 [3]float64
+				var s2 float64
+				ws := b.supW[b.supAt[p]:b.supAt[p+1]]
+				for e, o32 := range b.sup[b.supAt[p]:b.supAt[p+1]] {
+					o := int(o32)
+					wv := ws[e]
+					s2 += wv * wv
+					for k := 0; k < 3; k++ {
+						s1[k] += wv * (b.t[k][o] - b.c[k][o])
+					}
 				}
+				if s2 < 1e-9 {
+					cp.skip = true
+					continue
+				}
+				col := b.pts[p].col
+				for k := 0; k < 3; k++ {
+					nc := math.Min(255, math.Max(0, col[k]+s1[k]/s2))
+					nc = colStep[k] * math.Round(nc/colStep[k])
+					dd := nc - col[k]
+					cp.lv[k] = int(math.Round(dd / colStep[k]))
+					cp.g += wt[k] * (2*dd*s1[k] - dd*dd*s2)
+					cp.cb += sgolomb(cp.lv[k])
+				}
+				cp.skip = cp.lv == [3]int{}
 			}
-			if s2 < 1e-9 {
+			if cp.skip {
 				continue
 			}
-			var g float64
-			var lv [3]int
-			cb := 0
-			col := b.pts[p].col
-			for k := 0; k < 3; k++ {
-				nc := math.Min(255, math.Max(0, col[k]+s1[k]/s2))
-				nc = colStep[k] * math.Round(nc/colStep[k])
-				dd := nc - col[k]
-				lv[k] = int(math.Round(dd / colStep[k]))
-				g += wt[k] * (2*dd*s1[k] - dd*dd*s2)
-				cb += sgolomb(lv[k])
-			}
-			if lv == [3]int{} {
-				continue
-			}
-			bits := expGolomb(uint(p-last-1)) + cb
-			if g <= lambda*float64(bits)/8 {
+			lv := cp.lv
+			bits := expGolomb(uint(p-last-1)) + cp.cb
+			if cp.g <= lambda*float64(bits)/8 {
 				continue
 			}
 			for k := 0; k < 3; k++ {
 				b.pts[p].col[k] += float64(lv[k]) * colStep[k]
 			}
-			if b.pts[p].mark < MarkFixed {
+			if only != nil {
+				b.pts[p].mark = MarkRefresh
+			} else if b.pts[p].mark < MarkFixed {
 				b.pts[p].mark = MarkFixed
 			}
-			for _, o32 := range b.sup[b.supAt[p]:b.supAt[p+1]] {
+			ws := b.supW[b.supAt[p]:b.supAt[p+1]]
+			for e, o32 := range b.sup[b.supAt[p]:b.supAt[p+1]] {
 				o := int(o32)
-				wv := b.weight(o, int32(p))
+				wv := ws[e]
 				for k := 0; k < 3; k++ {
 					b.c[k][o] += wv * float64(lv[k]) * colStep[k]
 				}
+			}
+			cp.ok = false
+			for _, j := range nbr[p] {
+				cache[j].ok = false
 			}
 			*nb += bits
 			st.FixBits += bits
@@ -599,7 +1110,11 @@ func (b *Blue) fix(st *BStats, nb *int, lambda, lmin float64) {
 func (b *Blue) Marks() []Mark {
 	out := make([]Mark, len(b.pts))
 	for i, p := range b.pts {
-		out[i] = Mark{p.x, p.y, p.mark}
+		k := p.mark
+		if p.trk {
+			k = MarkTrack
+		}
+		out[i] = Mark{p.x, p.y, k}
 	}
 	return out
 }
