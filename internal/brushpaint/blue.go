@@ -52,6 +52,11 @@ type Blue struct {
 	// blocks' detail (where the picture moved)
 	tri       [][3]int
 	triSign   float64
+	mesh      *tmesh
+	inMesh    map[uint32]bool
+	nextID    uint32
+	idByID    []int32 // a point's index by its id (-1: gone)
+	gonePos   map[uint32]point
 	det       [][blueLevels]float64
 	lvlBefore []int8
 	// the anchor frame of the motion, the field applied since it, its age
@@ -62,6 +67,7 @@ type Blue struct {
 }
 
 type bpoint struct {
+	id     uint32 // lasting (the triangles' vertices)
 	x, y   float64
 	vx, vy float64 // its motion the frame before (both ends)
 	col    [3]float64
@@ -240,7 +246,8 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 				nb += sgolomb(lv - prev[k])
 				prev[k] = lv
 			}
-			b.pts = append(b.pts, bpoint{x: float64(x), y: float64(y), col: col, sp: blueSpacing(blueLevels - 1), fixed: true, mark: MarkRebuilt})
+			b.nextID++
+			b.pts = append(b.pts, bpoint{id: b.nextID, x: float64(x), y: float64(y), col: col, sp: blueSpacing(blueLevels - 1), fixed: true, mark: MarkRebuilt})
 		}
 		for x := 0; x < w; x += 8 {
 			addFixed(x, 0)
@@ -252,7 +259,7 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 			addFixed(0, y)
 			addFixed(w-1, y)
 		}
-		b.tri = nil
+		b.tri, b.mesh = nil, nil
 		b.detail(nil)
 		copy(b.lvl, b.levels(lmin, 1))
 		st.MapBits += 3 * len(b.lvl)
@@ -403,6 +410,10 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 	}
 	gone := b.drop()
 	st.Dropped += len(gone)
+	b.gonePos = make(map[uint32]point, len(gone))
+	for _, g := range gone {
+		b.gonePos[g.id] = point{g.x, g.y}
+	}
 	if gaps != nil {
 		for _, q := range gone {
 			gaps[b.blockOf(q.x, q.y)] = true
@@ -792,6 +803,102 @@ const (
 // many times.
 var MoveLife = 1.0
 
+// syncMesh: the triangles follow the points, changed only where needed
+// (tmesh): the points gone taken out, the vertices of triangles turned over
+// by the motion taken out and put back, the new points put in (in their
+// order: both ends the same); made again whole only if that fails. b.tri
+// then holds them by the points' indices.
+func (b *Blue) syncMesh() {
+	w, h := float64(b.w), float64(b.h)
+	if len(b.idByID) < int(b.nextID)+1 {
+		b.idByID = append(b.idByID, make([]int32, int(b.nextID)+1-len(b.idByID))...)
+	}
+	idx := b.idByID
+	for i := range idx {
+		idx[i] = -1
+	}
+	for i, p := range b.pts {
+		idx[p.id] = int32(i)
+	}
+	sup := [3]point{superPos(superID, w, h), superPos(superID+1, w, h), superPos(superID+2, w, h)}
+	pos := func(id uint32) point {
+		if id >= superID {
+			return sup[id-superID]
+		}
+		if int(id) >= len(idx) || idx[id] < 0 {
+			return b.gonePos[id] // taken out this frame: where it was then
+		}
+		p := &b.pts[idx[id]]
+		return point{p.x, p.y}
+	}
+	ok := b.mesh != nil
+	if ok {
+		b.mesh.pos = pos
+		var gone []uint32
+		for id := range b.inMesh {
+			if int(id) >= len(idx) || idx[id] < 0 {
+				gone = append(gone, id)
+			}
+		}
+		sort.Slice(gone, func(a, c int) bool { return gone[a] < gone[c] })
+		for _, id := range gone {
+			if ok = b.mesh.remove(id); !ok {
+				break
+			}
+			delete(b.inMesh, id)
+		}
+		if ok {
+			t := b.mesh.turned()
+			sort.Slice(t, func(a, c int) bool { return t[a] < t[c] })
+			for _, id := range t {
+				if ok = b.mesh.remove(id); !ok {
+					break
+				}
+				delete(b.inMesh, id)
+			}
+		}
+		for i := 0; ok && i < len(b.pts); i++ {
+			if id := b.pts[i].id; !b.inMesh[id] {
+				if ok = b.mesh.insert(id); ok {
+					b.inMesh[id] = true
+				}
+			}
+		}
+		ok = ok && len(b.mesh.turned()) == 0
+	}
+	if !ok {
+		b.triangulated++
+		b.mesh, b.inMesh = newTmesh(pos), map[uint32]bool{}
+		// in bands of rows, back and forth: each walk is short
+		order := make([]int, len(b.pts))
+		for i := range order {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(a, c int) bool {
+			pa, pc := b.pts[order[a]], b.pts[order[c]]
+			ba, bc := int(pa.y/16), int(pc.y/16)
+			if ba != bc {
+				return ba < bc
+			}
+			if ba%2 == 0 {
+				return pa.x < pc.x
+			}
+			return pa.x > pc.x
+		})
+		for _, i := range order {
+			if id := b.pts[i].id; b.mesh.insert(id) {
+				b.inMesh[id] = true
+			}
+		}
+	}
+	b.tri = b.tri[:0]
+	for _, t := range b.mesh.tris {
+		if t.alive && t.v[0] < superID && t.v[1] < superID && t.v[2] < superID {
+			b.tri = append(b.tri, [3]int{int(idx[t.v[0]]), int(idx[t.v[1]]), int(idx[t.v[2]])})
+		}
+	}
+}
+
 // grid: kept points by 4-pixel cells, for the near checks.
 type bgrid struct {
 	cw, ch int
@@ -865,7 +972,8 @@ func (b *Blue) add(nb *int, st *BStats, only []bool) int {
 						continue
 					}
 					col := b.colourNew(x, y, nb)
-					b.pts = append(b.pts, bpoint{x: float64(x), y: float64(y), col: col, sp: sp, mark: b.newMark})
+					b.nextID++
+					b.pts = append(b.pts, bpoint{id: b.nextID, x: float64(x), y: float64(y), col: col, sp: sp, mark: b.newMark})
 					g.cell[g.at(float64(x), float64(y))] = append(g.cell[g.at(float64(x), float64(y))], int32(len(b.pts)-1))
 					added++
 				}
@@ -878,35 +986,13 @@ func (b *Blue) add(nb *int, st *BStats, only []bool) int {
 
 // geometry: the points' triangles (Delaunay), each pixel's three points and
 // weights, the canvas made; a pixel no triangle covers keeps its colour.
-func (b *Blue) geometry(rebuild bool) {
+func (b *Blue) geometry(_ bool) {
 	w, h := b.w, b.h
 	ps := make([]point, len(b.pts))
 	for i, p := range b.pts {
 		ps[i] = point{p.x, p.y}
 	}
-	// the triangles kept while no point came or went and none turned over
-	// (the points only moved); else made again (Delaunay)
-	if !rebuild && b.tri != nil {
-		for _, t := range b.tri {
-			a, c1, c2 := ps[t[0]], ps[t[1]], ps[t[2]]
-			if ((c1.x-a.x)*(c2.y-a.y)-(c1.y-a.y)*(c2.x-a.x))*b.triSign <= 1e-9 {
-				rebuild = true
-				break
-			}
-		}
-	}
-	if rebuild || b.tri == nil {
-		b.triangulated++
-		b.tri = delaunay(ps, float64(w), float64(h))
-		b.triSign = 0
-		for _, t := range b.tri {
-			a, c1, c2 := ps[t[0]], ps[t[1]], ps[t[2]]
-			if d := (c1.x-a.x)*(c2.y-a.y) - (c1.y-a.y)*(c2.x-a.x); math.Abs(d) > 1e-9 {
-				b.triSign = math.Copysign(1, d)
-				break
-			}
-		}
-	}
+	b.syncMesh()
 	tri := b.tri
 	// the triangles drawn by bands of rows in parallel: in a band they come
 	// in the same order (who takes a pixel the same as one after another)
