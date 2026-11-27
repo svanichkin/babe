@@ -31,6 +31,8 @@ type Video struct {
 	Hex       bool    // hexagons in place of round dabs
 	Prio      int     // the order places get the work: 0 the most error, 1 error per sample of the window, 2 error per side
 	Gate      float64 // a place is tried only if one colour over its window or a half of it takes away Gate x a stamp's price; 0: no gate
+	Coded     bool    // the stamps' bytes as an adaptive range coder tells them (stampcode.go), not 6 B each
+	sm        stampModel
 
 	w, h       int
 	cv         canvas
@@ -56,6 +58,7 @@ type vcell struct {
 type Stamp struct {
 	Kind, Size, Turn, Hard, Half, X, Y int
 	Col                                [3]int
+	Pre                                [3]int // the canvas under its centre before it (levels)
 }
 
 // VStats of a frame.
@@ -66,6 +69,7 @@ type VStats struct {
 	MotionBytes   int
 	Moved         int // nodes moved
 	WashBytes     int
+	StampBytes    int // the stamps' bytes as counted (6 B each, or coded)
 	Work          int64
 	LevelWork     [9]int64 // mask samples looked at by brush size
 	Lambda        float64  // the price of a byte where the frame stopped
@@ -79,14 +83,14 @@ const (
 )
 
 // Reset forgets the canvas (the next frame starts afresh).
-func (v *Video) Reset() { v.started, v.lastLambda = false, 0 }
+func (v *Video) Reset() { v.started, v.lastLambda, v.sm = false, 0, stampModel{} }
 
 // Frame codes a frame (Y, Cb, Cr planes, w x h) and returns the canvas as
 // the decoder has it.
 func (v *Video) Frame(src [3][]byte, w, h int) ([3][]byte, VStats) {
 	tableOnce.Do(makeTables)
 	if w != v.w || h != v.h {
-		v.w, v.h, v.started, v.lastLambda = w, h, false, 0
+		v.w, v.h, v.started, v.lastLambda, v.sm = w, h, false, 0, stampModel{}
 		v.cv = canvas{w: w, h: h}
 		for k := 0; k < 3; k++ {
 			v.cv.t[k] = make([]float64, w*h)
@@ -123,6 +127,15 @@ func (v *Video) Frame(src [3][]byte, w, h int) ([3][]byte, VStats) {
 	copy(v.prevY, cv.t[0])
 	st.Bytes = st.WashBytes + st.MotionBytes
 	v.paint(&st)
+	st.StampBytes = st.Stamps * StampBytes
+	if v.Coded {
+		var bits float64
+		for _, s := range st.Laid {
+			bits += v.sm.bits(s)
+		}
+		st.StampBytes = int(math.Ceil(bits / 8))
+	}
+	st.Bytes = st.WashBytes + st.MotionBytes + st.StampBytes
 	var out [3][]byte
 	for k := 0; k < 3; k++ {
 		out[k] = make([]byte, w*h)
@@ -602,6 +615,12 @@ func (v *Video) paint(st *VStats) {
 			if g <= lambda*StampBytes {
 				continue
 			}
+			var pre [3]int
+			if o := s.y*w + s.x; s.x >= 0 && s.y >= 0 && s.x < w && s.y < h {
+				for k, q := range [3]float64{4, 8, 8} {
+					pre[k] = int(math.Max(0, math.Min(255, math.Round(cv.c[k][o])))) / int(q)
+				}
+			}
 			cv.apply(&s)
 			for y := max(0, s.y-rr); y <= min(h-1, s.y+rr); y++ {
 				for x := max(0, s.x-rr); x <= min(w-1, s.x+rr); x++ {
@@ -620,7 +639,7 @@ func (v *Video) paint(st *VStats) {
 			st.Stamps++
 			st.ByKind[s.kind]++
 			st.Laid = append(st.Laid, Stamp{s.kind, s.lvl, s.ang, s.hard, s.half, s.x, s.y,
-				[3]int{int(s.col[0]) / 4, int(s.col[1]) / 8, int(s.col[2]) / 8}})
+				[3]int{int(s.col[0]) / 4, int(s.col[1]) / 8, int(s.col[2]) / 8}, pre})
 			if st.Bytes+StampBytes > v.MaxB {
 				break
 			}

@@ -53,6 +53,7 @@ func main() {
 		Sparse:    os.Getenv("SPARSE") == "1",
 		Prio:      int(env("PRIO", 0)),
 		Hex:       os.Getenv("HEX") == "1",
+		Coded:     os.Getenv("CODED") == "1",
 	}
 	nf := int(env("FRAMES", 300))
 	if pf := os.Getenv("CPUPROF"); pf != "" {
