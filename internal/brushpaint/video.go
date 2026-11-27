@@ -43,6 +43,15 @@ type Video struct {
 	// price (lambda x its coded bytes), and laid only when its gain is
 	// over its own price (else every stamp priced 6 B)
 	RDChoice bool
+	// Debug: count what the stamps' areas become (VStats.Dbg*); nothing sent changes
+	Debug   bool
+	owner   []int32 // the stamp that last covered a pixel (+1)
+	sframe  []int   // each stamp's frame
+	sarea   []int   // each stamp's covered area
+	frameNo int
+	// MotionMinB: the motion is sent only when the frame may spend at least
+	// this many bytes (a tight traffic: the canvas waits, the stamps catch up)
+	MotionMinB int
 	// Refine: where the picture stands still the price of a byte falls
 	// (halving every RefineEvery frames still, at most RefineMax times):
 	// the detail builds up there, then nothing is left to send
@@ -92,11 +101,26 @@ type VStats struct {
 	Moved         int // nodes moved
 	WashBytes     int
 	StampBytes    int // the stamps' bytes as counted (6 B each, or coded)
-	Work          int64
-	LevelWork     [9]int64 // mask samples looked at by brush size
-	Lambda        float64  // the price of a byte where the frame stopped
-	PSNR          float64  // Y
+	// Debug: the stamps' covered area laid; still theirs at the frame's end;
+	// for the stamps laid 10 frames ago, their area then and still theirs;
+	// the stamps by gain over their price (<1.5, 1.5-3, 3-10, more); laid
+	// on a moving block
+	DbgArea, DbgKeep0, DbgAged, DbgKeep10 int
+	DbgRatio                              [4]int
+	DbgMoving                             int
+	Work                                  int64
+	LevelWork                             [9]int64 // mask samples looked at by brush size
+	Lambda                                float64  // the price of a byte where the frame stopped
+	PSNR                                  float64  // Y
 }
+
+// BrushStep: the brushes' motion nodes apart (pixels); BilinearMove: the
+// canvas moved by sampling the old one between its pixels (else the
+// nearest).
+var (
+	BrushStep    = 32
+	BilinearMove = false
+)
 
 const (
 	MotionStep = 32
@@ -144,7 +168,7 @@ func (v *Video) Frame(src [3][]byte, w, h int) ([3][]byte, VStats) {
 			}
 		}
 		st.WashBytes = 3
-	case v.Motion:
+	case v.Motion && v.MaxB >= v.MotionMinB:
 		st.MotionBytes, st.Moved = v.move()
 	}
 	if v.Refine && v.started {
@@ -154,6 +178,11 @@ func (v *Video) Frame(src [3][]byte, w, h int) ([3][]byte, VStats) {
 	copy(v.prevY, cv.t[0])
 	st.Bytes = st.WashBytes + st.MotionBytes
 	v.paint(&st)
+	if v.Debug {
+		v.dbgEnd(&st)
+	} else {
+		v.frameNo++
+	}
 	st.StampBytes = st.Stamps * StampBytes
 	if v.Coded {
 		var bits float64
@@ -234,7 +263,7 @@ func (v *Video) wash() int {
 // coarse on a half-size picture, then a pixel's step), kept where it fits
 // better than none.
 func motionField(cur, prev []float64, w, h int, sparse bool) (vx, vy []int, nx, ny int) {
-	nx, ny = (w+MotionStep-1)/MotionStep+1, (h+MotionStep-1)/MotionStep+1
+	nx, ny = (w+BrushStep-1)/BrushStep+1, (h+BrushStep-1)/BrushStep+1
 	hw, hh := w/2, h/2
 	half := func(p []float64) []float64 {
 		o := make([]float64, hw*hh)
@@ -278,8 +307,8 @@ func motionField(cur, prev []float64, w, h int, sparse bool) (vx, vy []int, nx, 
 		go func(j int) {
 			defer wg.Done()
 			for i := 0; i < nx; i++ {
-				cx, cy := min(w-1, i*MotionStep), min(h-1, j*MotionStep)
-				r := MotionStep
+				cx, cy := min(w-1, i*BrushStep), min(h-1, j*BrushStep)
+				r := BrushStep
 				cs := 1
 				if sparse {
 					cs = 2
@@ -356,16 +385,29 @@ func (v *Video) move() (int, int) {
 		old[k] = append(old[k][:0], cv.c[k]...)
 	}
 	for y := 0; y < h; y++ {
-		fy := float64(y) / MotionStep
+		fy := float64(y) / float64(BrushStep)
 		j := min(ny-2, int(fy))
 		ty := fy - float64(j)
 		for x := 0; x < w; x++ {
-			fx := float64(x) / MotionStep
+			fx := float64(x) / float64(BrushStep)
 			i := min(nx-2, int(fx))
 			tx := fx - float64(i)
 			a, b, c, d := j*nx+i, j*nx+i+1, (j+1)*nx+i, (j+1)*nx+i+1
 			dx := (1-ty)*((1-tx)*float64(vx[a])+tx*float64(vx[b])) + ty*((1-tx)*float64(vx[c])+tx*float64(vx[d]))
 			dy := (1-ty)*((1-tx)*float64(vy[a])+tx*float64(vy[b])) + ty*((1-tx)*float64(vy[c])+tx*float64(vy[d]))
+			if BilinearMove {
+				// the old canvas between its pixels at x - field(x)
+				fx := math.Max(0, math.Min(float64(w-1), float64(x)-dx))
+				fy := math.Max(0, math.Min(float64(h-1), float64(y)-dy))
+				x0, y0 := int(fx), int(fy)
+				x1, y1 := min(w-1, x0+1), min(h-1, y0+1)
+				ax, ay := fx-float64(x0), fy-float64(y0)
+				for k := 0; k < 3; k++ {
+					o := old[k]
+					cv.c[k][y*w+x] = (1-ay)*((1-ax)*o[y0*w+x0]+ax*o[y0*w+x1]) + ay*((1-ax)*o[y1*w+x0]+ax*o[y1*w+x1])
+				}
+				continue
+			}
 			sx := max(0, min(w-1, int(math.Round(float64(x)-dx))))
 			sy := max(0, min(h-1, int(math.Round(float64(y)-dy))))
 			for k := 0; k < 3; k++ {
@@ -627,6 +669,13 @@ func (v *Video) paint(st *VStats) {
 		return v.sm.cost(Stamp{s.kind, s.lvl, s.ang, s.hard, s.half, s.x, s.y,
 			[3]int{int(s.col[0]) / 4, int(s.col[1]) / 8, int(s.col[2]) / 8}, pre}) / 8
 	}
+	// the bytes spent so far (the stamps at their price as counted), the
+	// least a stamp costs (the cap's check)
+	spent := float64(st.Bytes)
+	minCost := float64(StampBytes)
+	if v.RDChoice && v.Coded {
+		minCost = 2
+	}
 	type job struct{ lvl, ci int }
 	var todo []job
 	scanWork := make([]int64, len(radii))
@@ -677,6 +726,9 @@ func (v *Video) paint(st *VStats) {
 			if g <= lambda*costs[i] {
 				continue
 			}
+			if spent+costs[i] > float64(v.MaxB) {
+				continue
+			}
 			var pre [3]int
 			if o := s.y*w + s.x; s.x >= 0 && s.y >= 0 && s.x < w && s.y < h {
 				for k, q := range [3]float64{4, 8, 8} {
@@ -684,6 +736,23 @@ func (v *Video) paint(st *VStats) {
 				}
 			}
 			cv.apply(&s)
+			if v.Debug {
+				v.dbgCover(&s, st)
+				r := g / math.Max(1e-9, lambda*costs[i])
+				switch {
+				case r < 1.5:
+					st.DbgRatio[0]++
+				case r < 3:
+					st.DbgRatio[1]++
+				case r < 10:
+					st.DbgRatio[2]++
+				default:
+					st.DbgRatio[3]++
+				}
+				if b := (s.y/32)*((w+31)/32) + s.x/32; len(v.still) > b && v.still[b] == 0 {
+					st.DbgMoving++
+				}
+			}
 			for y := max(0, s.y-rr); y <= min(h-1, s.y+rr); y++ {
 				for x := max(0, s.x-rr); x <= min(w-1, s.x+rr); x++ {
 					o := y*w + x
@@ -698,16 +767,17 @@ func (v *Video) paint(st *VStats) {
 				}
 			}
 			st.Bytes += StampBytes
+			spent += costs[i]
 			st.Stamps++
 			st.ByKind[s.kind]++
 			st.Laid = append(st.Laid, Stamp{s.kind, s.lvl, s.ang, s.hard, s.half, s.x, s.y,
 				[3]int{int(s.col[0]) / 4, int(s.col[1]) / 8, int(s.col[2]) / 8}, pre})
-			if st.Bytes+StampBytes > v.MaxB {
+			if spent+minCost > float64(v.MaxB) {
 				break
 			}
 		}
 	}
-	for round := 0; st.Bytes+StampBytes <= v.MaxB && lambda >= lmin && !out(); round++ {
+	for round := 0; spent+minCost <= float64(v.MaxB) && lambda >= lmin && !out(); round++ {
 		integralInto(b.ie, errm, w, h)
 		ie := b.ie
 		if round > 0 {
@@ -833,7 +903,7 @@ func (v *Video) paint(st *VStats) {
 		st.Lambda = lambda
 		lambda /= 2
 	}
-	if out() && st.Bytes+StampBytes <= v.MaxB {
+	if out() && spent+minCost <= float64(v.MaxB) {
 		// the work is spent: what was evaluated is still laid, down to the
 		// least price (no new evaluations)
 		lay(lmin, false)
@@ -925,3 +995,72 @@ var RefineDone = 9.0
 // RefineStop (0: none): a block refined for this many frames still is
 // left as it is (a burst after a stop, not for ever).
 var RefineStop = 40
+
+// dbgCover: stamp s takes the pixels its mask covers (over 0.3).
+func (v *Video) dbgCover(s *stamp, st *VStats) {
+	w, h := v.w, v.h
+	if len(v.owner) != w*h {
+		v.owner = make([]int32, w*h)
+	}
+	id := int32(len(v.sframe))
+	v.sframe = append(v.sframe, v.frameNo)
+	r := boxR(s.lvl)
+	side := 2*r + 1
+	tab := tables[[4]int{s.kind, s.lvl, s.ang, s.hard}]
+	area := 0
+	for y := max(0, s.y-r); y <= min(h-1, s.y+r); y++ {
+		for x := max(0, s.x-r); x <= min(w-1, s.x+r); x++ {
+			m := tab[(y-s.y+r)*side+x-s.x+r]
+			if s.half == 1 {
+				m /= 2
+			}
+			if m > 0.3 {
+				v.owner[y*w+x] = id + 1
+				area++
+			}
+		}
+	}
+	v.sarea = append(v.sarea, area)
+	st.DbgArea += area
+}
+
+// dbgEnd: what this frame's stamps and those of 10 frames ago still own.
+func (v *Video) dbgEnd(st *VStats) {
+	cnt := map[int32]int{}
+	for _, o := range v.owner {
+		if o > 0 {
+			if f := v.sframe[o-1]; f == v.frameNo || f == v.frameNo-10 {
+				cnt[o-1]++
+			}
+		}
+	}
+	for id, f := range v.sframe {
+		switch f {
+		case v.frameNo:
+			st.DbgKeep0 += cnt[int32(id)]
+		case v.frameNo - 10:
+			st.DbgAged += v.sarea[id]
+			st.DbgKeep10 += cnt[int32(id)]
+		}
+	}
+	v.frameNo++
+}
+
+// stampPixels: the pixels stamp s covers (its mask over 0.3).
+func (v *Video) stampPixels(s *stamp, f func(o int)) {
+	w, h := v.w, v.h
+	r := boxR(s.lvl)
+	side := 2*r + 1
+	tab := tables[[4]int{s.kind, s.lvl, s.ang, s.hard}]
+	for y := max(0, s.y-r); y <= min(h-1, s.y+r); y++ {
+		for x := max(0, s.x-r); x <= min(w-1, s.x+r); x++ {
+			m := tab[(y-s.y+r)*side+x-s.x+r]
+			if s.half == 1 {
+				m /= 2
+			}
+			if m > 0.3 {
+				f(y*w + x)
+			}
+		}
+	}
+}

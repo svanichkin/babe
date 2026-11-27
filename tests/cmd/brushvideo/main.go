@@ -58,10 +58,12 @@ func main() {
 		PlaceCells:  os.Getenv("PLACECELLS") == "1",
 		RDChoice:    os.Getenv("RD") == "1",
 		Refine:      os.Getenv("REFINE") == "1",
+		Debug:       os.Getenv("DBG") == "1",
 		RefineEvery: int(env("REFINEEVERY", 8)),
 		RefineMax:   env("REFINEMAX", 16),
 	}
 	nf := int(env("FRAMES", 300))
+	brushpaint.BrushStep, brushpaint.BilinearMove = int(env("STEP", 32)), os.Getenv("BILINEAR") == "1"
 	brushpaint.RefineDone = env("REFINEDONE", 9)
 	brushpaint.RefineStop = int(env("REFINESTOP", 40))
 	if pf := os.Getenv("CPUPROF"); pf != "" {
@@ -93,6 +95,16 @@ func main() {
 				100*float64(repN)/float64(max(1, repAll)), 100*float64(repSame)/float64(max(1, repAll)), repAll)
 		}
 	}()
+	rate, bucket := env("RATE", 0), 0.0
+	var dA, dK0, dAg, dK10, dMov, dLaid int
+	var dR [4]int
+	defer func() {
+		if os.Getenv("DBG") == "1" {
+			fmt.Printf("dbg: stamps %d; their area still theirs at the frame's end %.0f%%, 10 frames later %.0f%%; on moving blocks %.0f%%; gain over price <1.5 / 1.5-3 / 3-10 / more: %.0f%% %.0f%% %.0f%% %.0f%%\n",
+				dLaid, 100*float64(dK0)/float64(max(1, dA)), 100*float64(dK10)/float64(max(1, dAg)), 100*float64(dMov)/float64(max(1, dLaid)),
+				100*float64(dR[0])/float64(max(1, dLaid)), 100*float64(dR[1])/float64(max(1, dLaid)), 100*float64(dR[2])/float64(max(1, dLaid)), 100*float64(dR[3])/float64(max(1, dLaid)))
+		}
+	}()
 	for f := 0; f < nf; f++ {
 		if _, err := fh.ReadAt(buf, int64(f*(4+3*w*h)+4)); err != nil {
 			break
@@ -105,7 +117,27 @@ func main() {
 			}
 		}
 		t0 := time.Now()
+		// RATE (bytes a second, 30 frames a second): a bucket of at most a
+		// second's bytes, a frame may spend what it holds
+		if rate > 0 {
+			bucket = math.Min(bucket+rate/30, rate)
+			v.MaxB = max(0, int(bucket))
+		}
 		shown, st := v.Frame(src, w, h)
+		if f > 0 {
+			dA += st.DbgArea
+			dK0 += st.DbgKeep0
+			dAg += st.DbgAged
+			dK10 += st.DbgKeep10
+			dMov += st.DbgMoving
+			dLaid += st.Stamps
+			for i := range dR {
+				dR[i] += st.DbgRatio[i]
+			}
+		}
+		if rate > 0 {
+			bucket -= float64(st.Bytes)
+		}
 		if os.Getenv("REPEAT") == "1" && f > 0 {
 			// a stamp near one of the frame before's of the same size (within
 			// a cell) and the same kind: one that paints the same again
