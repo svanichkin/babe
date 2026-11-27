@@ -14,10 +14,23 @@ import (
 // and a new texture (its difference quantised, exp-Golomb). Bytes: an
 // estimate.
 type TriTex struct {
-	Tol      float64
-	NoFlat   bool // the experiment's switch: no one-colour cuts
-	NoDead   bool // the experiment's switch: no cache of the gone triangles' cuts
-	CacheMax int
+	Tol    float64
+	NoFlat bool // the experiment's switch: no one-colour cuts
+	NoDead bool // the experiment's switch: no cache of the gone triangles' cuts
+	// NoInherit: the experiment's switch: a new triangle gets a cut sent
+	// (else it takes the picture the screen shows under it, nothing sent)
+	NoInherit bool
+	// this frame: the new triangles that took the picture under them
+	Inherit int
+	// TexStill: a new triangle's texture (it took the picture under it)
+	// comes once it has stood still TexStill frames (no corner farther
+	// than ttStillEps from where it stopped); the decoder sees the corners
+	TexStill int
+	// this frame: the textures sent so (and their bits), the triangles
+	// waiting for theirs
+	DueSent, Waiting int
+	DueBits          float64
+	CacheMax         int
 
 	have    map[[3]uint32]ttex
 	corners map[[3]uint32][3][2]float64 // the corners the texture was taken at
@@ -71,6 +84,28 @@ type ttex struct {
 
 var ttWt = [3]float64{1, 0.5, 0.5}
 
+// shownCut: the picture the screen shows inside triangle c, as a cut.
+func shownCut(pic [3][]byte, c [3][2]float64, w, h int) *otex {
+	x0, y0, x1, y1 := triBox(c, w, h)
+	o := &otex{c0: c, x0: x0, y0: y0, bw: x1 - x0 + 1, bh: y1 - y0 + 1}
+	o.in = make([]bool, o.bw*o.bh)
+	for k := 0; k < 3; k++ {
+		o.v[k] = make([]float64, o.bw*o.bh)
+	}
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			if _, _, _, in := bary(c, float64(x), float64(y)); in {
+				i := (y-y0)*o.bw + x - x0
+				o.in[i] = true
+				for k := 0; k < 3; k++ {
+					o.v[k][i] = float64(pic[k][y*w+x])
+				}
+			}
+		}
+	}
+	return o
+}
+
 func b2f(v bool) float64 {
 	if v {
 		return 1
@@ -81,6 +116,12 @@ func b2f(v bool) float64 {
 // ttFlat: the least contrast (std, levels) a cut is evened by, so that a
 // flat triangle's noise is not blown up into a pattern
 const ttFlat = 4.0
+
+// ttStillEps: a waiting triangle stands still while no corner is this far (pixels) from where it stopped
+const ttStillEps = 1.0
+
+// TtNoise: the least contrast a cut is evened by in the pattern check (below it the noise would read as a pattern)
+var TtNoise = 12.0
 
 // stretch: how much the triangle cut at c0 is drawn larger at c, at most
 // in any direction (the largest singular value of the map between them).
@@ -579,6 +620,11 @@ type otex struct {
 	in     []bool
 	off    [3]float64 // the brightness correction on it (each channel), as the decoder has it
 	flat   bool       // sent as one colour
+	// a new triangle's picture taken from the screen, waiting for its
+	// texture: where its corners stopped, the frames it has stood there
+	pending bool
+	stop    [3][2]float64
+	still   int
 }
 
 func triBox(c [3][2]float64, w, h int) (int, int, int, int) {
@@ -660,6 +706,7 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 	tt.Dump = tt.Dump[:0]
 	tt.Marked = tt.Marked[:0]
 	tt.Flat, tt.OffBits = 0, 0
+	tt.Inherit, tt.DueSent, tt.Waiting, tt.DueBits = 0, 0, 0, 0
 	tt.BornFlat, tt.RefreshFlat, tt.BornFlatBits, tt.RefreshFlatBits = 0, 0, 0, 0
 	n := len(corners)
 	// each triangle (in parallel): its stored cut drawn where it is now
@@ -670,6 +717,8 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 		flat         bool // sent as one colour
 		offChanged   bool // kept, its brightness correction changed
 		revived      bool // kept: a gone triangle's cut taken again
+		inherit      bool // new: took the picture the screen shows under it
+		due          bool // its texture now (it stood still)
 		bits         float64
 		dumpF, dumpS Cut
 	}
@@ -686,11 +735,36 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 				o, revived = d.o, true
 			}
 		}
+		// a new triangle (a point came or went): the picture the screen
+		// shows under it now, as its cut; nothing sent (the decoder does
+		// the same); from the next frame a living one
+		if born && !tt.NoInherit {
+			sc := shownCut(shown, c, w, h)
+			sc.pending, sc.stop = tt.TexStill > 0, c
+			rs[t] = res{cut: sc, keep: true, born: true, inherit: true}
+			return
+		}
+		// waiting for its texture: none of the checks below; its texture
+		// once it has stood still
+		var stop [3][2]float64
+		still := 0
+		if o != nil && o.pending {
+			mv := 0.0
+			for e := 0; e < 3; e++ {
+				mv = math.Max(mv, math.Hypot(c[e][0]-o.stop[e][0], c[e][1]-o.stop[e][1]))
+			}
+			if stop = o.stop; mv < ttStillEps {
+				still = o.still + 1
+			} else {
+				stop = c
+			}
+		}
+		due := o != nil && o.pending && still >= tt.TexStill
 		x0, y0, x1, y1 := triBox(c, w, h)
 		// point 5: the stored cut is drawn larger than it was cut (its
 		// strongest stretch in any direction over 2): blurred, a new one;
 		// smaller is no loss
-		if o != nil && stretch(o.c0, c) <= 2 {
+		if o != nil && !due && (o.pending || stretch(o.c0, c) <= 2) {
 			// point 3: the stored cut drawn where the triangle is now
 			// against the frame there, by their pattern alone: each one's
 			// mean taken off and its contrast evened (std, at least
@@ -730,8 +804,8 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 					frameFlat = frameFlat && vf <= ttFlat*ttFlat
 					vv := math.Max(0, svv[k]/nn-mv*mv)
 					cfv := sfv[k]/nn - mf*mv
-					df := math.Max(math.Sqrt(vf), ttFlat)
-					dv := math.Max(math.Sqrt(vv), ttFlat)
+					df := math.Max(math.Sqrt(vf), TtNoise)
+					dv := math.Max(math.Sqrt(vv), TtNoise)
 					// the mean square of the evened difference, halved
 					d := (vf/(df*df) + vv/(dv*dv) - 2*cfv/(df*dv)) / 2
 					dist += ttWt[k] * d
@@ -742,7 +816,7 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 					dist = 0
 				}
 			}
-			if cnt == 0 || dist <= tt.Tol {
+			if cnt == 0 || dist <= tt.Tol || o.pending {
 				// kept: its brightness put right only when it is off by a
 				// quantisation step or more in some channel; then which
 				// triangle (6 bits) and each channel's change, quantised
@@ -754,10 +828,17 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 					off = off || math.Abs(d) >= qstep[k]
 				}
 				if !off {
+					if o.pending {
+						no := *o
+						no.stop, no.still = stop, still
+						rs[t] = res{cut: &no, keep: true, born: born, revived: revived, bits: b2f(revived)}
+						return
+					}
 					rs[t] = res{cut: o, keep: true, born: born, revived: revived, bits: b2f(revived)}
 					return
 				}
 				no := *o
+				no.stop, no.still = stop, still
 				bits := 6.0
 				for k := 0; k < 3; k++ {
 					bits += float64(sgolomb(r[k]))
@@ -830,7 +911,7 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 				}
 			}
 		}
-		r := res{cut: nc, born: born, bits: bits + b2f(revived), flat: flat}
+		r := res{cut: nc, born: born, bits: bits + b2f(revived), flat: flat, due: due}
 		if born {
 			fv := make([]float64, nc.bw*nc.bh)
 			for y := y0; y <= y1; y++ {
@@ -854,7 +935,12 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 		if r.flat {
 			tt.Flat++
 		}
+		if r.cut.pending {
+			tt.Waiting++
+		}
 		switch {
+		case r.keep && r.inherit:
+			tt.Inherit++
 		case r.keep && r.revived:
 			tt.Hit++
 			tt.HitBits += r.bits
@@ -881,6 +967,12 @@ func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 			if len(tt.Dump) < 40 {
 				tt.Dump = append(tt.Dump, [2]Cut{r.dumpF, r.dumpS})
 			}
+		case r.due:
+			// the decoder knows whose it is: no which
+			tt.Fresh++
+			tt.DueSent++
+			tt.DueBits += r.bits
+			fb += r.bits
 		default:
 			tt.Fresh++
 			tt.RefreshSent++
