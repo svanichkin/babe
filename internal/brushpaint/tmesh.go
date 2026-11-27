@@ -271,8 +271,8 @@ func (m *tmesh) remove(id uint32) bool {
 		}
 		break
 	}
-	if len(ring) != len(next) {
-		return false
+	if len(ring) != len(next) || len(ring) < 3 {
+		return false // tangled or degenerate: made whole again
 	}
 	for _, t := range inc {
 		m.delTri(t)

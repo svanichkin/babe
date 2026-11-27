@@ -64,6 +64,7 @@ type Blue struct {
 	appX, appY   []float64
 	anchorAge    int
 	triangulated int
+	tmpl         map[uint32][]float64 // what each tracking point looks for (the coder's)
 }
 
 type bpoint struct {
@@ -585,6 +586,7 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 		e float64
 	}
 	var cs []cand
+	conf := make([]float64, n) // each point's sureness: its detail on the canvas (both ends)
 	for i, p := range b.pts {
 		if p.fixed {
 			continue
@@ -601,6 +603,7 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 		}
 		tr, det := gxx+gyy, gxx*gyy-gxy*gxy
 		emin := tr/2 - math.Sqrt(math.Max(0, tr*tr/4-det))
+		conf[i] = emin / 225
 		if emin/225 > trackMin {
 			cs = append(cs, cand{i, emin})
 		}
@@ -636,32 +639,29 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 		tgrid[k] = append(tgrid[k], c.i)
 	}
 	sort.Ints(trk) // sent in the points' order
-	cost := func(p *bpoint, r int, dx, dy float64, step int) float64 {
-		var s float64
-		for j := -r; j <= r; j += step {
-			for i := -r; i <= r; i += step {
-				x, y := p.x+float64(i), p.y+float64(j)
-				d := at(b.t[0], x+dx, y+dy) - at(b.prevY, x, y)
-				s += d * d
-			}
-		}
-		return s
-	}
 	// the coder: each tracking point's motion (in parallel)
 	const r = 8
 	best := make([][2]float64, len(trk))
 	bestE := make([]float64, len(trk))
+	tws := make([][]float64, len(trk)) // what each looks for
 	parallel(len(trk), func(k int) {
 		p := &b.pts[trk[k]]
 		// the frame before's window, once; this frame's around the start,
 		// once for every whole-pixel shift (the same samples as cost)
 		const side, reach = 2*r + 1, 4
-		var pw [side * side]float64
-		for j := -r; j <= r; j++ {
-			for i := -r; i <= r; i++ {
-				pw[(j+r)*side+i+r] = at(b.prevY, p.x+float64(i), p.y+float64(j))
+		// what it looks for: its own sample of the picture (taken when it
+		// was put there: a drift does not add up frame by frame), else the
+		// frame before's window
+		pw := b.tmpl[p.id]
+		if pw == nil {
+			pw = make([]float64, side*side)
+			for j := -r; j <= r; j++ {
+				for i := -r; i <= r; i++ {
+					pw[(j+r)*side+i+r] = at(b.prevY, p.x+float64(i), p.y+float64(j))
+				}
 			}
 		}
+		tws[k] = pw
 		costAt := func(x0, y0 float64, patch []float64, ps int, step int) float64 {
 			var s float64
 			for j := -r; j <= r; j += step {
@@ -713,37 +713,54 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 		}
 		best[k], bestE[k] = [2]float64{bx, by}, be
 	})
+	// a window's error against what a tracking point looks for
+	costT := func(pw []float64, p *bpoint, dx, dy float64) float64 {
+		var s float64
+		side := 2*r + 1
+		for j := -r; j <= r; j++ {
+			for i := -r; i <= r; i++ {
+				d := at(b.t[0], p.x+float64(i)+dx, p.y+float64(j)+dy) - pw[(j+r)*side+i+r]
+				s += d * d
+			}
+		}
+		return s
+	}
 	// in order: the prediction, the difference sent where it pays
 	nvx, nvy := make([]float64, n), make([]float64, n)
 	done := make([]bool, n)
 	bits, last := 1, -1
-	med := func(v []float64) float64 {
-		sort.Float64s(v)
-		return v[len(v)/2]
-	}
 	for k, i := range trk {
 		p := &b.pts[i]
-		var xs, ys []float64
+		// the prediction: the tracking neighbours' new motions weighed by
+		// their sureness and nearness, else its own motion before
+		var sw, sx, sy float64
 		near(p.x, p.y, trackReach, func(j int) {
 			if done[j] {
-				xs, ys = append(xs, nvx[j]), append(ys, nvy[j])
+				d := math.Hypot(b.pts[j].x-p.x, b.pts[j].y-p.y)
+				wv := conf[j] / (1 + d*d)
+				sw, sx, sy = sw+wv, sx+wv*nvx[j], sy+wv*nvy[j]
 			}
 		})
-		px, py := p.vx, p.vy
-		if len(xs) > 0 {
-			px, py = med(xs), med(ys)
+		// no inertia: with no neighbour moved it stands (what it looks
+		// for keeps a slow drift right)
+		px, py := 0.0, 0.0
+		if sw > 0 {
+			px, py = math.Round(sx/sw*4)/4, math.Round(sy/sw*4)/4
 		}
 		vx, vy := px, py
 		qx, qy := int(math.Round((best[k][0]-px)*4)), int(math.Round((best[k][1]-py)*4))
 		if qx != 0 || qy != 0 {
 			nbits := expGolomb(uint(k-last-1)) + sgolomb(qx) + sgolomb(qy)
-			ep := cost(p, r, px, py, 1)
+			ep := costT(tws[k], p, px, py)
 			area := float64((2*r + 1) * (2*r + 1))
 			// the area that takes this motion: the frame's share of a
 			// tracking point
 			share := float64(w*h) / float64(len(trk))
 			gain := (ep - bestE[k]) * share / area * MoveLife
-			if gain > lambda*float64(nbits)/8 {
+			// the motion's own price: at most as at q60 (a few bits a point,
+			// and the whole picture rides on it; at a dear byte (q0) the
+			// small corrections did not pay and the points slipped)
+			if gain > min(lambda, blueMotionPrice)*float64(nbits)/8 {
 				vx, vy = px+float64(qx)/4, py+float64(qy)/4
 				bits += nbits
 				last = k
@@ -761,13 +778,13 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 		var sw, sx, sy float64
 		near(p.x, p.y, trackReach, func(j int) {
 			d := math.Hypot(b.pts[j].x-p.x, b.pts[j].y-p.y)
-			wv := 1 / (1 + d*d)
+			wv := conf[j] / (1 + d*d) // the sure ones near pull most
 			sw, sx, sy = sw+wv, sx+wv*nvx[j], sy+wv*nvy[j]
 		})
 		if sw > 0 {
 			nvx[i], nvy[i] = math.Round(sx/sw*4)/4, math.Round(sy/sw*4)/4
 		} else {
-			nvx[i], nvy[i] = p.vx, p.vy
+			nvx[i], nvy[i] = 0, 0 // no inertia
 		}
 	}
 	moved := 0
@@ -786,15 +803,61 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 	for _, i := range trk {
 		b.pts[i].trk = true
 	}
+	// what each tracking point looks for: kept while it is still found
+	// well where the point went; else taken anew there (the picture under
+	// it changed)
+	if b.tmpl == nil {
+		b.tmpl = map[uint32][]float64{}
+	}
+	side := 2*r + 1
+	area := float64(side * side)
+	for k, i := range trk {
+		p := &b.pts[i]
+		var e float64
+		for j := -r; j <= r; j++ {
+			for ii := -r; ii <= r; ii++ {
+				d := at(b.t[0], p.x+float64(ii), p.y+float64(j)) - tws[k][(j+r)*side+ii+r]
+				e += d * d
+			}
+		}
+		if _, had := b.tmpl[p.id]; had && e/area <= trackKeep {
+			continue
+		}
+		nw := make([]float64, side*side)
+		for j := -r; j <= r; j++ {
+			for ii := -r; ii <= r; ii++ {
+				nw[(j+r)*side+ii+r] = at(b.t[0], p.x+float64(ii), p.y+float64(j))
+			}
+		}
+		b.tmpl[p.id] = nw
+	}
+	if len(b.tmpl) > 4*len(b.pts) {
+		live := map[uint32]bool{}
+		for _, p := range b.pts {
+			live[p.id] = true
+		}
+		for id := range b.tmpl {
+			if !live[id] {
+				delete(b.tmpl, id)
+			}
+		}
+	}
 	return moved, bits
 }
 
 // trackMin: a tracking point's least structure eigenvalue a pixel (the
 // canvas's luma gradient squared); trackGap: none within this of another;
 // trackReach: the tracking points a point takes its motion from.
+// blueMotionPrice: the price of a byte of motion at the most (q60's).
+const blueMotionPrice = 375.0
+
+// trackKeep: a tracking point keeps what it looks for while its window's
+// mean squared error there stays within this.
+const trackKeep = 64.0
+
 const (
-	trackMin   = 40.0
-	trackGap   = 12.0
+	trackMin   = 10.0
+	trackGap   = 4.0
 	trackReach = 48.0
 )
 
@@ -1453,4 +1516,36 @@ func fieldAtF(vx, vy []float64, nx, ny int, x, y float64) (float64, float64) {
 	dx := (1-ty)*((1-tx)*vx[a]+tx*vx[b]) + ty*((1-tx)*vx[c]+tx*vx[d])
 	dy := (1-ty)*((1-tx)*vy[a]+tx*vy[b]) + ty*((1-tx)*vy[c]+tx*vy[d])
 	return dx, dy
+}
+
+// Triangles (for tests): the frame's triangles, their corners' places and
+// their points' lasting ids.
+func (b *Blue) Triangles() (corners [][3][2]float64, ids [][3]uint32) {
+	for _, t := range b.tri {
+		var c [3][2]float64
+		var id [3]uint32
+		for e := 0; e < 3; e++ {
+			p := b.pts[t[e]]
+			c[e], id[e] = [2]float64{p.x, p.y}, p.id
+		}
+		corners, ids = append(corners, c), append(ids, id)
+	}
+	return corners, ids
+}
+
+// PointPlace (for tests): a point's lasting id and its place now.
+type PointPlace struct {
+	ID   uint32
+	X, Y float64
+}
+
+// Places (for tests): the frame's points (not the border's).
+func (b *Blue) Places() []PointPlace {
+	var out []PointPlace
+	for _, p := range b.pts {
+		if !p.fixed {
+			out = append(out, PointPlace{p.id, p.x, p.y})
+		}
+	}
+	return out
 }
