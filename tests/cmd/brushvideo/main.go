@@ -55,6 +55,8 @@ func main() {
 		Hex:         os.Getenv("HEX") == "1",
 		Coded:       os.Getenv("CODED") == "1",
 		MotionCoded: os.Getenv("MOTIONCODED") == "1",
+		PlaceCells:  os.Getenv("PLACECELLS") == "1",
+		RDChoice:    os.Getenv("RD") == "1",
 	}
 	nf := int(env("FRAMES", 300))
 	if pf := os.Getenv("CPUPROF"); pf != "" {
@@ -78,6 +80,14 @@ func main() {
 	var maxWork int64
 	var times []time.Duration
 	var laid [][]brushpaint.Stamp
+	var repPrev []brushpaint.Stamp
+	repN, repSame, repAll := 0, 0, 0
+	defer func() {
+		if os.Getenv("REPEAT") == "1" {
+			fmt.Printf("stamps again where one of the same size and kind was the frame before: %.1f%% (of them the same colour within a level: %.1f%%) of %d\n",
+				100*float64(repN)/float64(max(1, repAll)), 100*float64(repSame)/float64(max(1, repAll)), repAll)
+		}
+	}()
 	for f := 0; f < nf; f++ {
 		if _, err := fh.ReadAt(buf, int64(f*(4+3*w*h)+4)); err != nil {
 			break
@@ -91,6 +101,25 @@ func main() {
 		}
 		t0 := time.Now()
 		shown, st := v.Frame(src, w, h)
+		if os.Getenv("REPEAT") == "1" && f > 0 {
+			// a stamp near one of the frame before's of the same size (within
+			// a cell) and the same kind: one that paints the same again
+			for _, s := range st.Laid {
+				g := max(1, int([]float64{16, 11, 8, 5.5, 4, 2.8, 2, 1.4, 1}[s.Size]))
+				for _, p := range repPrev {
+					if p.Size == s.Size && p.Kind == s.Kind && abs(p.X-s.X) <= g && abs(p.Y-s.Y) <= g {
+						repN++
+						dc := abs(p.Col[0]-s.Col[0]) + abs(p.Col[1]-s.Col[1]) + abs(p.Col[2]-s.Col[2])
+						if dc <= 1 {
+							repSame++
+						}
+						break
+					}
+				}
+				repAll++
+			}
+		}
+		repPrev = st.Laid
 		if f > 0 {
 			times = append(times, time.Since(t0))
 		}
@@ -135,6 +164,14 @@ func main() {
 		}
 	}
 	fn := float64(n)
+	if fb, off := v.StampFields(); os.Getenv("FIELDS") == "1" {
+		tot := 0.0
+		for _, x := range fb {
+			tot += x
+		}
+		fmt.Printf("coded stamps' bits by field: kind %.1f%%, size %.1f%%, turn %.1f%%, hard+half %.1f%%, place %.1f%%, colour %.1f%%; off the grid %d\n",
+			100*fb[0]/tot, 100*fb[1]/tot, 100*fb[2]/tot, 100*fb[3]/tot, 100*fb[4]/tot, 100*fb[5]/tot, off)
+	}
 	fmt.Printf("first frame %d B (wash %d) %d stamps %.2f dB work %d\n", first.Bytes, first.WashBytes, first.Stamps, first.PSNR, first.Work)
 	fmt.Printf("then a frame: %.0f B (motion %.1f, nodes moved %.1f), stamps %.1f (round %.1f oval %.1f line %.1f edge %.1f hex %.1f), Y PSNR %.2f dB, work %.0f (max %d), price %.1f\n",
 		float64(sum.Bytes)/fn, float64(sum.MotionBytes)/fn, float64(sum.Moved)/fn, float64(sum.Stamps)/fn,
@@ -400,4 +437,11 @@ func blue(fh *os.File, w, h, nf int) {
 	fmt.Printf("first frame %d B %d points %.2f dB\n", first.Bytes, first.Points, first.PSNR)
 	fmt.Printf("then a frame: %.0f B (motion %.1f, map %.0f, new points %.0f, new colours %.0f), points %.0f, new colours %.1f, added %.1f, dropped %.1f, raised %.1f, lowered %.1f, refreshed %.2f blocks, triangulated %.2f a frame, Y PSNR %.2f dB\n",
 		float64(sum.Bytes)/fn, float64(sum.MotionBytes)/fn, float64(sum.MapBits)/8/fn, float64(sum.NewBits)/8/fn, float64(sum.FixBits)/8/fn, float64(sum.Points)/fn, float64(sum.Fixed)/fn, float64(sum.Added)/fn, float64(sum.Dropped)/fn, float64(sum.Raised)/fn, float64(sum.Lowered)/fn, float64(sum.Refreshed)/fn, float64(sum.Triangulated)/fn, psnr/fn)
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }

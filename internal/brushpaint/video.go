@@ -36,8 +36,15 @@ type Video struct {
 	// "as it was the frame before", its context the left and upper nodes;
 	// else its difference from the left node's, or the upper's)
 	MotionCoded bool
-	mv          motionCode
-	sm          stampModel
+	// PlaceCells: a coded stamp's place as its size's search cell and its
+	// place in it (else x, y)
+	PlaceCells bool
+	// RDChoice: with Coded, a place's stamp chosen by its gain less its
+	// price (lambda x its coded bytes), and laid only when its gain is
+	// over its own price (else every stamp priced 6 B)
+	RDChoice bool
+	mv       motionCode
+	sm       stampModel
 
 	w, h       int
 	cv         canvas
@@ -54,6 +61,7 @@ type vcell struct {
 	bv, fix   float64
 	best      stamp
 	bg        float64
+	cost      float64 // its best stamp's bytes as priced
 	evaluated bool
 }
 
@@ -581,6 +589,21 @@ func (v *Video) paint(st *VStats) {
 	if v.Probes == 1 {
 		np = 12
 	}
+	// sbytes: a stamp's price in bytes (6, or what it costs coded now)
+	v.sm.Cells, v.sm.Sparse, v.sm.W, v.sm.H = v.PlaceCells, v.Sparse, w, h
+	sbytes := func(s *stamp) float64 {
+		if !v.RDChoice || !v.Coded {
+			return StampBytes
+		}
+		var pre [3]int
+		if o := s.y*w + s.x; s.x >= 0 && s.y >= 0 && s.x < w && s.y < h {
+			for k, q := range [3]float64{4, 8, 8} {
+				pre[k] = int(math.Max(0, math.Min(255, math.Round(cv.c[k][o])))) / int(q)
+			}
+		}
+		return v.sm.cost(Stamp{s.kind, s.lvl, s.ang, s.hard, s.half, s.x, s.y,
+			[3]int{int(s.col[0]) / 4, int(s.col[1]) / 8, int(s.col[2]) / 8}, pre}) / 8
+	}
 	type job struct{ lvl, ci int }
 	var todo []job
 	scanWork := make([]int64, len(radii))
@@ -588,12 +611,13 @@ func (v *Video) paint(st *VStats) {
 	// the most gain first (fresh: a new round, nothing painted under them yet)
 	lay := func(lambda float64, fresh bool) {
 		var cands []stamp
-		var gains []float64
+		var gains, costs []float64
 		for lvl := range v.cells {
 			for ci := range v.cells[lvl] {
-				if c := &v.cells[lvl][ci]; c.evaluated && c.bv > lambda*StampBytes && c.bg > lambda*StampBytes {
+				if c := &v.cells[lvl][ci]; c.evaluated && c.bv > lambda*StampBytes && c.bg > lambda*c.cost {
 					cands = append(cands, c.best)
 					gains = append(gains, c.bg)
+					costs = append(costs, c.cost)
 				}
 			}
 		}
@@ -626,7 +650,7 @@ func (v *Video) paint(st *VStats) {
 				g, wk = cv.evalFast(&s)
 				work += int64(wk)
 			}
-			if g <= lambda*StampBytes {
+			if g <= lambda*costs[i] {
 				continue
 			}
 			var pre [3]int
@@ -755,20 +779,27 @@ func (v *Video) paint(st *VStats) {
 			jxx, jyy, jxy := boxSum(ixx, w, h, x, y, r+1), boxSum(iyy, w, h, x, y, r+1), boxSum(ixy, w, h, x, y, r+1)
 			ag := int(math.Round(0.5*math.Atan2(2*jxy, jxx-jyy)/(2*math.Pi)*turns)) + turns
 			var ps [28]stamp
-			best, bg := stamp{}, 0.0
+			best, bg, bc, bs := stamp{}, 0.0, float64(StampBytes), math.Inf(-1)
 			step := 1
 			if v.Sub && radii[jb.lvl] >= 4 {
 				step = 2
 			}
 			for _, s := range v.probes(ps[:0], jb.lvl, ag, x, y) {
-				if g, _ := cv.evalStep(&s, step); g > bg {
+				if g, _ := cv.evalStep(&s, step); v.RDChoice && v.Coded {
+					// the most gain less its price (the gain an estimate
+					// at step: priced the same way)
+					sc := sbytes(&s)
+					if sg := g - lambda*sc/float64(step*step); g > 0 && sg > bs {
+						best, bg, bc, bs = s, g, sc, sg
+					}
+				} else if g > bg {
 					best, bg = s, g
 				}
 			}
 			if step > 1 && bg > 0 {
 				bg, _ = cv.evalFast(&best)
 			}
-			c.best, c.bg, c.evaluated = best, bg, true
+			c.best, c.bg, c.cost, c.evaluated = best, bg, bc, true
 		})
 		lay(lambda, true)
 		st.Lambda = lambda
@@ -788,3 +819,7 @@ func (v *Video) paint(st *VStats) {
 	}
 	st.Work = work
 }
+
+// StampFields: the coded stamps' bits so far by field (kind, size, turn,
+// hard+half, place, colour) and the places off their size's grid.
+func (v *Video) StampFields() ([6]float64, int) { return v.sm.Field, v.sm.OffGrid }
