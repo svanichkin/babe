@@ -57,8 +57,13 @@ func main() {
 		MotionCoded: os.Getenv("MOTIONCODED") == "1",
 		PlaceCells:  os.Getenv("PLACECELLS") == "1",
 		RDChoice:    os.Getenv("RD") == "1",
+		Refine:      os.Getenv("REFINE") == "1",
+		RefineEvery: int(env("REFINEEVERY", 8)),
+		RefineMax:   env("REFINEMAX", 16),
 	}
 	nf := int(env("FRAMES", 300))
+	brushpaint.RefineDone = env("REFINEDONE", 9)
+	brushpaint.RefineStop = int(env("REFINESTOP", 40))
 	if pf := os.Getenv("CPUPROF"); pf != "" {
 		o, _ := os.Create(pf)
 		pprof.StartCPUProfile(o)

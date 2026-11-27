@@ -43,8 +43,17 @@ type Video struct {
 	// price (lambda x its coded bytes), and laid only when its gain is
 	// over its own price (else every stamp priced 6 B)
 	RDChoice bool
-	mv       motionCode
-	sm       stampModel
+	// Refine: where the picture stands still the price of a byte falls
+	// (halving every RefineEvery frames still, at most RefineMax times):
+	// the detail builds up there, then nothing is left to send
+	Refine      bool
+	RefineEvery int
+	RefineMax   float64
+	still       []int     // frames each 32 x 32 block has stood still
+	rw          []float64 // the weight a pixel (the price there / its own)
+	irw         []float64 // its integral
+	mv          motionCode
+	sm          stampModel
 
 	w, h       int
 	cv         canvas
@@ -137,6 +146,9 @@ func (v *Video) Frame(src [3][]byte, w, h int) ([3][]byte, VStats) {
 		st.WashBytes = 3
 	case v.Motion:
 		st.MotionBytes, st.Moved = v.move()
+	}
+	if v.Refine && v.started {
+		v.stillUpdate()
 	}
 	v.started = true
 	copy(v.prevY, cv.t[0])
@@ -555,6 +567,17 @@ func (v *Video) paint(st *VStats) {
 		*b = vbuf{mk(n), mk(n), mk(n), mk(n), mk(n), mk(n), mk(n1), mk(n1), mk(n1), mk(n1), mk(n1), mk(n1),
 			[3][]float64{mk(n), mk(n), mk(n)}, [3][]float64{mk(n1), mk(n1), mk(n1)}}
 	}
+	// the refining weight: a still block's error counts more (its byte
+	// cheaper)
+	wq := func(o int) float64 { return 1 }
+	wmean := func(x, y, r int) float64 { return 1 }
+	if v.Refine && len(v.rw) == w*h {
+		wq = func(o int) float64 { return v.rw[o] }
+		wmean = func(x, y, r int) float64 {
+			x0, y0, x1, y1 := max(0, x-r), max(0, y-r), min(w, x+r+1), min(h, y+r+1)
+			return boxSum(v.irw, w, h, x, y, r) / float64(max(1, (x1-x0)*(y1-y0)))
+		}
+	}
 	errm := b.errm
 	for i := range errm {
 		var e float64
@@ -563,7 +586,7 @@ func (v *Video) paint(st *VStats) {
 			b.res[k][i] = d
 			e += wt[k] * d * d
 		}
-		errm[i] = e
+		errm[i] = e * wq(i)
 	}
 	for y := 1; y < h-1; y++ {
 		for x := 1; x < w-1; x++ {
@@ -648,6 +671,7 @@ func (v *Video) paint(st *VStats) {
 			if hit {
 				var wk int
 				g, wk = cv.evalFast(&s)
+				g *= wmean(s.x, s.y, rr)
 				work += int64(wk)
 			}
 			if g <= lambda*costs[i] {
@@ -670,7 +694,7 @@ func (v *Video) paint(st *VStats) {
 						b.res[k][o] = d
 						e += wt[k] * d * d
 					}
-					errm[o] = e
+					errm[o] = e * wq(o)
 				}
 			}
 			st.Bytes += StampBytes
@@ -784,8 +808,11 @@ func (v *Video) paint(st *VStats) {
 			if v.Sub && radii[jb.lvl] >= 4 {
 				step = 2
 			}
+			wd := wmean(x, y, boxR(jb.lvl))
 			for _, s := range v.probes(ps[:0], jb.lvl, ag, x, y) {
-				if g, _ := cv.evalStep(&s, step); v.RDChoice && v.Coded {
+				g, _ := cv.evalStep(&s, step)
+				g *= wd
+				if v.RDChoice && v.Coded {
 					// the most gain less its price (the gain an estimate
 					// at step: priced the same way)
 					sc := sbytes(&s)
@@ -798,6 +825,7 @@ func (v *Video) paint(st *VStats) {
 			}
 			if step > 1 && bg > 0 {
 				bg, _ = cv.evalFast(&best)
+				bg *= wd
 			}
 			c.best, c.bg, c.cost, c.evaluated = best, bg, bc, true
 		})
@@ -823,3 +851,77 @@ func (v *Video) paint(st *VStats) {
 // StampFields: the coded stamps' bits so far by field (kind, size, turn,
 // hard+half, place, colour) and the places off their size's grid.
 func (v *Video) StampFields() ([6]float64, int) { return v.sm.Field, v.sm.OffGrid }
+
+// stillUpdate: each 32 x 32 block's frames still (its luma changed under
+// RefineDY on the mean from the frame before), and the weight a pixel:
+// 2^(still/RefineEvery), at most RefineMax, blended between the blocks'
+// centres (no square edges).
+func (v *Video) stillUpdate() {
+	w, h := v.w, v.h
+	const bs = 32
+	bw, bh := (w+bs-1)/bs, (h+bs-1)/bs
+	if len(v.still) != bw*bh {
+		v.still = make([]int, bw*bh)
+		v.rw, v.irw = make([]float64, w*h), make([]float64, (w+1)*(h+1))
+	}
+	every := float64(max(1, v.RefineEvery))
+	bwt := make([]float64, bw*bh)
+	for by := 0; by < bh; by++ {
+		for bx := 0; bx < bw; bx++ {
+			var d, e float64
+			n := 0
+			for y := by * bs; y < min(h, (by+1)*bs); y++ {
+				for x := bx * bs; x < min(w, (bx+1)*bs); x++ {
+					o := y*w + x
+					d += math.Abs(v.cv.t[0][o] - v.prevY[o])
+					q := v.cv.t[0][o] - v.cv.c[0][o]
+					e += q * q
+					n++
+				}
+			}
+			b := by*bw + bx
+			if d/float64(n) < RefineDY {
+				v.still[b]++
+			} else {
+				v.still[b] = 0
+			}
+			bwt[b] = math.Min(v.RefineMax, math.Pow(2, float64(v.still[b])/every))
+			// drawn well enough already: no cheaper byte (nothing more is
+			// sent for it while it stands)
+			if e/float64(n) < RefineDone || RefineStop > 0 && v.still[b] > RefineStop {
+				bwt[b] = 1
+			}
+		}
+	}
+	for y := 0; y < h; y++ {
+		fy := math.Max(0, math.Min(float64(bh-1), (float64(y)+0.5)/bs-0.5))
+		j := min(bh-2, int(fy))
+		if bh == 1 {
+			j = 0
+		}
+		ty := fy - float64(j)
+		for x := 0; x < w; x++ {
+			fx := math.Max(0, math.Min(float64(bw-1), (float64(x)+0.5)/bs-0.5))
+			i := min(bw-2, int(fx))
+			if bw == 1 {
+				i = 0
+			}
+			tx := fx - float64(i)
+			at := func(i, j int) float64 { return bwt[min(bh-1, j)*bw+min(bw-1, i)] }
+			v.rw[y*w+x] = (1-ty)*((1-tx)*at(i, j)+tx*at(i+1, j)) + ty*((1-tx)*at(i, j+1)+tx*at(i+1, j+1))
+		}
+	}
+	integralInto(v.irw, v.rw, w, h)
+}
+
+// RefineDY: a block stands still while its luma changes less than this on
+// the mean a frame.
+var RefineDY = 1.5
+
+// RefineDone: a block whose luma's mean squared error is under this is
+// drawn well enough: no cheaper byte there.
+var RefineDone = 9.0
+
+// RefineStop (0: none): a block refined for this many frames still is
+// left as it is (a burst after a stop, not for ever).
+var RefineStop = 40
