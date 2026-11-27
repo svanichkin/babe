@@ -30,6 +30,14 @@ type Blue struct {
 	// again at this price of a byte (denser, truer colours), once, until
 	// they move again (as split's and block's refresh).
 	RefreshLambda float64
+	// NoColour: the points carry no colours (the textures do): no colour
+	// fixes, a new point's colour not sent; the points only the geometry
+	NoColour bool
+	// Revive: a new point near the place of a gone one (within
+	// reviveDist, at most ReviveAge frames ago) whose neighbours then are
+	// mostly still here takes its id back (its triangles come back); the
+	// decoder does the same from what it knows
+	Revive bool
 
 	w, h, bw, bh int
 	lvl          []int8
@@ -65,7 +73,22 @@ type Blue struct {
 	anchorAge    int
 	triangulated int
 	tmpl         map[uint32][]float64 // what each tracking point looks for (the coder's)
+	recent       map[uint32]gonePoint // the points gone lately (Revive)
+	frameNo      int
 }
+
+// gonePoint: a point gone, where, its neighbours then, the frame.
+type gonePoint struct {
+	p    point
+	ring []uint32
+	at   int
+}
+
+// ReviveAge, DeadAge: how many frames the gone points and the gone
+// triangles' cuts are kept (the hits on call1 and call3: 97% within 120)
+const ReviveAge, DeadAge = 120, 120
+
+const reviveDist = 2.0
 
 type bpoint struct {
 	id     uint32 // lasting (the triangles' vertices)
@@ -81,6 +104,7 @@ type bpoint struct {
 // BStats of a frame.
 type BStats struct {
 	Bytes, Points, Fixed, Added, Dropped, Raised, Lowered int
+	Revived                                               int // of the added, a gone point's id back
 	MotionBytes, Moved                                    int
 	MapBits, NewBits, FixBits                             int
 	Refreshed                                             int // blocks drawn again after a motion
@@ -187,7 +211,9 @@ func (b *Blue) colourNew(x, y int, nb *int) [3]float64 {
 		lv := int(math.Round(b.sm[k][o] / colStep[k]))
 		pl := int(math.Round(b.c[k][o] / colStep[k]))
 		col[k] = math.Min(255, float64(lv)*colStep[k])
-		*nb += sgolomb(lv - pl)
+		if !b.NoColour {
+			*nb += sgolomb(lv - pl)
+		}
 	}
 	return col
 }
@@ -196,7 +222,7 @@ func (b *Blue) colourNew(x, y int, nb *int) [3]float64 {
 func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 	blueOnce.Do(makeBlue)
 	if w != b.w || h != b.h {
-		*b = Blue{LambdaMin: b.LambdaMin, MaxB: b.MaxB, Motion: b.Motion, RefreshLambda: b.RefreshLambda, w: w, h: h}
+		*b = Blue{LambdaMin: b.LambdaMin, MaxB: b.MaxB, Motion: b.Motion, RefreshLambda: b.RefreshLambda, NoColour: b.NoColour, Revive: b.Revive, w: w, h: h}
 		b.bw, b.bh = (w+blueBlock-1)/blueBlock, (h+blueBlock-1)/blueBlock
 		for k := 0; k < 3; k++ {
 			b.t[k], b.sm[k], b.c[k] = make([]float64, w*h), make([]float64, w*h), make([]float64, w*h)
@@ -421,6 +447,32 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 	for _, g := range gone {
 		b.gonePos[g.id] = point{g.x, g.y}
 	}
+	b.frameNo++
+	if b.Revive {
+		if b.recent == nil {
+			b.recent = map[uint32]gonePoint{}
+		}
+		for id, g := range b.recent {
+			if b.frameNo-g.at > ReviveAge {
+				delete(b.recent, id)
+			}
+		}
+		for _, g := range gone {
+			var ring []uint32
+			if b.mesh != nil && b.inMesh[g.id] {
+				seen := map[uint32]bool{}
+				for _, t := range b.mesh.around(g.id) {
+					for _, v := range b.mesh.tris[t].v {
+						if v != g.id && v < superID && !seen[v] {
+							seen[v] = true
+							ring = append(ring, v)
+						}
+					}
+				}
+			}
+			b.recent[g.id] = gonePoint{point{g.x, g.y}, ring, b.frameNo}
+		}
+	}
 	if gaps != nil {
 		for _, q := range gone {
 			gaps[b.blockOf(q.x, q.y)] = true
@@ -438,7 +490,9 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 	if added > 0 {
 		b.geometry(true)
 	}
-	b.fix(&st, &nb, lambda, lmin, nil)
+	if !b.NoColour {
+		b.fix(&st, &nb, lambda, lmin, nil)
+	}
 	if refresh != nil {
 		// the refreshed blocks' points: new ones marked, colours made truer
 		// at the refresh's price
@@ -448,7 +502,9 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 			}
 		}
 		keepL := b.lastLambda
-		b.fix(&st, &nb, lmin/2, b.RefreshLambda, refresh)
+		if !b.NoColour {
+			b.fix(&st, &nb, lmin/2, b.RefreshLambda, refresh)
+		}
 		b.lastLambda = keepL
 	}
 	st.Bytes = (nb + 7) / 8
@@ -1086,6 +1142,41 @@ func (b *Blue) add(nb *int, st *BStats, only []bool) int {
 	}
 	added := 0
 	before := *nb
+	var alive map[uint32]bool
+	if b.Revive && len(b.recent) > 0 {
+		alive = make(map[uint32]bool, len(b.pts))
+		for _, p := range b.pts {
+			alive[p.id] = true
+		}
+	}
+	// newID: a gone point's id back (Revive), else a new one
+	newID := func(x, y float64) uint32 {
+		best, bd := uint32(0), reviveDist*reviveDist
+		for id, g := range b.recent {
+			d := (g.p.x-x)*(g.p.x-x) + (g.p.y-y)*(g.p.y-y)
+			if d > bd || d == bd && best != 0 && id > best {
+				continue
+			}
+			here := 0
+			for _, v := range g.ring {
+				if alive[v] {
+					here++
+				}
+			}
+			if 2*here < len(g.ring) || len(g.ring) == 0 {
+				continue
+			}
+			best, bd = id, d
+		}
+		if best != 0 {
+			delete(b.recent, best)
+			delete(b.tmpl, best)
+			st.Revived++
+			return best
+		}
+		b.nextID++
+		return b.nextID
+	}
 	for by := 0; by < b.bh; by++ {
 		for bx := 0; bx < b.bw; bx++ {
 			if only != nil && !only[by*b.bw+bx] {
@@ -1098,8 +1189,7 @@ func (b *Blue) add(nb *int, st *BStats, only []bool) int {
 						continue
 					}
 					col := b.colourNew(x, y, nb)
-					b.nextID++
-					b.pts = append(b.pts, bpoint{id: b.nextID, x: float64(x), y: float64(y), col: col, sp: sp, mark: b.newMark})
+					b.pts = append(b.pts, bpoint{id: newID(float64(x), float64(y)), x: float64(x), y: float64(y), col: col, sp: sp, mark: b.newMark})
 					g.cell[g.at(float64(x), float64(y))] = append(g.cell[g.at(float64(x), float64(y))], int32(len(b.pts)-1))
 					added++
 				}

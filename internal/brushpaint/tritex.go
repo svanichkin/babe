@@ -15,6 +15,8 @@ import (
 // estimate.
 type TriTex struct {
 	Tol      float64
+	NoFlat   bool // the experiment's switch: no one-colour cuts
+	NoDead   bool // the experiment's switch: no cache of the gone triangles' cuts
 	CacheMax int
 
 	have    map[[3]uint32]ttex
@@ -28,31 +30,86 @@ type TriTex struct {
 	nextE   int
 	// the last frame's counts
 	Tris, Keep, Hit, Fresh int
-	Bytes                  int
-	Marked                 []TriMark // the triangles sent this frame (from the cache or new) and their pixels
+	Offset, Born           int // a colour offset only; triangles new this frame
+	// what the textures' bits went to this frame: new triangles' cuts,
+	// living triangles' new cuts, cache numbers, which triangle (6 bits a
+	// sent one); and the new triangles' cuts as sent (for a look)
+	BornBits, RefreshBits, HitBits, WhichBits float64
+	OffBits                                   float64 // the kept triangles' brightness corrections
+	BornSent, RefreshSent                     int
+	Flat                                      int      // the new cuts sent as one colour
+	BornFlat, RefreshFlat                     int      // of them for new triangles, for living ones
+	BornFlatBits, RefreshFlatBits             float64  // their bits
+	Dump                                      [][2]Cut // the cut taken from the frame and the one sent (new triangles)
+
+	pic  [3][]byte
+	orig map[[3]uint32]*otex // the triangles' original cuts (pixels as they were)
+	// the cuts of triangles gone lately, DeadAge frames (by their corners' ids, the frame
+	// they went): one coming back takes its cut again if it still holds
+	dead   map[[3]uint32]deadCut
+	fno    int
+	Bytes  int
+	Marked []TriMark // the triangles sent this frame (from the cache or new) and their pixels
 }
 
 // TriMark: a triangle sent this frame.
 type TriMark struct {
 	Fresh  bool
+	Flat   bool // sent as one colour
 	Pixels []int
 }
 
+// ttCacheExact: a cache entry stands for a triangle's new picture only
+// within this mean squared error a sample (about 3 levels).
+const ttCacheExact = 9.0
+
 type ttex struct {
-	s int
-	v [3][]float64
+	s    int
+	v    [3][]float64
+	area float64 // the triangle's area when its picture was taken
 }
 
 var ttWt = [3]float64{1, 0.5, 0.5}
 
-func ttSide(area float64) int {
-	switch {
-	case area < 24:
-		return 4
-	case area < 120:
-		return 8
+func b2f(v bool) float64 {
+	if v {
+		return 1
 	}
-	return 16
+	return 0
+}
+
+// ttFlat: the least contrast (std, levels) a cut is evened by, so that a
+// flat triangle's noise is not blown up into a pattern
+const ttFlat = 4.0
+
+// stretch: how much the triangle cut at c0 is drawn larger at c, at most
+// in any direction (the largest singular value of the map between them).
+func stretch(c0, c [3][2]float64) float64 {
+	a0, b0 := c0[1][0]-c0[0][0], c0[2][0]-c0[0][0]
+	c0y, d0 := c0[1][1]-c0[0][1], c0[2][1]-c0[0][1]
+	det0 := a0*d0 - b0*c0y
+	if math.Abs(det0) < 1e-9 {
+		return math.Inf(1)
+	}
+	a1, b1 := c[1][0]-c[0][0], c[2][0]-c[0][0]
+	c1, d1 := c[1][1]-c[0][1], c[2][1]-c[0][1]
+	// M = E · E0⁻¹
+	ia, ib, ic, id := d0/det0, -b0/det0, -c0y/det0, a0/det0
+	m00, m01 := a1*ia+b1*ic, a1*ib+b1*id
+	m10, m11 := c1*ia+d1*ic, c1*ib+d1*id
+	s := m00*m00 + m01*m01 + m10*m10 + m11*m11
+	det := m00*m11 - m01*m10
+	return math.Sqrt((s + math.Sqrt(math.Max(0, s*s-4*det*det))) / 2)
+}
+
+// ttSide: the samples a side of a triangle's cut: about one a pixel along
+// its longest edge (4 to 24).
+func ttSide(c [3][2]float64) int {
+	m := 0.0
+	for e := 0; e < 3; e++ {
+		m = math.Max(m, math.Hypot(c[(e+1)%3][0]-c[e][0], c[(e+1)%3][1]-c[e][1]))
+	}
+	return max(4, min(24, int(math.Ceil(m))))
 }
 
 var ttSamples = map[int][][3]float64{}
@@ -62,7 +119,7 @@ var ttSamples = map[int][][3]float64{}
 var ttTablesOnce sync.Once
 
 func ttTables() {
-	for _, s := range []int{4, 5, 8, 16} {
+	for s := 4; s <= 24; s++ {
 		ttSamplesMake(s)
 		ttPermsMake(s)
 	}
@@ -89,6 +146,12 @@ func ttSamplesMake(s int) [][3]float64 {
 // Frame), src the camera's frame, shown the points' picture; returns the
 // picture drawn from the textures.
 func (tt *TriTex) Frame(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
+	return tt.frameOrig(b, src, shown, w, h)
+}
+
+// frameStd: the earlier way (cuts resampled to the standard triangle, a
+// cache by the learned hash): not used.
+func (tt *TriTex) frameStd(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 	if tt.have == nil {
 		tt.have, tt.entries = map[[3]uint32]ttex{}, map[int]centry{}
 		tt.tables = [2]map[int][]int{{}, {}}
@@ -136,7 +199,17 @@ func (tt *TriTex) Frame(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 	idxBits := float64(bits.Len(uint(tt.CacheMax - 1)))
 	corners, ids := b.Triangles()
 	next := map[[3]uint32]ttex{}
-	tt.Tris, tt.Keep, tt.Hit, tt.Fresh = len(corners), 0, 0, 0
+	tt.Tris, tt.Keep, tt.Hit, tt.Fresh, tt.Offset, tt.Born = len(corners), 0, 0, 0, 0, 0
+	tt.BornBits, tt.RefreshBits, tt.HitBits, tt.WhichBits, tt.BornSent, tt.RefreshSent = 0, 0, 0, 0, 0, 0
+	tt.Dump = tt.Dump[:0]
+	// a new triangle's free picture: what the decoder shows (the textures'
+	// picture of the frame before), the points' canvas on the first
+	if tt.pic[0] != nil && len(tt.pic[0]) == w*h {
+		shown = tt.pic
+	}
+	areaOf := func(c [3][2]float64) float64 {
+		return math.Abs((c[1][0]-c[0][0])*(c[2][1]-c[0][1])-(c[1][1]-c[0][1])*(c[2][0]-c[0][0])) / 2
+	}
 	sent := map[[3]uint32]bool{} // true: new
 	tt.Marked = tt.Marked[:0]
 	var fb float64
@@ -149,8 +222,12 @@ func (tt *TriTex) Frame(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 	sides := make([]int, n)
 	parallel(n, func(t int) {
 		c := corners[t]
-		area := math.Abs((c[1][0]-c[0][0])*(c[2][1]-c[0][1])-(c[1][1]-c[0][1])*(c[2][0]-c[0][0])) / 2
-		s := ttSide(area)
+		// a living triangle is seen at its stored cut's sampling (the cut
+		// never resampled); a new one at about a sample a pixel
+		s := ttSide(c)
+		if d, ok := tt.have[ids[t]]; ok {
+			s = d.s
+		}
 		sides[t] = s
 		if pc, ok := tt.corners[ids[t]]; ok && pc == c && tt.prevY != nil {
 			if d, ok := tt.have[ids[t]]; ok && d.s == s {
@@ -197,14 +274,29 @@ func (tt *TriTex) Frame(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 		}
 		target := targets[t]
 		d, ok := tt.have[key]
-		if !ok || d.s != s {
-			d = cut(shown, c, s) // a new triangle: the picture under it, free
-			put(d)               // both ends have it: the cache too
+		born := !ok
+		if born {
+			// a new triangle (a point came or went): its own cut is sent;
+			// what the screen shows under it is only what the difference
+			// is coded against
+			tt.Born++
+			d = cut(shown, c, s)
+			d.area = 0 // never kept as it is: sent below
 		}
-		if mse(target, d, e0) <= tt.Tol {
+		// the stored cut, warped by the three corners, against the frame:
+		// still like it (and not stretched or squeezed past twice since it
+		// was cut) - nothing sent; else a new cut
+		ar := areaOf(c) / math.Max(1, d.area)
+		if !born && ar <= 2 && ar >= 0.5 && mse(target, d, e0) <= tt.Tol {
 			tt.Keep++
 			next[key] = d
 			continue
+		}
+		// a new cut at the triangle's sampling now (about a sample a pixel)
+		if ns := ttSide(c); ns != s {
+			s = ns
+			target = cut(src, c, s)
+			d = cut(shown, c, s)
 		}
 		// the cache by the learned hash (its bucket and those a bit away);
 		// a candidate laid on the target by the turn that puts each corner
@@ -253,7 +345,7 @@ func (tt *TriTex) Frame(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 			}
 		}
 		var newBits float64
-		nt := ttex{s: s}
+		nt := ttex{s: s, area: areaOf(c)}
 		for k := 0; k < 3; k++ {
 			for i := range target.v[k] {
 				r := int(math.Round((target.v[k][i] - d.v[k][i]) / qstep[k]))
@@ -262,12 +354,16 @@ func (tt *TriTex) Frame(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 			}
 		}
 		hitBits := idxBits + 4 // the number, the luma's offset
-		if best >= 0 && bestE <= tt.Tol && hitBits < newBits {
+		// the cache only when nearly the same (else a lookalike within the
+		// tolerance); otherwise the picture itself, at full quality
+		if best >= 0 && bestE <= ttCacheExact && hitBits < newBits {
 			sent[key] = false
 			tt.Hit++
 			fb += 6 + hitBits
+			tt.HitBits += hitBits
+			tt.WhichBits += 6
 			ct := cands[best].t
-			nd := ttex{s: s}
+			nd := ttex{s: s, area: areaOf(c)}
 			for k := 0; k < 3; k++ {
 				nd.v[k] = make([]float64, len(bestMap))
 				for j, src := range bestMap {
@@ -279,8 +375,19 @@ func (tt *TriTex) Frame(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 			sent[key] = true
 			tt.Fresh++
 			fb += 6 + newBits
+			tt.WhichBits += 6
+			if born {
+				tt.BornBits += newBits
+				tt.BornSent++
+				if len(tt.Dump) < 40 {
+					_ = target // the old dump (standard triangle) dropped
+				}
+			} else {
+				tt.RefreshBits += newBits
+				tt.RefreshSent++
+			}
 			next[key] = nt
-			put(nt)
+			put(nt) // the cut, kept unchanged at both ends
 		}
 	}
 	tt.corners = newCorners
@@ -336,6 +443,7 @@ func (tt *TriTex) Frame(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
 			}
 		}
 	}
+	tt.pic = out
 	return out
 }
 
@@ -444,5 +552,396 @@ func ttAlign(s, tp, cp int) []int {
 	for q := range pt {
 		out[pt[q]] = pc[q]
 	}
+	return out
+}
+
+// Cut (for tests): a triangle's luma as cut: its box W x H, the pixels in
+// the triangle (In) and their values.
+type Cut struct {
+	W, H int
+	V    []float64
+	In   []bool
+}
+
+// otex: a triangle's original cut: the frame's pixels inside the triangle
+// as it was then (its corners c0), in its box, kept unchanged; both ends
+// know which pixels are inside from the corners (no mask sent).
+type deadCut struct {
+	o  *otex
+	at int
+}
+
+type otex struct {
+	c0     [3][2]float64
+	x0, y0 int
+	bw, bh int
+	v      [3][]float64
+	in     []bool
+	off    [3]float64 // the brightness correction on it (each channel), as the decoder has it
+	flat   bool       // sent as one colour
+}
+
+func triBox(c [3][2]float64, w, h int) (int, int, int, int) {
+	x0 := max(0, int(math.Floor(min(c[0][0], c[1][0], c[2][0]))))
+	x1 := min(w-1, int(math.Ceil(max(c[0][0], c[1][0], c[2][0]))))
+	y0 := max(0, int(math.Floor(min(c[0][1], c[1][1], c[2][1]))))
+	y1 := min(h-1, int(math.Ceil(max(c[0][1], c[1][1], c[2][1]))))
+	return x0, y0, x1, y1
+}
+
+// bary: the weights of (x, y) on triangle c (ok: inside).
+func bary(c [3][2]float64, x, y float64) (float64, float64, float64, bool) {
+	d := (c[1][0]-c[0][0])*(c[2][1]-c[0][1]) - (c[1][1]-c[0][1])*(c[2][0]-c[0][0])
+	if math.Abs(d) < 1e-9 {
+		return 0, 0, 0, false
+	}
+	wb := ((x-c[0][0])*(c[2][1]-c[0][1]) - (y-c[0][1])*(c[2][0]-c[0][0])) / d
+	wc := ((c[1][0]-c[0][0])*(y-c[0][1]) - (c[1][1]-c[0][1])*(x-c[0][0])) / d
+	wa := 1 - wb - wc
+	return wa, wb, wc, wa >= -1e-6 && wb >= -1e-6 && wc >= -1e-6
+}
+
+// sample: the original cut at (x, y) of its frame: bilinear over the pixels
+// inside it (the weights of those outside left out).
+func (o *otex) sample(k int, x, y float64) (float64, bool) {
+	fx, fy := x-float64(o.x0), y-float64(o.y0)
+	i0, j0 := int(math.Floor(fx)), int(math.Floor(fy))
+	tx, ty := fx-float64(i0), fy-float64(j0)
+	var s, sw float64
+	for _, q := range [4][3]float64{{0, 0, (1 - tx) * (1 - ty)}, {1, 0, tx * (1 - ty)}, {0, 1, (1 - tx) * ty}, {1, 1, tx * ty}} {
+		i, j := i0+int(q[0]), j0+int(q[1])
+		if i < 0 || j < 0 || i >= o.bw || j >= o.bh || !o.in[j*o.bw+i] || q[2] <= 0 {
+			continue
+		}
+		s += q[2] * o.v[k][j*o.bw+i]
+		sw += q[2]
+	}
+	if sw <= 0 {
+		// the nearest pixel inside
+		best, bd := -1, math.Inf(1)
+		for j := 0; j < o.bh; j++ {
+			for i := 0; i < o.bw; i++ {
+				if o.in[j*o.bw+i] {
+					if d := (float64(i)-fx)*(float64(i)-fx) + (float64(j)-fy)*(float64(j)-fy); d < bd {
+						best, bd = j*o.bw+i, d
+					}
+				}
+			}
+		}
+		if best < 0 {
+			return 0, false
+		}
+		return o.v[k][best], true
+	}
+	return s / sw, true
+}
+
+// frameOrig: the triangles' original cuts (the user's way): a triangle new
+// (the mesh changed round a point come or gone) gets its cut: the frame's
+// pixels inside it, as they are, sent as their difference from what the
+// screen shows there (quantised 4 / 8 / 8, exp-Golomb); both ends keep the
+// cut unchanged and draw it on the triangle as it moves, each pixel taking
+// its place in the cut by the three corners (affine). The coder draws the
+// same and checks it against the frame: within the tolerance (a mean
+// squared error a pixel, chroma weighed half) and not stretched past twice,
+// nothing is sent; else a new cut. Plus 6 bits which triangle a living
+// triangle's new cut.
+func (tt *TriTex) frameOrig(b *Blue, src, shown [3][]byte, w, h int) [3][]byte {
+	if tt.orig == nil {
+		tt.orig = map[[3]uint32]*otex{}
+	}
+	if tt.pic[0] != nil && len(tt.pic[0]) == w*h {
+		shown = tt.pic // what the decoder shows: the cuts' picture before
+	}
+	qstep := [3]float64{4, 8, 8}
+	corners, ids := b.Triangles()
+	tt.Tris, tt.Keep, tt.Hit, tt.Fresh, tt.Offset, tt.Born = len(corners), 0, 0, 0, 0, 0
+	tt.BornBits, tt.RefreshBits, tt.HitBits, tt.WhichBits, tt.BornSent, tt.RefreshSent = 0, 0, 0, 0, 0, 0
+	tt.Dump = tt.Dump[:0]
+	tt.Marked = tt.Marked[:0]
+	tt.Flat, tt.OffBits = 0, 0
+	tt.BornFlat, tt.RefreshFlat, tt.BornFlatBits, tt.RefreshFlatBits = 0, 0, 0, 0
+	n := len(corners)
+	// each triangle (in parallel): its stored cut drawn where it is now
+	// against the frame; a new cut where it is new or off
+	type res struct {
+		cut          *otex
+		keep, born   bool
+		flat         bool // sent as one colour
+		offChanged   bool // kept, its brightness correction changed
+		revived      bool // kept: a gone triangle's cut taken again
+		bits         float64
+		dumpF, dumpS Cut
+	}
+	rs := make([]res, n)
+	parallel(n, func(t int) {
+		c := corners[t]
+		o := tt.orig[ids[t]]
+		born := o == nil
+		// a new triangle that was here before: its cut from then, checked
+		// as a living one's (one bit says whether it is taken)
+		revived := false
+		if born && !tt.NoDead {
+			if d, ok := tt.dead[ids[t]]; ok {
+				o, revived = d.o, true
+			}
+		}
+		x0, y0, x1, y1 := triBox(c, w, h)
+		// point 5: the stored cut is drawn larger than it was cut (its
+		// strongest stretch in any direction over 2): blurred, a new one;
+		// smaller is no loss
+		if o != nil && stretch(o.c0, c) <= 2 {
+			// point 3: the stored cut drawn where the triangle is now
+			// against the frame there, by their pattern alone: each one's
+			// mean taken off and its contrast evened (std, at least
+			// ttFlat so flat ones stay flat), then 1 - their likeness
+			// (0 the same pattern, 1 none, 2 the opposite)
+			var sf, sv, sff, svv, sfv [3]float64
+			cnt := 0
+			for y := y0; y <= y1; y++ {
+				for x := x0; x <= x1; x++ {
+					wa, wb, wc, in := bary(c, float64(x), float64(y))
+					if !in {
+						continue
+					}
+					px := wa*o.c0[0][0] + wb*o.c0[1][0] + wc*o.c0[2][0]
+					py := wa*o.c0[0][1] + wb*o.c0[1][1] + wc*o.c0[2][1]
+					for k := 0; k < 3; k++ {
+						v, _ := o.sample(k, px, py)
+						f := float64(src[k][y*w+x])
+						sf[k] += f
+						sv[k] += v
+						sff[k] += f * f
+						svv[k] += v * v
+						sfv[k] += f * v
+					}
+					cnt++
+				}
+			}
+			var dist, wsum float64
+			if cnt > 0 {
+				nn := float64(cnt)
+				// a flat cut where the frame is still flat: the same (its
+				// noise is no pattern); the colour is the brightness's
+				frameFlat := o.flat
+				for k := 0; k < 3; k++ {
+					mf, mv := sf[k]/nn, sv[k]/nn
+					vf := math.Max(0, sff[k]/nn-mf*mf)
+					frameFlat = frameFlat && vf <= ttFlat*ttFlat
+					vv := math.Max(0, svv[k]/nn-mv*mv)
+					cfv := sfv[k]/nn - mf*mv
+					df := math.Max(math.Sqrt(vf), ttFlat)
+					dv := math.Max(math.Sqrt(vv), ttFlat)
+					// the mean square of the evened difference, halved
+					d := (vf/(df*df) + vv/(dv*dv) - 2*cfv/(df*dv)) / 2
+					dist += ttWt[k] * d
+					wsum += ttWt[k]
+				}
+				dist /= wsum
+				if frameFlat {
+					dist = 0
+				}
+			}
+			if cnt == 0 || dist <= tt.Tol {
+				// kept: its brightness put right only when it is off by a
+				// quantisation step or more in some channel; then which
+				// triangle (6 bits) and each channel's change, quantised
+				var r [3]int
+				off := false
+				for k := 0; k < 3 && cnt > 0; k++ {
+					d := (sf[k]-sv[k])/float64(cnt) - o.off[k]
+					r[k] = int(math.Round(d / qstep[k]))
+					off = off || math.Abs(d) >= qstep[k]
+				}
+				if !off {
+					rs[t] = res{cut: o, keep: true, born: born, revived: revived, bits: b2f(revived)}
+					return
+				}
+				no := *o
+				bits := 6.0
+				for k := 0; k < 3; k++ {
+					bits += float64(sgolomb(r[k]))
+					no.off[k] = o.off[k] + float64(r[k])*qstep[k]
+				}
+				rs[t] = res{cut: &no, keep: true, born: born, revived: revived, bits: bits + b2f(revived), offChanged: true}
+				return
+			}
+		}
+		// a new cut: the pixels inside it now, as they are (quantised as
+		// their difference from what the screen shows); a flat one (each
+		// channel's std within ttFlat) as one colour only. One bit says
+		// which.
+		nc := &otex{c0: c, x0: x0, y0: y0, bw: x1 - x0 + 1, bh: y1 - y0 + 1}
+		nc.in = make([]bool, nc.bw*nc.bh)
+		for k := 0; k < 3; k++ {
+			nc.v[k] = make([]float64, nc.bw*nc.bh)
+		}
+		bits := 1.0
+		var s1, s2, sp [3]float64
+		cnt := 0
+		for y := y0; y <= y1; y++ {
+			for x := x0; x <= x1; x++ {
+				if _, _, _, in := bary(c, float64(x), float64(y)); !in {
+					continue
+				}
+				nc.in[(y-y0)*nc.bw+x-x0] = true
+				for k := 0; k < 3; k++ {
+					f := float64(src[k][y*w+x])
+					s1[k] += f
+					s2[k] += f * f
+					sp[k] += float64(shown[k][y*w+x])
+				}
+				cnt++
+			}
+		}
+		flat := cnt > 0 && !tt.NoFlat
+		for k := 0; k < 3 && flat; k++ {
+			m := s1[k] / float64(cnt)
+			flat = s2[k]/float64(cnt)-m*m <= ttFlat*ttFlat
+		}
+		if flat {
+			nc.flat = true
+			// the colour: its difference from the mean the screen shows there
+			for k := 0; k < 3; k++ {
+				pr := sp[k] / float64(cnt)
+				r := int(math.Round((s1[k]/float64(cnt) - pr) / qstep[k]))
+				bits += float64(sgolomb(r))
+				col := math.Max(0, math.Min(255, pr+float64(r)*qstep[k]))
+				for i, in := range nc.in {
+					if in {
+						nc.v[k][i] = col
+					}
+				}
+			}
+		}
+		for y := y0; y <= y1 && !flat; y++ {
+			for x := x0; x <= x1; x++ {
+				_, _, _, in := bary(c, float64(x), float64(y))
+				i := (y-y0)*nc.bw + x - x0
+				if !in {
+					continue
+				}
+				nc.in[i] = true
+				for k := 0; k < 3; k++ {
+					pr := float64(shown[k][y*w+x])
+					r := int(math.Round((float64(src[k][y*w+x]) - pr) / qstep[k]))
+					bits += float64(sgolomb(r))
+					nc.v[k][i] = math.Max(0, math.Min(255, pr+float64(r)*qstep[k]))
+				}
+			}
+		}
+		r := res{cut: nc, born: born, bits: bits + b2f(revived), flat: flat}
+		if born {
+			fv := make([]float64, nc.bw*nc.bh)
+			for y := y0; y <= y1; y++ {
+				for x := x0; x <= x1; x++ {
+					fv[(y-y0)*nc.bw+x-x0] = float64(src[0][y*w+x])
+				}
+			}
+			r.dumpF = Cut{nc.bw, nc.bh, fv, nc.in}
+			r.dumpS = Cut{nc.bw, nc.bh, nc.v[0], nc.in}
+		}
+		rs[t] = r
+	})
+	next := make(map[[3]uint32]*otex, n)
+	var fb float64
+	for t := range rs {
+		r := rs[t]
+		next[ids[t]] = r.cut
+		if r.born {
+			tt.Born++
+		}
+		if r.flat {
+			tt.Flat++
+		}
+		switch {
+		case r.keep && r.revived:
+			tt.Hit++
+			tt.HitBits += r.bits
+			fb += r.bits
+			if r.offChanged {
+				tt.Offset++
+			}
+		case r.keep:
+			tt.Keep++
+			tt.OffBits += r.bits
+			fb += r.bits
+			if r.offChanged {
+				tt.Offset++
+			}
+		case r.born:
+			tt.Fresh++
+			tt.BornSent++
+			tt.BornBits += r.bits
+			if r.flat {
+				tt.BornFlat++
+				tt.BornFlatBits += r.bits
+			}
+			fb += r.bits // a new triangle: known to be new, no which
+			if len(tt.Dump) < 40 {
+				tt.Dump = append(tt.Dump, [2]Cut{r.dumpF, r.dumpS})
+			}
+		default:
+			tt.Fresh++
+			tt.RefreshSent++
+			tt.RefreshBits += r.bits
+			if r.flat {
+				tt.RefreshFlat++
+				tt.RefreshFlatBits += r.bits
+			}
+			tt.WhichBits += 6
+			fb += 6 + r.bits
+		}
+	}
+	// the gone triangles' cuts kept a while; the ones back out of it
+	tt.fno++
+	if tt.dead == nil {
+		tt.dead = map[[3]uint32]deadCut{}
+	}
+	for id, o := range tt.orig {
+		if _, ok := next[id]; !ok {
+			tt.dead[id] = deadCut{o, tt.fno}
+		}
+	}
+	for id, d := range tt.dead {
+		if _, ok := next[id]; ok || tt.fno-d.at > DeadAge {
+			delete(tt.dead, id)
+		}
+	}
+	tt.orig = next
+	tt.Bytes = int(fb/8) + 2
+	// the picture: each pixel of each triangle from its cut
+	var out [3][]byte
+	for k := 0; k < 3; k++ {
+		out[k] = append([]byte(nil), shown[k]...)
+	}
+	for t, c := range corners {
+		o := next[ids[t]]
+		var mark *TriMark
+		if !rs[t].keep {
+			tt.Marked = append(tt.Marked, TriMark{Fresh: true, Flat: rs[t].flat})
+			mark = &tt.Marked[len(tt.Marked)-1]
+		}
+		x0, y0, x1, y1 := triBox(c, w, h)
+		for y := y0; y <= y1; y++ {
+			for x := x0; x <= x1; x++ {
+				wa, wb, wc, in := bary(c, float64(x), float64(y))
+				if !in {
+					continue
+				}
+				px := wa*o.c0[0][0] + wb*o.c0[1][0] + wc*o.c0[2][0]
+				py := wa*o.c0[0][1] + wb*o.c0[1][1] + wc*o.c0[2][1]
+				for k := 0; k < 3; k++ {
+					if v, ok := o.sample(k, px, py); ok {
+						out[k][y*w+x] = uint8(math.Max(0, math.Min(255, math.Round(v+o.off[k]))))
+					}
+				}
+				if mark != nil {
+					mark.Pixels = append(mark.Pixels, y*w+x)
+				}
+			}
+		}
+	}
+	tt.pic = out
 	return out
 }
