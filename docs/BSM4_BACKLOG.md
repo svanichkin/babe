@@ -65,3 +65,19 @@ Tried (docs/BSM4_EXPERIMENTS.md):
    quality, time) and text's time on screens.
 
 ## Last
+
+## Textures of triangles
+
+1. **The points jitter (not solved).** Live, on a still picture, all the
+   points tremble by quarters; each tremble moves the mesh, points come
+   and go, new triangles take textures (a still frame 217-642 B, 61-155
+   motion corrections). The anchor already holds (a tracking point looks
+   for its own sample, renewed only past a mean square of 64). Seen
+   causes, none tried yet: the match's flat minimum (the quarters around
+   the true place all but equal, the noise picks one: take a new place
+   only when better than the current one by more than the noise); the
+   neighbours' prediction pulling a point a quarter (a prediction under
+   half a pixel as none, both ends); the other points taking the
+   trackers' rounded mean every frame (each to keep its fraction and
+   move at half a pixel, both ends). Also: in NoColour the points'
+   canvas (the trackers, their sureness) is made of colours never sent.
