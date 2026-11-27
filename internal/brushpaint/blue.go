@@ -86,7 +86,13 @@ type BStats struct {
 	Refreshed                                             int // blocks drawn again after a motion
 	Rough, MovingBlocks                                   int // blocks waiting for a refresh; moving now
 	Triangulated                                          int // times the triangles were made again
-	Lambda, PSNR                                          float64
+	// the motion sent: corrections, their which-point (gap) and vector bits,
+	// their sizes in quarters (|dx|+|dy| 1, 2, 3-4, 5-8, more), how many
+	// equal a tracking neighbour's correction sent this frame; the tracking
+	// points
+	TrkSent, TrkGapBits, TrkVecBits, TrkSameAsNeighbour, Trackers int
+	TrkSize                                                       [5]int
+	Lambda, PSNR                                                  float64
 }
 
 // blueMoveMean: a block moves when one of its 8 x 8s' luma differs from the
@@ -269,7 +275,7 @@ func (b *Blue) Frame(src [3][]byte, w, h int) ([3][]byte, BStats) {
 		b.madeAt = b.LambdaMin
 	} else if b.Motion {
 		var mbits int
-		st.Moved, mbits = b.movePoints(lambda)
+		st.Moved, mbits = b.movePoints(lambda, &st)
 		st.MotionBytes = (mbits + 7) / 8
 		nb += mbits
 	}
@@ -554,7 +560,7 @@ func (b *Blue) grow1(m []bool) []bool {
 // Every other point measures nothing and costs nothing: it takes the
 // tracking points' motions near it blended by distance (within trackReach),
 // or else goes on as it went. Returns the points moved and the bits.
-func (b *Blue) movePoints(lambda float64) (int, int) {
+func (b *Blue) movePoints(lambda float64, st *BStats) (int, int) {
 	w, h := b.w, b.h
 	n := len(b.pts)
 	fw, fh := float64(w-1), float64(h-1)
@@ -638,7 +644,24 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 		k := cell(p.x, p.y)
 		tgrid[k] = append(tgrid[k], c.i)
 	}
-	sort.Ints(trk) // sent in the points' order
+	// sent in the order of their places (bands of 16 rows, back and forth):
+	// a point's neighbours above and before it are sent first, its
+	// prediction from them (in the points' order the first of an area had
+	// none and sent its whole motion)
+	sort.SliceStable(trk, func(a, c int) bool {
+		pa, pc := b.pts[trk[a]], b.pts[trk[c]]
+		ba, bc := int(pa.y)/16, int(pc.y)/16
+		if ba != bc {
+			return ba < bc
+		}
+		if pa.x != pc.x {
+			if ba%2 == 0 {
+				return pa.x < pc.x
+			}
+			return pa.x > pc.x
+		}
+		return trk[a] < trk[c]
+	})
 	// the coder: each tracking point's motion (in parallel)
 	const r = 8
 	best := make([][2]float64, len(trk))
@@ -728,6 +751,8 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 	// in order: the prediction, the difference sent where it pays
 	nvx, nvy := make([]float64, n), make([]float64, n)
 	done := make([]bool, n)
+	sentQ := make([][2]int, n) // the corrections sent this frame (0, 0: none)
+	st.Trackers = len(trk)
 	bits, last := 1, -1
 	for k, i := range trk {
 		p := &b.pts[i]
@@ -752,6 +777,13 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 		if qx != 0 || qy != 0 {
 			nbits := expGolomb(uint(k-last-1)) + sgolomb(qx) + sgolomb(qy)
 			ep := costT(tws[k], p, px, py)
+			// found where predicted within the noise: nothing to correct
+			// (on a still picture the noise pulled corrections a quarter
+			// pixel this way and that)
+			if ep/float64((2*r+1)*(2*r+1)) <= TrackStill {
+				nvx[i], nvy[i], done[i] = vx, vy, true
+				continue
+			}
 			area := float64((2*r + 1) * (2*r + 1))
 			// the area that takes this motion: the frame's share of a
 			// tracking point
@@ -763,6 +795,33 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 			if gain > min(lambda, blueMotionPrice)*float64(nbits)/8 {
 				vx, vy = px+float64(qx)/4, py+float64(qy)/4
 				bits += nbits
+				// counted: what the motion's bits go to
+				st.TrkSent++
+				st.TrkGapBits += expGolomb(uint(k - last - 1))
+				st.TrkVecBits += sgolomb(qx) + sgolomb(qy)
+				sz := abs(qx) + abs(qy)
+				switch {
+				case sz <= 1:
+					st.TrkSize[0]++
+				case sz == 2:
+					st.TrkSize[1]++
+				case sz <= 4:
+					st.TrkSize[2]++
+				case sz <= 8:
+					st.TrkSize[3]++
+				default:
+					st.TrkSize[4]++
+				}
+				same := false
+				near(p.x, p.y, trackReach, func(j int) {
+					if sentQ[j] == [2]int{qx, qy} {
+						same = true
+					}
+				})
+				if same {
+					st.TrkSameAsNeighbour++
+				}
+				sentQ[i] = [2]int{qx, qy}
 				last = k
 			}
 		}
@@ -848,6 +907,10 @@ func (b *Blue) movePoints(lambda float64) (int, int) {
 // trackMin: a tracking point's least structure eigenvalue a pixel (the
 // canvas's luma gradient squared); trackGap: none within this of another;
 // trackReach: the tracking points a point takes its motion from.
+// TrackStill: a tracking point found where predicted within this mean
+// squared error a pixel sends no correction.
+var TrackStill = 9.0
+
 // blueMotionPrice: the price of a byte of motion at the most (q60's).
 const blueMotionPrice = 375.0
 
@@ -1548,4 +1611,11 @@ func (b *Blue) Places() []PointPlace {
 		}
 	}
 	return out
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
