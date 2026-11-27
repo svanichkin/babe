@@ -32,7 +32,12 @@ type Video struct {
 	Prio      int     // the order places get the work: 0 the most error, 1 error per sample of the window, 2 error per side
 	Gate      float64 // a place is tried only if one colour over its window or a half of it takes away Gate x a stamp's price; 0: no gate
 	Coded     bool    // the stamps' bytes as an adaptive range coder tells them (stampcode.go), not 6 B each
-	sm        stampModel
+	// MotionCoded: the motion field told by an adaptive range coder (a node
+	// "as it was the frame before", its context the left and upper nodes;
+	// else its difference from the left node's, or the upper's)
+	MotionCoded bool
+	mv          motionCode
+	sm          stampModel
 
 	w, h       int
 	cv         canvas
@@ -83,7 +88,9 @@ const (
 )
 
 // Reset forgets the canvas (the next frame starts afresh).
-func (v *Video) Reset() { v.started, v.lastLambda, v.sm = false, 0, stampModel{} }
+func (v *Video) Reset() {
+	v.started, v.lastLambda, v.sm, v.mv = false, 0, stampModel{}, motionCode{}
+}
 
 // Frame codes a frame (Y, Cb, Cr planes, w x h) and returns the canvas as
 // the decoder has it.
@@ -313,8 +320,15 @@ func (v *Video) move() (int, int) {
 			moved++
 		}
 	}
+	bytes := 1 + (nx*ny+7)/8 + moved
 	if moved == 0 {
-		return 1, 0
+		bytes = 1
+	}
+	if v.MotionCoded {
+		bytes = int(math.Ceil(v.mv.bits(vx, vy, nx, ny) / 8))
+	}
+	if moved == 0 {
+		return bytes, 0
 	}
 	// the canvas moved (nearest sample of the old canvas at x - field(x))
 	old := &v.old
@@ -339,7 +353,7 @@ func (v *Video) move() (int, int) {
 			}
 		}
 	}
-	return 1 + (nx*ny+7)/8 + moved, moved
+	return bytes, moved
 }
 
 // evalFast: as eval, in one pass (the gain from five sums a channel).

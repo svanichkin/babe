@@ -60,3 +60,50 @@ func (m *stampModel) bits(s Stamp) float64 {
 	}
 	return b
 }
+
+// motionCode: the brush video's motion field by an adaptive model (both
+// ends): each node in raster order, "as the frame before" (by how many of
+// the left and upper nodes were); else the vector's difference from the
+// left node's (the upper's at a row's start), each part adaptive.
+type motionCode struct {
+	same   [3]adaptN
+	dx, dy adaptN
+	px, py []int
+}
+
+func (m *motionCode) bits(vx, vy []int, nx, ny int) float64 {
+	if len(m.px) != len(vx) {
+		m.px, m.py = make([]int, len(vx)), make([]int, len(vy))
+	}
+	b := 0.0
+	same := make([]bool, len(vx))
+	for j := 0; j < ny; j++ {
+		for i := 0; i < nx; i++ {
+			n := j*nx + i
+			ctx := 0
+			if i > 0 && same[n-1] {
+				ctx++
+			}
+			if j > 0 && same[n-nx] {
+				ctx++
+			}
+			same[n] = vx[n] == m.px[n] && vy[n] == m.py[n]
+			if same[n] {
+				b += m.same[ctx].bits(1, 2)
+				continue
+			}
+			b += m.same[ctx].bits(0, 2)
+			rx, ry := 0, 0
+			switch {
+			case i > 0:
+				rx, ry = vx[n-1], vy[n-1]
+			case j > 0:
+				rx, ry = vx[n-nx], vy[n-nx]
+			}
+			b += m.dx.bits(vx[n]-rx+32, 65) + m.dy.bits(vy[n]-ry+32, 65)
+		}
+	}
+	copy(m.px, vx)
+	copy(m.py, vy)
+	return b
+}

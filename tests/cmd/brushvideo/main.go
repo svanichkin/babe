@@ -41,19 +41,20 @@ func main() {
 	fh.ReadAt(hdr[:], 0)
 	w, h := int(binary.LittleEndian.Uint16(hdr[:])), int(binary.LittleEndian.Uint16(hdr[2:]))
 	v := brushpaint.Video{
-		MaxB:      int(env("MAXB", 1000)),
-		LambdaMin: env("LMIN", 0.5),
-		Work:      int64(env("WORK", 0)),
-		Motion:    os.Getenv("MOTION") == "1",
-		Wash:      os.Getenv("WASH") == "1",
-		Probes:    int(env("PROBES", 0)),
-		Gate:      env("GATE", 0),
-		Sub:       os.Getenv("SUB") == "1",
-		SmallTurn: os.Getenv("SMALLTURN") == "1",
-		Sparse:    os.Getenv("SPARSE") == "1",
-		Prio:      int(env("PRIO", 0)),
-		Hex:       os.Getenv("HEX") == "1",
-		Coded:     os.Getenv("CODED") == "1",
+		MaxB:        int(env("MAXB", 1000)),
+		LambdaMin:   env("LMIN", 0.5),
+		Work:        int64(env("WORK", 0)),
+		Motion:      os.Getenv("MOTION") == "1",
+		Wash:        os.Getenv("WASH") == "1",
+		Probes:      int(env("PROBES", 0)),
+		Gate:        env("GATE", 0),
+		Sub:         os.Getenv("SUB") == "1",
+		SmallTurn:   os.Getenv("SMALLTURN") == "1",
+		Sparse:      os.Getenv("SPARSE") == "1",
+		Prio:        int(env("PRIO", 0)),
+		Hex:         os.Getenv("HEX") == "1",
+		Coded:       os.Getenv("CODED") == "1",
+		MotionCoded: os.Getenv("MOTIONCODED") == "1",
 	}
 	nf := int(env("FRAMES", 300))
 	if pf := os.Getenv("CPUPROF"); pf != "" {
