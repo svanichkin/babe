@@ -99,6 +99,7 @@ func main() {
 		}
 	}()
 	rate, bucket := env("RATE", 0), 0.0
+	base, priceK := v.LambdaMin, 1.0
 	var dA, dK0, dAg, dK10, dMov, dLaid int
 	var dR [4]int
 	defer func() {
@@ -109,7 +110,11 @@ func main() {
 		}
 	}()
 	for f := 0; f < nf; f++ {
-		if _, err := fh.ReadAt(buf, int64(f*(4+3*w*h)+4)); err != nil {
+		fr := f
+		if fz := int(env("FREEZE", -1)); fz >= 0 {
+			fr = fz // the same frame again and again: a still picture
+		}
+		if _, err := fh.ReadAt(buf, int64(fr*(4+3*w*h)+4)); err != nil {
 			break
 		}
 		var src [3][]byte
@@ -125,6 +130,10 @@ func main() {
 		if rate > 0 {
 			bucket = math.Min(bucket+rate/30, rate)
 			v.MaxB = max(0, int(bucket))
+			v.MotionMinB = 16
+			if os.Getenv("PRICEK") == "1" {
+				v.LambdaMin = base * priceK
+			}
 		}
 		shown, st := v.Frame(src, w, h)
 		if f > 0 {
@@ -139,7 +148,18 @@ func main() {
 			}
 		}
 		if rate > 0 {
-			bucket -= float64(st.Bytes)
+			bucket -= float64(st.Bytes - st.WashBytes)
+			if os.Getenv("PRICEK") == "1" {
+				switch {
+				case bucket > 0.8*rate:
+					priceK = max(1.0/1024, priceK*0.7)
+				case bucket < 0.3*rate:
+					priceK = min(1, priceK*1.5)
+				}
+			}
+			if f%30 == 0 && os.Getenv("TRACE") == "1" {
+				fmt.Printf("frame %d: %d B, stamps %d, %.2f dB, bucket %.0f, price x%.4f (%.1f), work %d\n", f, st.Bytes, st.Stamps, st.PSNR, bucket, priceK, v.LambdaMin, st.Work)
+			}
 		}
 		if os.Getenv("REPEAT") == "1" && f > 0 {
 			// a stamp near one of the frame before's of the same size (within
