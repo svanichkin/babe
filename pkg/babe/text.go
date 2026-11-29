@@ -6,13 +6,11 @@ import (
 	"image"
 	"image/color"
 	"math"
-
-	say "github.com/svanichkin/Babe/third_party/saycodec"
 )
 
 // text cells below the block mode's lowest qualities (Encoder.TextCellScale,
-// -ctext=s, experimental): the picture as one frame of Say's terminal codec
-// (third_party/saycodec), cells of about 4s x 8s pixels, each a glyph and
+// -ctext=s, experimental): the picture as one frame of Babe text
+// (text_codec.go), cells of about 4s x 8s pixels, each a glyph and
 // two colours of the frame's palette (Y 6 bits, Cb and Cr 5), the fields
 // coded as the cell to the left or above, the colours' numbers against the
 // cell above's (the palette sorted by brightness). At the bottom it beats
@@ -20,14 +18,14 @@ import (
 // richer palette, cheaper contexts.
 //
 // The picture is first resampled by area to exactly the cells' pixels
-// (cols·4 x rows·8: Say samples single pixels and crops to its aspect),
+// (cols·4 x rows·8: the coder samples single pixels and crops to its aspect),
 // the decoder draws the cells and brings them back to the picture's size,
 // repeating pixels. Cells are never finer than the picture: at most w/4 x
 // h/8 of them (s below 1 is s 1), more would only be averaged back to the
 // same pixels, slower and, past s 0.7, worse than the block mode at the
 // same size.
 //
-// Say codes a frame in one thread, its time following its cells: a picture
+// A frame is coded in one thread, the time following its cells: a picture
 // of many cells is cut across into stripes (textStripes, at most 4, by the
 // number of cells alone, so a file is the same on any machine), each a
 // frame of its own with its own palette, coded and decoded at once. The
@@ -38,13 +36,13 @@ const textMagic = "BSAY"
 
 // TextGrid is the cells across and down of a w x h picture as text cells
 // at scale s (Encoder.TextCellScale): no more than the picture's 4x8 blocks
-// (rounded down) and Say's limits.
+// (rounded down) and the text's limits.
 func TextGrid(w, h int, s float64) (cols, rows int) { return textGrid(w, h, s) }
 
 // textGrid is TextGrid.
 func textGrid(w, h int, s float64) (cols, rows int) {
-	cols = max(1, min(say.MaxFrameCols, w/4, int(math.Round(float64(w)/(4*s)))))
-	rows = max(1, min(say.MaxFrameRows, h/8, int(math.Round(float64(h)/(8*s)))))
+	cols = max(1, min(TextMaxCols, w/4, int(math.Round(float64(w)/(4*s)))))
+	rows = max(1, min(TextMaxRows, h/8, int(math.Round(float64(h)/(8*s)))))
 	return cols, rows
 }
 
@@ -59,7 +57,7 @@ type areaTaps struct {
 	wt          []uint32
 }
 
-// textScratch keeps the buffers of Say's pictures between them (an Encoder
+// textScratch keeps the buffers of the text's pictures between them (an Encoder
 // or Decoder on a camera's frames): a frame's megabytes made anew each time
 // cost as much in the collector as the work.
 type textScratch struct {
@@ -71,7 +69,7 @@ type textScratch struct {
 	rgb                       [][2]uint32            // a cell's background and foreground, RGBA
 	ycw                       [][2]uint32            // the same as Y | Cb<<8 | Cr<<16 (DecodeNative)
 	tx, ty                    areaTaps
-	encs                      [4]*say.Encoder // per stripe, restarted for each picture
+	encs                      [4]*TextVideoEncoder // per stripe, restarted for each picture
 }
 
 // set makes t the taps from src to dst pixels (kept when they are).
@@ -107,7 +105,7 @@ func (t *areaTaps) set(src, dst int) {
 	}
 }
 
-// textStripeCells is about the most cells a stripe takes: Say's time
+// textStripeCells is about the most cells a stripe takes: the text's time
 // follows its cells (0.12 us a cell to encode, 0.06 to decode), and below
 // it a stripe's own palette and broken context cost more than they save.
 const textStripeCells = 2600
@@ -127,7 +125,7 @@ func band(b, n, rows int) (lo, hi int) {
 }
 
 // resample averages the planes of a sw x sh picture into dw x dh pixels of
-// Say's three bytes (each the mean of the source area it covers): down the
+// the text's three bytes (each the mean of the source area it covers): down the
 // columns first, each target row the weighted sum of its source rows (8.8
 // fixed point, whole rows at once: vsum), then along the row (in integers,
 // both exact, so the order changes nothing), in row bands at once. The
@@ -172,7 +170,7 @@ func (z *textScratch) resample(planes [3][]byte, sw, sh, dw, dh int) []byte {
 	return z.out
 }
 
-// hsum3 averages three rows of 8.8 fixed point values along t into o, Say's
+// hsum3 averages three rows of 8.8 fixed point values along t into o, the text's
 // three bytes a pixel (rounded: the sums of both passes over 2^16).
 func (t *areaTaps) hsum3(acc *[3][]uint16, o []byte) {
 	a, b, c := acc[0][:t.src], acc[1][:t.src], acc[2][:t.src]
@@ -219,7 +217,7 @@ func (z *textScratch) encode(img image.Image, s float64, direct bool) ([]byte, e
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	// The picture as planes of Y, Cb, Cr, brought to the cells' pixels as
-	// Say's packed three bytes: the averaging is linear, the same in RGB.
+	// the text's packed three bytes: the averaging is linear, the same in RGB.
 	z.yp, z.cbp, z.crp = grow(z.yp, w*h), grow(z.cbp, w*h), grow(z.crp, w*h)
 	yp, cbp, crp := z.yp, z.cbp, z.crp
 	extractYCbCrPlanesIntoSerial(img, yp, cbp, crp)
@@ -262,11 +260,11 @@ func (z *textScratch) encode(img image.Image, s float64, direct bool) ([]byte, e
 	runParallel(n, true, func(k int) {
 		r0, r1 := band(k, n, rows)
 		if z.encs[k] == nil {
-			z.encs[k] = say.NewEncoder(false, 0, 0, false)
+			z.encs[k] = NewTextVideoEncoder(false, 0, 0, false)
 		}
 		e := z.encs[k]
 		e.Restart() // each picture a keyframe of its own
-		frames[k], errs[k] = e.Encode(say.Frame{Data: data[3*cw*8*r0 : 3*cw*8*r1], Width: cw, Height: 8 * (r1 - r0)}, cols, r1-r0)
+		frames[k], errs[k] = e.Encode(TextVideoFrame{Data: data[3*cw*8*r0 : 3*cw*8*r1], Width: cw, Height: 8 * (r1 - r0)}, cols, r1-r0)
 	})
 	size := 13 + 4*(n-1)
 	for k, f := range frames {
@@ -289,10 +287,10 @@ func (z *textScratch) encode(img image.Image, s float64, direct bool) ([]byte, e
 	return out, nil
 }
 
-// textPatterns are Say's glyph shapes by their number in a frame.
+// textPatterns are the text's glyph shapes by their number in a frame.
 var textPatterns = func() (p [256]uint32) {
-	for i, cp := range say.GlyphCodepoints() {
-		p[i], _ = say.GlyphPattern(cp)
+	for i, cp := range TextGlyphCodepoints() {
+		p[i], _ = TextGlyphPattern(cp)
 	}
 	return p
 }()
@@ -327,10 +325,10 @@ func (z *textScratch) decode(data []byte, nearest bool, d *Decoder) (*image.RGBA
 		parts[k], rest = rest[:l], rest[l:]
 	}
 	parts[n-1] = rest
-	frames := make([]*say.TextFrame, n)
+	frames := make([]*TextFrame, n)
 	errs := make([]error, n)
 	runParallel(n, true, func(k int) {
-		frames[k], errs[k] = say.NewDecoder().Decode(parts[k])
+		frames[k], errs[k] = NewTextVideoDecoder().Decode(parts[k])
 	})
 	cols, rows := 0, 0
 	for k, f := range frames {

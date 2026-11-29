@@ -1,10 +1,9 @@
 package babe
 
-// textGlyphs are the 64 glyph shapes of Say's terminal codec
-// (github.com/svanichkin/say, codec/; third_party/saycodec here), in its
+// textGlyphs are the 64 glyph shapes of Babe text (text_codec.go), in its
 // order: 4x8 cells, bit 31 the top left pixel, rows of 4 following each
 // other. The block mode's glyph tiles (block_glyphs.go) draw with them.
-// Generated from third_party/saycodec's GlyphPattern.
+// Generated from TextGlyphPattern.
 var textGlyphs = [...]uint32{
 	0x00000000, 0x0000000f, 0x000000ff, 0x00000fff, 0x0000ffff, 0x000fffff,
 	0x00ffffff, 0x0fffffff, 0xeeeeeeee, 0xcccccccc, 0x88888888, 0x0000cccc,

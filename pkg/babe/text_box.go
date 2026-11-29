@@ -1,16 +1,16 @@
-package codec
+package babe
 
-// BoxScale: a frame larger than the cells' pixels is averaged down to them
+// TextBoxScale: a frame larger than the cells' pixels is averaged down to them
 // (each pixel the mean of the camera's pixels it covers) instead of taking
 // one camera pixel for each.
-var BoxScale = true
+var TextBoxScale = true
 
 // boxScale averages the part of the frame the cells take (scaled to
 // scaledW x scaledH, the cells' w x h from xOffset, yOffset) down to w x h
 // pixels, each the mean of the source pixels it covers. The rows of a
 // pixel are summed first (boxRows, a byte at a time down the rows into 16
 // bits: a pixel covers far fewer than 257 rows), then its columns.
-func (e *Encoder) boxScale(src []byte, srcW, w, h, scaledW, scaledH, srcH, xOffset, yOffset int) []byte {
+func (e *TextVideoEncoder) boxScale(src []byte, srcW, w, h, scaledW, scaledH, srcH, xOffset, yOffset int) []byte {
 	if cap(e.boxX) < w+1 {
 		e.boxX = make([]int, w+1)
 	}
@@ -56,7 +56,7 @@ type boxTarget struct {
 
 // boxTargets is the row's pixels for a pixel ny rows high (kept for each
 // height a frame has: two or three).
-func (e *Encoder) boxTargets(bx []int, ny int) []boxTarget {
+func (e *TextVideoEncoder) boxTargets(bx []int, ny int) []boxTarget {
 	w := len(bx) - 1
 	for i := range e.boxTabs {
 		if t := &e.boxTabs[i]; t.ny == ny && t.gen == e.boxGen {

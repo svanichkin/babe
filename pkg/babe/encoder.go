@@ -136,7 +136,7 @@ type Encoder struct {
 	// (block_predict.go).
 	BlockPredict bool
 	// BlockGlyphs (-cglyph, experimental) draws the block mode's
-	// two-tone 8x8 blocks with two tiles of Say's glyphs, the file holding
+	// two-tone 8x8 blocks with two tiles of the text's glyphs, the file holding
 	// only their numbers (block_glyphs.go).
 	BlockGlyphs bool
 
@@ -145,7 +145,7 @@ type Encoder struct {
 	// below 1 is 1; text.go).
 	TextCellScale float64
 	// TextDirect (-ctextdirect, experimental): with TextCellScale, the
-	// picture not resampled to the cells' pixels: Say reads each from the
+	// picture not resampled to the cells' pixels: the text coder reads each from the
 	// picture's pixel under it.
 	TextDirect bool
 	// BlockStepMax (experimental, 0: none) caps the block mode's
@@ -263,7 +263,7 @@ type Encoder struct {
 	blendGrain   bool            // the blend set the grain (none on screen content)
 	screen       int8            // screen content: 0 not yet told, 1 no, 2 yes
 	cellMap      *cellMap        // the luma cells' features (Encoder.cells)
-	say          textScratch     // Say's buffers (-ctext)
+	text         textScratch     // the text's buffers (-ctext)
 	curveDecoder *Decoder        // reusable base reconstruction for curve colour prediction
 	bsm4Detail   []byte
 	bsm4Hyb      []byte    // the hybrid's block layer of the current encode
@@ -734,7 +734,7 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	switch {
 	case e.Mode == ModeText:
 		// text cells, the quality over their scales (TextScale).
-		return e.say.encode(img, TextScale(quality, b.Dx(), b.Dy()), e.TextDirect)
+		return e.text.encode(img, TextScale(quality, b.Dx(), b.Dy()), e.TextDirect)
 	}
 	return e.encode(img, quality, bwmode, e.BlockChromaQ)
 }
@@ -743,7 +743,7 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 // chromaQ (Encoder.BlockChromaQ).
 func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int) ([]byte, error) {
 	if e.TextCellScale > 0 && e.Mode == ModeBlock && quality < 100 {
-		return e.say.encode(img, e.TextCellScale, e.TextDirect)
+		return e.text.encode(img, e.TextCellScale, e.TextDirect)
 	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()

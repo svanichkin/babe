@@ -1,4 +1,4 @@
-package codec
+package babe
 
 // The frames' range-coded models (rangecoder.go). After its header (magic,
 // type, cols, rows) a frame is one range-coded stream:
@@ -54,7 +54,7 @@ type rcCoder struct {
 
 func (c rcCoder) bit(p *uint16, b int) int {
 	if c.e != nil {
-		if StatsOn {
+		if TextStatsOn {
 			statBit(*p, b)
 		}
 		c.e.bit(p, b)
@@ -65,7 +65,7 @@ func (c rcCoder) bit(p *uint16, b int) int {
 
 func (c rcCoder) tree(probs []uint16, n, v int) int {
 	if c.e != nil {
-		if StatsOn {
+		if TextStatsOn {
 			for i, m := n-1, 1; i >= 0; i-- {
 				b := v >> i & 1
 				statBit(probs[m], b)
@@ -218,7 +218,7 @@ func (m *rcFrame) encodeCells(e *rcEncoder, glyphs, fg, bg []byte, cols int) {
 		if i%cols > 0 {
 			eq := sameCell(glyphs, fg, bg, i, i-1)
 			p := &m.cellLeft[cellLeftCtx(glyphs, fg, bg, i, cols, prevLeft)]
-			if rng, low = encStep(rng, low, p, b2i(eq)); rng < rcTop {
+			if rng, low = encStep(rng, low, p, textB2i(eq)); rng < rcTop {
 				e.rng, e.low = rng, low
 				e.normalize()
 				rng, low = e.rng, e.low
@@ -246,7 +246,7 @@ func (m *rcFrame) encodeCells(e *rcEncoder, glyphs, fg, bg []byte, cols int) {
 					ctx |= 2
 				}
 				eq = v == left
-				if rng, low = encStep(rng, low, &m.eqLeft[f][ctx], b2i(eq)); rng < rcTop {
+				if rng, low = encStep(rng, low, &m.eqLeft[f][ctx], textB2i(eq)); rng < rcTop {
 					e.rng, e.low = rng, low
 					e.normalize()
 					rng, low = e.rng, e.low
@@ -254,7 +254,7 @@ func (m *rcFrame) encodeCells(e *rcEncoder, glyphs, fg, bg []byte, cols int) {
 			}
 			if !eq && hasAbove && (!hasLeft || above != left) {
 				eq = v == above
-				if rng, low = encStep(rng, low, &m.eqAbove[f][b2i(matched)], b2i(eq)); rng < rcTop {
+				if rng, low = encStep(rng, low, &m.eqAbove[f][textB2i(matched)], textB2i(eq)); rng < rcTop {
 					e.rng, e.low = rng, low
 					e.normalize()
 					rng, low = e.rng, e.low
@@ -331,7 +331,7 @@ func (m *rcFrame) decodeCells(d *rcDecoder, glyphs, fg, bg []byte, cols int) {
 			}
 			if !eq && hasAbove && (!hasLeft || above != left) {
 				var b int
-				if rng, code, b = decStep(rng, code, &m.eqAbove[f][b2i(matched)]); rng < rcTop {
+				if rng, code, b = decStep(rng, code, &m.eqAbove[f][textB2i(matched)]); rng < rcTop {
 					d.rng, d.code = rng, code
 					d.normalize()
 					rng, code = d.rng, d.code
@@ -407,7 +407,7 @@ func (m *rcChange) restart(cells int) {
 // patch codes a palette patch: entries (slot, code lo, hi), 1 to 256 of
 // them; the decoder passes nil and gets it.
 func (m *rcChange) patch(c rcCoder, p []byte) []byte {
-	statCat = StatPatch
+	statCat = TextStatPatch
 	n := c.tree(m.patchN[:], 8, len(p)/3-1) + 1
 	if c.d != nil {
 		p = make([]byte, 3*n)
@@ -429,8 +429,8 @@ func (m *rcChange) cells(c rcCoder, glyphs, fg, bg, prevG, prevF, prevB, mask []
 	planes := [3][]byte{glyphs, bg, fg}
 	for i := range glyphs {
 		ch := c.e != nil && mask[i/8]&(1<<(i%8)) != 0
-		statCat = StatChanged
-		ch = c.bit(&m.changed[changedContext(changed, m.prev, i, cols)], b2i(ch)) == 1
+		statCat = TextStatChanged
+		ch = c.bit(&m.changed[changedContext(changed, m.prev, i, cols)], textB2i(ch)) == 1
 		changed[i] = ch
 		if !ch {
 			continue
@@ -446,30 +446,30 @@ func (m *rcChange) cells(c rcCoder, glyphs, fg, bg, prevG, prevF, prevB, mask []
 				continue
 			}
 			p, v := int(prevs[f]), int(plane[i])
-			statCat = StatSame
-			if same = c.bit(&m.same[f][b2i(same)], b2i(v == p)) == 1; same {
+			statCat = TextStatSame
+			if same = c.bit(&m.same[f][textB2i(same)], textB2i(v == p)) == 1; same {
 				plane[i] = byte(p)
 				continue
 			}
 			left, above, hasLeft, hasAbove := spatialCell(plane, i, cols)
 			eq := false
-			statCat = StatNeighbour
+			statCat = TextStatNeighbour
 			if hasLeft && left != p {
-				if eq = c.bit(&m.eqLeft[f][b2i(hasAbove && left == above)], b2i(v == left)) == 1; eq {
+				if eq = c.bit(&m.eqLeft[f][textB2i(hasAbove && left == above)], textB2i(v == left)) == 1; eq {
 					v = left
 				}
 			}
 			if !eq && hasAbove && above != p && (!hasLeft || above != left) {
-				if eq = c.bit(&m.eqAbove[f], b2i(v == above)) == 1; eq {
+				if eq = c.bit(&m.eqAbove[f], textB2i(v == above)) == 1; eq {
 					v = above
 				}
 			}
 			if !eq {
 				if f == 0 {
-					statCat = StatGlyph
+					statCat = TextStatGlyph
 					v = c.tree(m.glyph[p&63][:], 6, v)
 				} else {
-					statCat = StatColour
+					statCat = TextStatColour
 					v = c.colour(&m.pred[2-f], v, p)
 				}
 			}
@@ -509,19 +509,19 @@ func expandCode(v uint16) paletteColor {
 // part takes, estimated from the models as coded (-log2 p); the colours'
 // own bits are not counted (their coder is inlined): the rest of a frame.
 const (
-	StatChanged   = iota // a changed bit per cell
-	StatSame             // a changed cell's field as it was
-	StatNeighbour        // ... as the left or the upper cell's
-	StatGlyph            // a glyph's value
-	StatColour           // (not counted)
-	StatPatch            // palette patches
-	StatParts
+	TextStatChanged   = iota // a changed bit per cell
+	TextStatSame             // a changed cell's field as it was
+	TextStatNeighbour        // ... as the left or the upper cell's
+	TextStatGlyph            // a glyph's value
+	TextStatColour           // (not counted)
+	TextStatPatch            // palette patches
+	TextStatParts
 )
 
 var (
-	StatsOn bool
-	Stats   [StatParts]float64
-	statCat int
+	TextStatsOn bool
+	TextStats   [TextStatParts]float64
+	statCat     int
 )
 
 func statBit(p uint16, b int) {
@@ -529,5 +529,5 @@ func statBit(p uint16, b int) {
 	if b == 1 {
 		pr = 1 - pr
 	}
-	Stats[statCat] -= math.Log2(max(pr, 1e-9))
+	TextStats[statCat] -= math.Log2(max(pr, 1e-9))
 }

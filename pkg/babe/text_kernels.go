@@ -1,7 +1,7 @@
 package babe
 
-// The kernels of Say's resampling (text.go): sums of weighted rows
-// and the planes packed into Say's three-byte pixels. Go here, from a given
+// The kernels of the text's resampling (text.go): sums of weighted rows
+// and the planes packed into the text's three-byte pixels. Go here, from a given
 // index on: the reference, the tails and other machines.
 
 // vsumGo writes dst[i] = Σ wts[j]·rows[j][i] from i = from (the weights of

@@ -1,6 +1,6 @@
 //go:build !(arm64 || amd64) || purego
 
-package codec
+package babe
 
 func cellMask(block *cellBlock) uint32 { return cellMaskGo(block) }
 

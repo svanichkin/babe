@@ -1,11 +1,11 @@
-// Command textbench measures Say's terminal codec (third_party/saycodec) on an
+// Command textbench measures Babe text on an
 // image: the frame size, the encode and decode times, and the cells drawn
 // back as pixels (each 4x8 cell its glyph in the foreground and background
 // colours), enlarged bilinearly to the source when the cells are fewer.
 //
-//	textbench -in 4.jpg [-k 1] [-rc=true] [-out say.png]
+//	textbench -in 4.jpg [-k 1] [-rc=true] [-out text.png]
 //
-// k divides the grid: the source's width/4 x height/8 cells at k=1 (Say
+// k divides the grid: the source's width/4 x height/8 cells at k=1 (text
 // allows at most 160 x 80).
 package main
 
@@ -21,7 +21,7 @@ import (
 	"os"
 	"time"
 
-	codec "github.com/svanichkin/Babe/third_party/saycodec"
+	"github.com/svanichkin/Babe/pkg/babe"
 )
 
 func main() {
@@ -51,24 +51,24 @@ func main() {
 		p := rgba.Pix[4*i:]
 		data[3*i], data[3*i+1], data[3*i+2] = color.RGBToYCbCr(p[0], p[1], p[2])
 	}
-	frame := codec.Frame{Data: data, Width: W, Height: H}
+	frame := babe.TextVideoFrame{Data: data, Width: W, Height: H}
 	cols, rows := W/(4**k), H/(8**k)
-	if cols > codec.MaxFrameCols || rows > codec.MaxFrameRows || cols < 1 || rows < 1 {
-		fmt.Fprintf(os.Stderr, "%dx%d cells: Say allows 1..%d x 1..%d\n", cols, rows, codec.MaxFrameCols, codec.MaxFrameRows)
+	if cols > babe.TextMaxCols || rows > babe.TextMaxRows || cols < 1 || rows < 1 {
+		fmt.Fprintf(os.Stderr, "%dx%d cells: text allows 1..%d x 1..%d\n", cols, rows, babe.TextMaxCols, babe.TextMaxRows)
 		os.Exit(2)
 	}
 
 	var enc []byte
 	encBest, decBest := math.Inf(1), math.Inf(1)
-	var tf *codec.TextFrame
+	var tf *babe.TextFrame
 	for r := 0; r < *runs; r++ {
 		// A fresh encoder each run: every frame a keyframe, as for a still.
-		e := codec.NewEncoder(false, 1, 0, false)
+		e := babe.NewTextVideoEncoder(false, 1, 0, false)
 		t := time.Now()
 		enc, err = e.Encode(frame, cols, rows)
 		check(err)
 		encBest = min(encBest, float64(time.Since(t).Microseconds())/1000)
-		d := codec.NewDecoder()
+		d := babe.NewTextVideoDecoder()
 		t = time.Now()
 		tf, err = d.Decode(enc)
 		if !same(e.Expected(cols, rows), tf) {
@@ -79,13 +79,13 @@ func main() {
 	}
 
 	// The cells as pixels.
-	cps := codec.GlyphCodepoints()
+	cps := babe.TextGlyphCodepoints()
 	cw, ch := tf.Cols*4, tf.Rows*8
 	cells := image.NewRGBA(image.Rect(0, 0, cw, ch))
 	for cy := 0; cy < tf.Rows; cy++ {
 		for cx := 0; cx < tf.Cols; cx++ {
 			i := cy*tf.Cols + cx
-			pat, _ := codec.GlyphPattern(cps[tf.Glyphs[i]])
+			pat, _ := babe.TextGlyphPattern(cps[tf.Glyphs[i]])
 			fr, fg, fb := color.YCbCrToRGB(tf.FgYCbCr[3*i], tf.FgYCbCr[3*i+1], tf.FgYCbCr[3*i+2])
 			br, bg, bb := color.YCbCrToRGB(tf.BgYCbCr[3*i], tf.BgYCbCr[3*i+1], tf.BgYCbCr[3*i+2])
 			for y := 0; y < 8; y++ {
@@ -139,8 +139,8 @@ func main() {
 // the encoder's, and tells the frame types and bytes.
 func sequence(src *image.RGBA, cols, rows, n int, camera bool) {
 	W, H := src.Bounds().Dx(), src.Bounds().Dy()
-	e := codec.NewEncoder(false, 8, 0, false)
-	d := codec.NewDecoder()
+	e := babe.NewTextVideoEncoder(false, 8, 0, false)
+	d := babe.NewTextVideoDecoder()
 	total := 0
 	types := map[byte]int{}
 	for f := 0; f < n; f++ {
@@ -162,7 +162,7 @@ func sequence(src *image.RGBA, cols, rows, n int, camera bool) {
 				data[3*(y*W+x)], data[3*(y*W+x)+1], data[3*(y*W+x)+2] = byte(min(255, int(yy)+2*f)), cb, cr
 			}
 		}
-		enc, err := e.Encode(codec.Frame{Data: data, Width: W, Height: H}, cols, rows)
+		enc, err := e.Encode(babe.TextVideoFrame{Data: data, Width: W, Height: H}, cols, rows)
 		check(err)
 		if enc == nil {
 			continue
@@ -175,7 +175,7 @@ func sequence(src *image.RGBA, cols, rows, n int, camera bool) {
 		}
 		total += len(enc)
 		t := byte(255)
-		if len(enc) > 4 && string(enc[:4]) == codec.PayloadMagic {
+		if len(enc) > 4 && string(enc[:4]) == babe.TextPayloadMagic {
 			t = enc[4]
 		}
 		types[t]++
@@ -183,7 +183,7 @@ func sequence(src *image.RGBA, cols, rows, n int, camera bool) {
 	fmt.Printf("  sequence of %d frames: %d B, frame types %v all decoded as encoded\n", n, total, types)
 }
 
-func same(a, b *codec.TextFrame) bool {
+func same(a, b *babe.TextFrame) bool {
 	return string(a.Glyphs) == string(b.Glyphs) && string(a.FgYCbCr) == string(b.FgYCbCr) && string(a.BgYCbCr) == string(b.BgYCbCr)
 }
 

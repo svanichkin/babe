@@ -4,9 +4,9 @@
 
 | Mode | Key | Format | What it is |
 |---|---|---|---|
-| **split** | `-s` | BSM4 | an error-split binary tree of filled blocks drawn smoothly between their corners: the most compact (photos, screens, Say's video) |
+| **split** | `-s` | BSM4 | an error-split binary tree of filled blocks drawn smoothly between their corners: the most compact (photos, screens, calls) |
 | **block** | `-b` | BRC2 | blocks on a grid, solid or two-tone: the fastest, about twice as fast as Go's JPEG to decode a camera frame |
-| **text** | `-t` | BSAY | Say's terminal cells, a glyph and two colours each: the smallest pictures, from about 200 bytes |
+| **text** | `-t` | BSAY | Text cells, a glyph and two colours each: the smallest pictures, from about 200 bytes |
 
 Quality runs 0–100; q100 is lossless in split and block (opaque 8-bit RGB).
 Hot loops run as NEON (arm64) or SSE2 (amd64) assembly with the same results
@@ -44,7 +44,7 @@ native, err := d.DecodeNative(data)   // *image.YCbCr where the decoder holds pl
 range) when they convert exactly into what `Decode` gives (block, text,
 split without exact cell colours), so that whoever shows the picture lets
 the GPU convert it. Video: `NewSplitVideoEncoder` / `NewSplitVideoDecoder`
-(split frames copying blocks of the reference, as Say sends them) and
+(split frames copying blocks of the reference, as a call sends them) and
 `NewBlockVideoEncoder` / `NewBlockVideoDecoder`. The encoder's buffers are
 reused: a file is valid until the encoder's next `Encode`, a picture until
 the decoder's next `Decode`.
@@ -207,13 +207,13 @@ block only when it pays, `-cchroma` one chroma value per macroblock, `-cctx`
 context-coded streams, `-cmask` context-coded masks, `-cpred` block values
 predicted from the decoded pixels around them (files 1–14% smaller on photos,
 3–25% on screens, coding and decoding 30–65% slower), `-cglyph` two-tone 8×8
-blocks as two 4×8 tiles of Say's glyph shapes, `-ctext=s` the picture as one
+blocks as two 4×8 tiles of the text's glyph shapes, `-ctext=s` the picture as one
 frame of text cells of about 4s×8s pixels, `-cchromaq=N` the chroma held at
 quality N below the quality.
 
 ## Text
 
-The picture as one frame of Say's terminal cells (`third_party/saycodec`):
+The picture as one frame of text cells:
 each cell of 4×8 pixels or more a glyph of 64 shapes and two colours of a
 frame palette. `-t` stretches the quality over the cells' sizes, from about
 200 cells at q0 to the picture's 4×8 cells at q100. Decoding draws the cells
@@ -233,20 +233,20 @@ The window shows the camera through the codec picked in its menu: Babe
 (split, split without the text network, block, text, and the split and
 block videos), JPEG, WebP, AVIF, HEIC,
 JPEG XL (their command-line tools, from Homebrew), the text cells as video
-sent the way Say sends it, QOI, and video codecs
+sent the way a call sends it, QOI, and video codecs
 through ffmpeg (x264, x265, VP8, VP9, SVT-AV1, VideoToolbox H.264 and HEVC,
 set up as for a call: no B-frames, a keyframe every 300 frames). Below the
 picture: the frames shown a second, the average coded frame, the bytes the
 codec sends a second, and SSIM and PSNR of the picture shown against the
 camera's frame (luma). The slider selects q0–q100 (q100 is lossless for
-Babe). "Глифы text" draws the decoded picture again as Say's glyphs, its
+Babe). "Глифы text" draws the decoded picture again as the text's glyphs, its
 slider setting the cells' size. The network menu sends every codec through
 a simulated path and shows what arrives: 3% loss in bursts; a link of
 1000 kbit/s narrowing to 150 for 10 s of every 30; a path switch every 40 s
 (1 s of outage, the round trip up to 6 s and back to about 200 ms over some
 15 s); or all of these in a 60 s round. Packets wait in the link's queue
 (dropped past 1 s), up to 50 ms more one way, and are lost by 1400-byte
-fragment. Pictures go a datagram each, a lost one not shown. Say's video
+fragment. Pictures go a datagram each, a lost one not shown. Babe text video
 goes in two layers of small packets, so that a loss never stops the
 picture: a lower layer of the whole picture at a quarter of the slider's
 rows, 15 frames a second, each packet carrying the frame before as well;
@@ -295,7 +295,7 @@ to code and 0.1–0.5 ms to decode.
 <img src="docs/charts/kodak/size-q.svg" alt="Kodak: size by quality" width="49%">
 
 Video: 300 frames of a recorded call (352×288, 4:2:0) through Babe split
-video, Babe block video and Babe text video (Say's cells sent as Say sends
+video, Babe block video and Babe text video (text cells sent as a call sends
 them) as BabeCam runs them, and x264, x265, VP9 and
 SVT-AV1 through ffmpeg as BabeCam runs them (no B-frames, no lookahead, a
 keyframe every 300 frames, crf from the quality), all in one thread

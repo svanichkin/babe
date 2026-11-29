@@ -5,7 +5,7 @@
 //
 // Each PNG is taken as a camera's frame (4:2:0 YCbCr). The times are the
 // best of -runs rounds of each frame, the frames coded in turn (no frame
-// twice in a row: Say's cell memo would find every cell).
+// twice in a row: the text's cell memo would find every cell).
 //
 //	go run ./cmd/laddercurves -runs 25 frames/*.png > curves.csv
 package main

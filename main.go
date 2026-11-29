@@ -23,7 +23,7 @@ import (
 const cliUsage = `Usage:
   babe -s <image> [quality] [decoded.png]   code with Babe split (the error-split tree)
   babe -b <image> [quality] [decoded.png]   code with Babe block (blocks on a grid)
-  babe -t <image> [quality] [decoded.png]   code with Babe text (Say's cells: a glyph and two colours)
+  babe -t <image> [quality] [decoded.png]   code with Babe text (text cells: a glyph and two colours)
   babe <file.babe> [decoded.png]            decode
 Quality 0-100 (default 70; 100 lossless for -s and -b). The file is written
 next to the image as <image>.babe; a .png given also gets it decoded.
@@ -409,14 +409,14 @@ func main() {
 		// the decoded pixels around them.
 		encoder.BlockPredict = cpred
 		// -cglyph (experimental, block mode): two-tone 8x8 blocks as two
-		// tiles of Say's glyphs.
+		// tiles of the text's glyphs.
 		encoder.BlockGlyphs = cglyph
 		// -cdown=f (experimental, block mode): coded at 1/f of the size,
 		// enlarged back: cells f times larger.
 		// -ctext=s (experimental, block mode): one frame of text cells
 		// of about 4s x 8s pixels.
 		encoder.TextCellScale = ctext
-		// -ctextdirect (experimental): Say reads the cells from the picture,
+		// -ctextdirect (experimental): the text coder reads the cells from the picture,
 		// nothing resampled.
 		encoder.TextDirect = ctextdirect
 		// -cchromaq=N (experimental, block mode): the chroma's step and

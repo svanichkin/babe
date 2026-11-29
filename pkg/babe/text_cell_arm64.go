@@ -1,6 +1,6 @@
 //go:build arm64 && !purego
 
-package codec
+package babe
 
 //go:noescape
 func cellMaskNEON(block *cellBlock) uint32

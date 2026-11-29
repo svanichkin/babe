@@ -24,7 +24,7 @@ func vsum(rows [][]byte, wts []uint16, dst []uint16) {
 	vsumGo(rows, wts, dst, n)
 }
 
-// vsumPtrs holds the rows of one vsum: Say's coarsest cells take 13 at most
+// vsumPtrs holds the rows of one vsum: the text's coarsest cells take 13 at most
 // on a 1280x720 picture.
 type vsumPtrs [32]*byte
 

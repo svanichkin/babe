@@ -1,4 +1,4 @@
-package codec
+package babe
 
 // A binary adaptive range coder (the LZMA scheme): every bit has an
 // adaptive probability, so the coder learns a frame's statistics as it
@@ -273,7 +273,7 @@ func spatialCell(plane []byte, i, cols int) (left, above int, hasLeft, hasAbove 
 	return
 }
 
-func b2i(b bool) int {
+func textB2i(b bool) int {
 	if b {
 		return 1
 	}

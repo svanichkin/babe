@@ -7,9 +7,9 @@ import (
 )
 
 // Glyph tiles of the block payload (channel mask flag 32,
-// Encoder.BlockGlyphs, -cglyph, experimental): Say's algorithm at the
+// Encoder.BlockGlyphs, -cglyph, experimental): the text's algorithm at the
 // block mode's low end. A two-tone 8x8 block is drawn by two cells of
-// 4x8, each a tile from a fixed set (Say's 64 glyph shapes and their
+// 4x8, each a tile from a fixed set (the text's 64 glyph shapes and their
 // inverses, textGlyphs): the file holds only the two tiles' numbers, the
 // shapes live in the decoder. The encoder picks for each half the tile that
 // leaves the least error with the block's two values, then refits the
@@ -24,7 +24,7 @@ import (
 // the decoder undoes that pass before its decoding.
 const channelFlagGlyph = 1 << 5
 
-// glyphTiles are Say's glyphs and their inverses (no repeats), glyphTile
+// glyphTiles are the text's glyphs and their inverses (no repeats), glyphTile
 // the number of each.
 var glyphTiles, glyphTile = func() ([]uint32, map[uint32]byte) {
 	var t []uint32

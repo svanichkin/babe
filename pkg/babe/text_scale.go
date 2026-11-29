@@ -4,7 +4,7 @@ import "math"
 
 // The text cells' scale (Encoder.Mode ModeText, the command line's -t):
 // q0-q100, each its own grid, about even in size, from textMinCells at the lowest to the
-// picture's own 4x8 blocks (160x60 on 640x480, within Say's 160x80), the
+// picture's own 4x8 blocks (160x60 on 640x480, within the text's 160x80), the
 // cells about 3% more each step and never the same grid twice; never
 // finer than the picture's pixels. On camera frames from 240 B to 1.8 KB
 // (33.7 dB).
@@ -20,7 +20,7 @@ func TextScale(q, w, h int) float64 {
 	return textStep(max(0, min(100, q)), w, h)
 }
 
-// textStep is Say's scale at step q: the cells growing by one ratio from
+// textStep is the text's scale at step q: the cells growing by one ratio from
 // textMinCells to the picture's 4x8 blocks, each step's grid more cells
 // than the one before while the scale allows.
 func textStep(q, w, h int) float64 {

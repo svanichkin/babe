@@ -1,7 +1,7 @@
 // planlog collects the planner's decisions for its network
 // (docs/BSM4_BACKLOG.md, item 18): it codes pictures as the command line's
 // split (serially) at several qualities, and recorded video frames as
-// Say does, and writes every node babe.PlanLog sees: the picture's
+// a call does, and writes every node babe.PlanLog sees: the picture's
 // number, the quality, whether video, the decision and the features.
 //
 //	go run ./cmd/planlog -local "$HOME/Downloads,$HOME/Vault/Media/Screenshots" \
@@ -139,7 +139,7 @@ func splitEncoder() *babe.Encoder {
 	return e
 }
 
-// videoCoders are Say's -split video coders, serial.
+// videoCoders are a call's -split video coders, serial.
 func videoCoders() (*babe.Encoder, *babe.Decoder) {
 	e := babe.NewEncoder()
 	d := babe.NewDecoder()

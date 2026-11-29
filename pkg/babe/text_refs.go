@@ -1,4 +1,4 @@
-package codec
+package babe
 
 import "sync/atomic"
 
@@ -101,7 +101,7 @@ func (r *encoderRefs) showsSame(glyphs, fg, bg []byte) bool {
 // SetRefs makes frames carry numbers and references (frame types 4-7), so
 // a peer that lost one asks to recover from a frame it holds (RecoverFrom)
 // instead of for a keyframe. Both sides must support it.
-func (e *Encoder) SetRefs(on bool) {
+func (e *TextVideoEncoder) SetRefs(on bool) {
 	e.refs.on = on
 	e.refs.recover.Store(-1)
 	e.refs.acked.Store(-1)
@@ -111,21 +111,21 @@ func (e *Encoder) SetRefs(on bool) {
 // acknowledged, while it is kept (else against the frame before, as
 // usual): a frame lost on the way then costs only its own update. Safe to
 // call from another goroutine.
-func (e *Encoder) CodeAgainst(id uint16) {
+func (e *TextVideoEncoder) CodeAgainst(id uint16) {
 	e.refs.acked.Store(int64(id))
 }
 
 // RecoverFrom makes the next frame code against frame id, which the peer
 // holds (it lost a later one), or a keyframe when that frame is no longer
 // kept. Safe to call from another goroutine.
-func (e *Encoder) RecoverFrom(id uint16) {
+func (e *TextVideoEncoder) RecoverFrom(id uint16) {
 	e.refs.recover.Store(int64(id))
 }
 
 // rewind sets the encoder's view of the receiver back to frame id: the
 // cells sent, the palette, the change model. It reports false when that
 // frame is not kept (or has another size).
-func (e *Encoder) rewind(id uint16, cols, rows int) bool {
+func (e *TextVideoEncoder) rewind(id uint16, cols, rows int) bool {
 	r := e.refs.frames.at(id)
 	if r == nil || r.cols != cols || r.rows != rows {
 		return false
@@ -150,7 +150,7 @@ type decoderRefs struct {
 
 // LastGood is the number of the newest frame decoded with references (for
 // Encoder.RecoverFrom on the sender), ok false before any.
-func (d *Decoder) LastGood() (id uint16, ok bool) {
+func (d *TextVideoDecoder) LastGood() (id uint16, ok bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.refs.last, d.refs.any
@@ -158,7 +158,7 @@ func (d *Decoder) LastGood() (id uint16, ok bool) {
 
 // rewindLocked makes frame id the decoder's base. It reports false when the
 // frame is not kept.
-func (d *Decoder) rewindLocked(id uint16, cols, rows int) bool {
+func (d *TextVideoDecoder) rewindLocked(id uint16, cols, rows int) bool {
 	if d.refs.any && d.refs.last == id && d.baseValid && d.baseCols == cols && d.baseRows == rows {
 		return true // the frame just decoded
 	}

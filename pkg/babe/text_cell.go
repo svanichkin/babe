@@ -1,4 +1,4 @@
-package codec
+package babe
 
 // A cell's mask and colour sums (findCharDataBlock), for every cell of a
 // frame: in NEON on arm64 (cell_arm64.s), SSE2 on amd64 (cell_amd64.s), in Go elsewhere and with the

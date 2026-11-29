@@ -1,8 +1,8 @@
-package codec
+package babe
 
 // Expected is the frame the encoder believes the decoder shows after its
 // last frame: its palette at the indices it sent (checks only, Babe's).
-func (e *Encoder) Expected(cols, rows int) *TextFrame {
+func (e *TextVideoEncoder) Expected(cols, rows int) *TextFrame {
 	n := cols * rows
 	fc, bc := make([]paletteColor, n), make([]paletteColor, n)
 	for i := 0; i < n; i++ {

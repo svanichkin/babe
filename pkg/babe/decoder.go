@@ -25,7 +25,7 @@ type Decoder struct {
 	chatModels *chatModels
 	// palCarry: block video's palette streams' models, carried likewise.
 	palCarry *palCarry
-	say      textScratch // Say's buffers (-ctext)
+	text     textScratch // the text's buffers (-ctext)
 
 	// Palette, when set, is the cells' palette learnt from the stream
 	// (block_palette.go): used by the payloads coded with one, learning
@@ -61,7 +61,7 @@ type Decoder struct {
 	planes          [3][]byte // a plain block picture's Y, Cb, Cr (decode_planes.go)
 
 	// DecodeNative's (decode_native.go): asked for, handed over by a
-	// decoder, the picture, Say's planes, a grey chroma.
+	// decoder, the picture, the text's planes, a grey chroma.
 	yccWanted, yccReady bool
 	ycc                 image.YCbCr
 	yccBuf              [3][]byte
@@ -873,7 +873,7 @@ func (d *Decoder) decodeChannelInto(data []byte, imgW, imgH int, scratch *decode
 
 func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) {
 	if len(compData) >= 4 && string(compData[:4]) == textMagic {
-		return d.say.decode(compData, d.TextNearest, d)
+		return d.text.decode(compData, d.TextNearest, d)
 	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()

@@ -1,6 +1,6 @@
 //go:build amd64 && !purego
 
-package codec
+package babe
 
 //go:noescape
 func cellMaskSSE(block *cellBlock) uint32

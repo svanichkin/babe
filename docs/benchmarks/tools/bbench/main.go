@@ -13,9 +13,9 @@ import (
 	"github.com/svanichkin/Babe/pkg/babe"
 )
 
-// bbench in.ppm quality runs [block|plain|say]: Babe split (or, with
+// bbench in.ppm quality runs [block|plain|text]: Babe split (or, with
 // block, the default mode without split on its ladder; plain, the
-// block mode at its own quality; say, text cells, from the coarsest at
+// block mode at its own quality; text, text cells, from the coarsest at
 // q0 to the picture's 4x8 blocks at q100) encode and decode in memory,
 // best of runs, plus RGB PSNR and luma SSIM of the decoded image.
 // DECODED_OUT=path also writes the decoded image as PPM.
@@ -44,13 +44,13 @@ func main() {
 		mode = os.Args[4]
 	}
 	smooth := mode == "smooth"
-	name := map[string]string{"smooth": "babe", "block": "babe-block", "plain": "babe-plain", "say": "babe-say"}[mode]
+	name := map[string]string{"smooth": "babe", "block": "babe-block", "plain": "babe-plain", "text": "babe-text"}[mode]
 	bestE, bestD := time.Hour, time.Hour
 	var data []byte
 	var psnr, ss float64
 	for run := 0; run < runs; run++ {
 		e := babe.NewEncoder()
-		if mode == "say" {
+		if mode == "text" {
 			e.Mode = babe.ModeText // as the command line's -t
 		}
 		if smooth {
