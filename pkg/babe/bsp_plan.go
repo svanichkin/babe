@@ -476,12 +476,16 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			}
 		}
 		wt := c.curveWeight(x, y, cw, ch)
+		cwt := 1.0 // the chroma's
+		if c.ch.half != nil {
+			cwt = copyChroma
+		}
 		// The block in the tile's tables, found once for all of them.
 		rc := satRectOf(c.tileX, c.tileY, x, y, cw, ch)
 		sse0 := float64(rc.sum(&c.copySat[0]))
 		cost := sse0*wt + lam*bspCopyBits
 		for k, j := range c.joint {
-			cost += float64(rc.sum(&c.copySat[k+1])) * c.splitT / j.splitT * wt
+			cost += float64(rc.sum(&c.copySat[k+1])) * c.splitT / j.splitT * wt * cwt
 		}
 		note(cost, sse0)
 		if cost < node.cost {
@@ -536,7 +540,7 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			}
 			rest := 0.0
 			for k, j := range c.joint {
-				rest += float64(rc.sum(&c.copySatMV[m][k+1])) * c.splitT / j.splitT * wt
+				rest += float64(rc.sum(&c.copySatMV[m][k+1])) * c.splitT / j.splitT * wt * cwt
 			}
 			cost := sseY*wt + rest + lam*bits
 			note(cost, sseY)
@@ -701,20 +705,23 @@ func (c *bspCoder) searchMVs(tx, ty int) {
 		}
 		c.planMVs = append(c.planMVs, mv)
 	}
-	// half is the best of the half pixels around the whole shift mv and it
-	// (in half pixels), and its difference (bs the whole one's).
+	// half is the best of the half and quarter pixels around the whole shift mv
+	// and it (in quarter pixels), and its difference (bs the whole one's).
 	half := func(mv [2]int, bs, bx, by, bw, bh int) ([2]int, int) {
-		o := [2]int{2 * mv[0], 2 * mv[1]}
-		best := o
-		for dy := -1; dy <= 1; dy++ {
-			for dx := -1; dx <= 1; dx++ {
-				if dx == 0 && dy == 0 {
-					continue
-				}
-				d := [2]int{o[0] + dx, o[1] + dy}
-				r, whole := c.ch.shifted(d)
-				if s := blockSAD(src, r, W, H, bx, by, bw, bh, whole[0], whole[1], 2); s < bs {
-					best, bs = d, s
+		const unit = 4
+		best := [2]int{unit * mv[0], unit * mv[1]}
+		for st := unit / 2; st > 0; st /= 2 {
+			o := best
+			for dy := -st; dy <= st; dy += st {
+				for dx := -st; dx <= st; dx += st {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					d := [2]int{o[0] + dx, o[1] + dy}
+					r, whole := c.ch.shifted(d)
+					if s := blockSAD(src, r, W, H, bx, by, bw, bh, whole[0], whole[1], 2); s < bs {
+						best, bs = d, s
+					}
 				}
 			}
 		}
@@ -770,7 +777,7 @@ func (c *bspCoder) searchMVs(tx, ty int) {
 		near := append([][2]int{{}}, c.planMVs...)
 		if c.ch.half != nil {
 			for i, m := range near {
-				near[i] = [2]int{m[0] >> 1, m[1] >> 1}
+				near[i] = [2]int{m[0] >> 2, m[1] >> 2}
 			}
 		}
 		for q := range 16 {

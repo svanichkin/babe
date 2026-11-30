@@ -355,7 +355,20 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 		for i := range tw {
 			ids[i] = id
 		}
-		ref, mv := ch.shifted(mv)
+		// Decoding, only the block's own pixels are made.
+		mv, ref := mv, ch.ref
+		made := false
+		if c.sc.d != nil && ch.half != nil && !ch.half.chroma && (mv[0]|mv[1])&3 != 0 {
+			if c.quarter == nil {
+				c.quarter = new(quarterBuf)
+			}
+			made = c.quarter.block(ch.ref, ch.w, ch.h, x, y, w, h, mv)
+		}
+		if made {
+			mv = [2]int{mv[0] >> 2, mv[1] >> 2}
+		} else {
+			ref, mv = ch.shifted(mv)
+		}
 		ch.sourceMV[id-1] = [3]int16{int16(mv[0]), int16(mv[1]), int16(off)}
 		sx := x + mv[0]
 		// The shifted block inside the reference: its rows copied as they
@@ -364,7 +377,9 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 		for py := y; py < y+h; py++ {
 			o := py*ch.w + x
 			rec := ch.rec[o : o+w]
-			if sy := py + mv[1]; inside && sy >= 0 && sy < ch.h {
+			if made {
+				copy(rec, c.quarter.out[(py-y)*64:])
+			} else if sy := py + mv[1]; inside && sy >= 0 && sy < ch.h {
 				copy(rec, ref[sy*ch.w+sx:sy*ch.w+sx+w])
 			} else {
 				for i := range rec {

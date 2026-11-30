@@ -301,3 +301,18 @@ tap6loop:
 	SUBS	$1, R7, R7
 	BNE	tap6loop
 	RET
+
+// func avgNEON(dst, a, b *byte, n16 int)
+TEXT ·avgNEON(SB), NOSPLIT, $0-32
+	MOVD	dst+0(FP), R0
+	MOVD	a+8(FP), R1
+	MOVD	b+16(FP), R2
+	MOVD	n16+24(FP), R3
+avgloop:
+	VLD1.P	16(R1), [V0.B16]
+	VLD1.P	16(R2), [V1.B16]
+	WORD	$0x6E211400 // URHADD V0.16B, V0.16B, V1.16B
+	VST1.P	[V0.B16], 16(R0)
+	SUBS	$1, R3, R3
+	BNE	avgloop
+	RET

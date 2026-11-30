@@ -141,15 +141,15 @@ type bspChannel struct {
 
 // startFrame sets the channel's reference for the frame (nil: a picture
 // alone), nothing copied yet.
-func (ch *bspChannel) startFrame(ref []byte, n int, half bool) {
+func (ch *bspChannel) startFrame(ref []byte, n int, half, chroma bool) {
 	ch.ref = nil
 	ch.half = nil
 	if ref != nil {
 		ch.ref = ref[:n]
 		if half {
-			ch.half = &halfPlanes{}
+			ch.half = &halfPlanes{chroma: chroma}
 			if ch.halfBuf != nil {
-				ch.half.p = ch.halfBuf.p // its buffers kept
+				ch.half.p, ch.half.q = ch.halfBuf.p, ch.halfBuf.q // its buffers kept
 			}
 			ch.halfBuf = ch.half
 		}
@@ -539,6 +539,7 @@ type bspCoder struct {
 	copySatMV      []*[3][65 * 65]uint32 // as copySat, the reference moved by each of planMVs
 	planMVs        [][2]int              // encoder, video: the tile's shifts found
 	mvBits         float64               // the plan's price of a moved copy's flags
+	quarter        *quarterBuf           // decoder, video: a copy by quarter pixels (bsp_halfpel.go)
 	tileStatic     bool                  // encoder, video: the tile copied whole, not planned
 	copySums       []*[65 * 65]uint32    // encoder, video: luma's sums: the tile's, the reference's unmoved and by planMVs
 	tileMVLists    [][][2]int            // encoder: planMVs made before coding, by tile
@@ -1298,7 +1299,7 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 			}
 			ref = refs[c]
 		}
-		chans[c].startFrame(ref, w*h, half)
+		chans[c].startFrame(ref, w*h, half, c == 1 || c == 2)
 	}
 	errs := make([]error, nstreams)
 	coders := make([]*bspCoder, nstreams)

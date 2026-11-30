@@ -33,7 +33,7 @@ import (
 const (
 	videoKey       byte = 'K'
 	videoDelta     byte = 'D'
-	videoHalf      byte = 'H' // a change frame, its shifts by half pixels (bsp_halfpel.go)
+	videoHalf      byte = 'H' // a change frame, its shifts by quarter pixels (bsp_halfpel.go)
 	videoKeep           = 32
 	videoMarkEvery      = 8
 	videoMarks          = 32
@@ -266,9 +266,9 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 	return any
 }
 
-// SplitVideoHalfFrom: the copies are shifted by half pixels from this quality
+// SplitVideoHalfFrom: the copies are shifted by quarter pixels from this quality
 // up (bsp_halfpel.go).
-var SplitVideoHalfFrom = 35
+var SplitVideoHalfFrom = 30
 
 // NewSplitVideoEncoder codes with enc, the reference drawn by dec.
 func NewSplitVideoEncoder(enc *Encoder, dec *Decoder) *SplitVideoEncoder {

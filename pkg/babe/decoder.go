@@ -52,7 +52,7 @@ type Decoder struct {
 	// (SplitVideoDecoder): blocks the frame copies come from them. Nil: a
 	// picture alone.
 	Ref     [3][]byte
-	refHalf bool // the shifts of Ref by half pixels (bsp_halfpel.go)
+	refHalf bool // the shifts of Ref by quarter pixels (bsp_halfpel.go)
 
 	// BlockChromaBlur is the radius of the box blurring the block
 	// mode's chroma at macroblocks of 4 and 8 (block_chroma_blur.go): 0

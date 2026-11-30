@@ -82,3 +82,16 @@ func tap6Row(dst, a, b, c, d, e, f []byte) {
 	}
 	tap6RowGo(dst, a, b, c, d, e, f, n*16)
 }
+
+//go:noescape
+func avgNEON(dst, a, b *byte, n16 int)
+
+// avgRow is avgRowGo from the first.
+func avgRow(dst, a, b []byte) {
+	n := len(dst) / 16
+	if n > 0 {
+		_, _ = a[n*16-1], b[n*16-1]
+		avgNEON(&dst[0], &a[0], &b[0], n)
+	}
+	avgRowGo(dst, a, b, n*16)
+}

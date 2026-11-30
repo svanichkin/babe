@@ -310,3 +310,21 @@ tap6loop:
 	DECQ	R9
 	JNZ	tap6loop
 	RET
+
+// func avgSSE(dst, a, b *byte, n16 int)
+TEXT ·avgSSE(SB), NOSPLIT, $0-32
+	MOVQ	dst+0(FP), DI
+	MOVQ	a+8(FP), SI
+	MOVQ	b+16(FP), DX
+	MOVQ	n16+24(FP), CX
+avgloop:
+	MOVOU	(SI), X0
+	MOVOU	(DX), X1
+	PAVGB	X1, X0
+	MOVOU	X0, (DI)
+	ADDQ	$16, SI
+	ADDQ	$16, DX
+	ADDQ	$16, DI
+	DECQ	CX
+	JNZ	avgloop
+	RET
