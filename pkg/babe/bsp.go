@@ -131,18 +131,28 @@ type bspChannel struct {
 	ref      []byte
 	copyOnly []bool // video: the 64 x 64 tiles copied whole (Encoder.CopyOnly)
 	copied   []uint8
-	copyVal  []byte     // what the copies put there (the reference, moved)
-	copyID   []uint32   // the copy each pixel is of (its corner, 1+y*w+x; 0: none)
-	copyMV   [][3]int8  // CopyLog: a copy's shift and offset, at its corner
-	sourceMV [][3]int16 // copied pixels' source displacement and luma offset
+	copyVal  []byte // what the copies put there (the reference, moved)
+	halfBuf  *halfPlanes
+	half     *halfPlanes // the reference between the pixels (bsp_halfpel.go)
+	copyID   []uint32    // the copy each pixel is of (its corner, 1+y*w+x; 0: none)
+	copyMV   [][3]int8   // CopyLog: a copy's shift and offset, at its corner
+	sourceMV [][3]int16  // copied pixels' source displacement and luma offset
 }
 
 // startFrame sets the channel's reference for the frame (nil: a picture
 // alone), nothing copied yet.
-func (ch *bspChannel) startFrame(ref []byte, n int) {
+func (ch *bspChannel) startFrame(ref []byte, n int, half bool) {
 	ch.ref = nil
+	ch.half = nil
 	if ref != nil {
 		ch.ref = ref[:n]
+		if half {
+			ch.half = &halfPlanes{}
+			if ch.halfBuf != nil {
+				ch.half.p = ch.halfBuf.p // its buffers kept
+			}
+			ch.halfBuf = ch.half
+		}
 		ch.copied = grow(ch.copied, n)
 		clear(ch.copied[:n])
 		ch.copyVal = grow(ch.copyVal, n)
@@ -1131,7 +1141,7 @@ func bspBandRows(h, bands, b int) (int, int) {
 // unpackBSP decodes every layer band of data into chans: slots 0-2 hold
 // Y, Cb and Cr; with layered luma, slot 0 is first its smooth layer and slot
 // 3 its detail, and slot 0 then receives their sum.
-func unpackBSP(data []byte, chans *[4]*bspChannel, parallel bool, refs ...[]byte) (w, h int, color bool, err error) {
+func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...[]byte) (w, h int, color bool, err error) {
 	if len(data) < bspHeaderSize || string(data[:4]) != splitMagic {
 		return 0, 0, false, fmt.Errorf("bsp: invalid header")
 	}
@@ -1288,7 +1298,7 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel bool, refs ...[]byte
 			}
 			ref = refs[c]
 		}
-		chans[c].startFrame(ref, w*h)
+		chans[c].startFrame(ref, w*h, half)
 	}
 	errs := make([]error, nstreams)
 	coders := make([]*bspCoder, nstreams)
@@ -1486,7 +1496,7 @@ func (d *Decoder) Picture() (*image.RGBA, error) {
 // (d.bspChans[k].rec): decoding up to the RGB stages. crvRef holds the planes as
 // unpacked, for the curves (nil without).
 func (d *Decoder) bspDraw(data []byte) (w, h int, color bool, crvRef *crvPlanes, err error) {
-	w, h, color, err = unpackBSP(data, &d.bspChans, d.Parallel, d.Ref[:]...)
+	w, h, color, err = unpackBSP(data, &d.bspChans, d.Parallel, d.refHalf, d.Ref[:]...)
 	if err != nil {
 		return 0, 0, false, nil, err
 	}

@@ -68,3 +68,17 @@ func satSum(p []byte, W int, sat *[65 * 65]uint32, rows int) {
 	_ = p[(rows-1)*W+63]
 	satSumNEON(&p[0], W, &sat[1], rows)
 }
+
+//go:noescape
+func tap6NEON(dst, a, b, c, d, e, f *byte, n16 int)
+
+// tap6Row is tap6RowGo from the first.
+func tap6Row(dst, a, b, c, d, e, f []byte) {
+	n := len(dst) / 16
+	if n > 0 {
+		last := n*16 - 1
+		_, _, _, _, _, _ = a[last], b[last], c[last], d[last], e[last], f[last]
+		tap6NEON(&dst[0], &a[0], &b[0], &c[0], &d[0], &e[0], &f[0], n)
+	}
+	tap6RowGo(dst, a, b, c, d, e, f, n*16)
+}

@@ -701,9 +701,36 @@ func (c *bspCoder) searchMVs(tx, ty int) {
 		}
 		c.planMVs = append(c.planMVs, mv)
 	}
+	// half is the best of the half pixels around the whole shift mv and it
+	// (in half pixels), and its difference (bs the whole one's).
+	half := func(mv [2]int, bs, bx, by, bw, bh int) ([2]int, int) {
+		o := [2]int{2 * mv[0], 2 * mv[1]}
+		best := o
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				if dx == 0 && dy == 0 {
+					continue
+				}
+				d := [2]int{o[0] + dx, o[1] + dy}
+				r, whole := c.ch.shifted(d)
+				if s := blockSAD(src, r, W, H, bx, by, bw, bh, whole[0], whole[1], 2); s < bs {
+					best, bs = d, s
+				}
+			}
+		}
+		return best, bs
+	}
 	tw, th := min(64, W-tx), min(64, H-ty)
 	tile, bs, zero := search(tx, ty, tw, th)
-	if tile != [2]int{} && bs*10 < zero*9 {
+	if c.ch.half != nil {
+		h, hs := half(tile, bs, tx, ty, tw, th)
+		if h != [2]int{} && hs*10 < zero*9 {
+			add(h)
+		}
+		if bs*10 >= zero*9 {
+			tile = [2]int{}
+		}
+	} else if tile != [2]int{} && bs*10 < zero*9 {
 		add(tile)
 	} else {
 		tile = [2]int{}
@@ -716,6 +743,18 @@ func (c *bspCoder) searchMVs(tx, ty int) {
 			}
 			bw, bh := min(32, W-bx), min(32, H-by)
 			mv, s, z := search(bx, by, bw, bh)
+			if c.ch.half != nil {
+				h, hs := half(mv, s, bx, by, bw, bh)
+				best := z
+				for _, m := range c.planMVs {
+					ref, whole := c.ch.shifted(m)
+					best = min(best, blockSAD(src, ref, W, H, bx, by, bw, bh, whole[0], whole[1], 2))
+				}
+				if h != [2]int{} && hs*10 < best*9 {
+					add(h)
+				}
+				continue
+			}
 			if mv == [2]int{} || mv == tile {
 				continue
 			}
@@ -729,6 +768,11 @@ func (c *bspCoder) searchMVs(tx, ty int) {
 		// found (and none) by a tenth.
 		// Searched near the shifts found (and none), two steps each way.
 		near := append([][2]int{{}}, c.planMVs...)
+		if c.ch.half != nil {
+			for i, m := range near {
+				near[i] = [2]int{m[0] >> 1, m[1] >> 1}
+			}
+		}
 		for q := range 16 {
 			bx, by := tx+q%4*16, ty+q/4*16
 			if bx >= W || by >= H {
@@ -754,6 +798,18 @@ func (c *bspCoder) searchMVs(tx, ty int) {
 						}
 					}
 				}
+			}
+			if c.ch.half != nil {
+				h, hs := half(mv, s, bx, by, bw, bh)
+				best := bestOld
+				for _, m := range c.planMVs {
+					ref, whole := c.ch.shifted(m)
+					best = min(best, blockSAD(src, ref, W, H, bx, by, bw, bh, whole[0], whole[1], 2))
+				}
+				if h != [2]int{} && hs*10 < best*9 {
+					add(h)
+				}
+				continue
 			}
 			if mv != [2]int{} && s*10 < bestOld*9 {
 				add(mv)
@@ -819,7 +875,8 @@ func (c *bspCoder) buildCopySums(tx, ty int) {
 	sumTable(c.copySums[0], c.src, W, H, tx, ty, [2]int{})
 	sumTable(c.copySums[1], c.ch.ref, W, H, tx, ty, [2]int{})
 	for m, mv := range c.planMVs {
-		sumTable(c.copySums[m+2], c.ch.ref, W, H, tx, ty, mv)
+		ref, whole := c.ch.shifted(mv)
+		sumTable(c.copySums[m+2], ref, W, H, tx, ty, whole)
 	}
 }
 
@@ -847,11 +904,12 @@ func abs(v int) int {
 // buildCopyStatsMV fills copySatMV[m]: as copySat, the reference moved by mv.
 func (c *bspCoder) buildCopyStatsMV(m, tx, ty int, mv [2]int) {
 	for p := 0; p < 1+len(c.joint); p++ {
-		src, ref := c.src, c.ch.ref
+		src, ch := c.src, c.ch
 		if p > 0 {
-			src, ref = c.joint[p-1].src, c.joint[p-1].ch.ref
+			src, ch = c.joint[p-1].src, c.joint[p-1].ch
 		}
-		copyTable(&c.copySatMV[m][p], src, ref, c.ch.w, c.ch.h, tx, ty, mv)
+		ref, whole := ch.shifted(mv)
+		copyTable(&c.copySatMV[m][p], src, ref, c.ch.w, c.ch.h, tx, ty, whole)
 	}
 }
 

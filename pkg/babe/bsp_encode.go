@@ -1028,7 +1028,7 @@ func (e *Encoder) setRef(ch *bspChannel, c, w, h int) {
 	if c < 3 && len(e.Ref[c]) >= w*h {
 		ref = e.Ref[c]
 	}
-	ch.startFrame(ref, w*h)
+	ch.startFrame(ref, w*h, e.refHalf)
 	ch.copyOnly = nil
 	if ref != nil {
 		ch.copyOnly = e.CopyOnly

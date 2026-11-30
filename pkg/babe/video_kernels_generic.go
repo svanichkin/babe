@@ -15,3 +15,5 @@ func sadOffRows(a, b []byte, stride, w, rows, off int) int {
 }
 
 func sumRows(a []byte, stride, w, rows int) int { return sumRowsGo(a, stride, w, rows) }
+
+func tap6Row(dst, a, b, c, d, e, f []byte) { tap6RowGo(dst, a, b, c, d, e, f, 0) }

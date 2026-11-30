@@ -352,10 +352,11 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 	}
 	copyIn := func(ch *bspChannel, off int) {
 		id := uint32(1 + y*ch.w + x)
-		ch.sourceMV[id-1] = [3]int16{int16(mv[0]), int16(mv[1]), int16(off)}
 		for i := range tw {
 			ids[i] = id
 		}
+		ref, mv := ch.shifted(mv)
+		ch.sourceMV[id-1] = [3]int16{int16(mv[0]), int16(mv[1]), int16(off)}
 		sx := x + mv[0]
 		// The shifted block inside the reference: its rows copied as they
 		// are (else each pixel clamped to the edge, refAt).
@@ -364,10 +365,10 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 			o := py*ch.w + x
 			rec := ch.rec[o : o+w]
 			if sy := py + mv[1]; inside && sy >= 0 && sy < ch.h {
-				copy(rec, ch.ref[sy*ch.w+sx:sy*ch.w+sx+w])
+				copy(rec, ref[sy*ch.w+sx:sy*ch.w+sx+w])
 			} else {
 				for i := range rec {
-					rec[i] = refAt(ch.ref, ch.w, ch.h, x+i+mv[0], py+mv[1])
+					rec[i] = refAt(ref, ch.w, ch.h, x+i+mv[0], py+mv[1])
 				}
 			}
 			if off != 0 {

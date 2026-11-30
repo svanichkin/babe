@@ -27,7 +27,8 @@ type Encoder struct {
 	// Ref is the reference frame's Y, Cb and Cr planes for a frame of video
 	// (SplitVideoEncoder, error-split split only): a block may copy them. Nil:
 	// a picture alone.
-	Ref [3][]byte
+	Ref     [3][]byte
+	refHalf bool // the shifts of Ref by half pixels (bsp_halfpel.go)
 	// CopyOnly (video, with Ref; nil: none) marks the 64 x 64 tiles, by
 	// rows, copied from the reference whole (SplitVideoEncoder's refresh:
 	// the other tiles stay as they are).

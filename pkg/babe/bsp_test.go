@@ -43,7 +43,7 @@ func testBSPRoundTrip(t *testing.T, glyphs, layers bool) {
 					t.Fatalf("%v q%d: got %q, want %q", dims, q, data[:4], splitMagic)
 				}
 				var chans [4]*bspChannel
-				_, _, color, err := unpackBSP(data, &chans, true)
+				_, _, color, err := unpackBSP(data, &chans, true, false)
 				if err != nil {
 					t.Fatalf("%v q%d bw=%v: %v", dims, q, bw, err)
 				}

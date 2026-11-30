@@ -33,6 +33,7 @@ import (
 const (
 	videoKey       byte = 'K'
 	videoDelta     byte = 'D'
+	videoHalf      byte = 'H' // a change frame, its shifts by half pixels (bsp_halfpel.go)
 	videoKeep           = 32
 	videoMarkEvery      = 8
 	videoMarks          = 32
@@ -265,6 +266,10 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 	return any
 }
 
+// SplitVideoHalfFrom: the copies are shifted by half pixels from this quality
+// up (bsp_halfpel.go).
+var SplitVideoHalfFrom = 35
+
 // NewSplitVideoEncoder codes with enc, the reference drawn by dec.
 func NewSplitVideoEncoder(enc *Encoder, dec *Decoder) *SplitVideoEncoder {
 	return &SplitVideoEncoder{Enc: enc, Dec: dec}
@@ -346,8 +351,10 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	if refresh {
 		v.Enc.CopyOnly = v.mask
 	}
+	half := !key && q >= SplitVideoHalfFrom
+	v.Enc.refHalf, v.Dec.refHalf = half, half
 	b, err := v.Enc.Encode(frame, eq, false)
-	v.Enc.Ref, v.Enc.CopyOnly = [3][]byte{}, nil
+	v.Enc.Ref, v.Enc.CopyOnly, v.Enc.refHalf = [3][]byte{}, nil, false
 	if refresh {
 		v.lastRefresh = true
 		for t, m := range v.mask {
@@ -357,11 +364,11 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		}
 	}
 	if err != nil {
-		v.Dec.Ref = [3][]byte{}
+		v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 		return nil, nil, nil, nil, err
 	}
 	dw, dh, y, cb, cr, err := v.Dec.DecodePlanes(b)
-	v.Dec.Ref = [3][]byte{}
+	v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -439,6 +446,9 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	binary.BigEndian.PutUint16(head[1:], id)
 	if !key {
 		head[0] = videoDelta
+		if half {
+			head[0] = videoHalf
+		}
 		head = binary.BigEndian.AppendUint16(head, refID)
 		if string(b[:videoHead]) == string(refHead[:]) {
 			if n := videoPals(b); n > 0 && string(b[bspHeaderSize:bspHeaderSize+n]) == string(refPal) {
@@ -526,7 +536,7 @@ func (v *SplitVideoDecoder) LastMark() (uint16, bool) { return newest(v.ring.mar
 
 // FrameID is a frame's number (false: not a frame).
 func FrameID(data []byte) (uint16, bool) {
-	if len(data) < 3 || data[0] != videoKey && data[0] != videoDelta {
+	if len(data) < 3 || data[0] != videoKey && data[0] != videoDelta && data[0] != videoHalf {
 		return 0, false
 	}
 	return binary.BigEndian.Uint16(data[1:]), true
@@ -541,7 +551,7 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 	}
 	body := data[3:]
 	v.Dec.Ref = [3][]byte{}
-	if data[0] == videoDelta {
+	if data[0] != videoKey {
 		if len(body) < 2 {
 			return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
 		}
@@ -584,8 +594,9 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 		}
 		v.Dec.Ref, body = ref, img
 	}
+	v.Dec.refHalf = data[0] == videoHalf
 	w, h, y, cb, cr, err = v.Dec.DecodePlanes(body)
-	v.Dec.Ref = [3][]byte{}
+	v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 	if err != nil {
 		return 0, 0, nil, nil, nil, err
 	}
