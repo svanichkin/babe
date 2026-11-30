@@ -8,7 +8,7 @@ import (
 	"sync"
 )
 
-// BSM4 stores a lossy split image as one adaptive quadtree per channel.
+// BSP1 stores a lossy split image as one adaptive quadtree per channel.
 // The image is cut into 64x64 tiles; each node of 64, 32, 16, 8, 4, 2 or 1
 // pixels is either split into four or is a leaf:
 //
@@ -36,7 +36,7 @@ import (
 //
 // Layout (big-endian):
 //
-//	0  "BSM4"
+//	0  "BSP1"
 //	4  width (4), 8 height (4)
 //	12 flags (1): bit 0 chroma channels stored; bit 1: luma
 //	   uses glyph leaves only, flat, mask or line, without smooth leaves;
@@ -68,15 +68,15 @@ import (
 // leaf. Single pixels at odd image edges are empty and not coded. Luma is
 // smooth + detail - z, clamped. Streams are, per band: the smooth layer,
 // the detail layer, Cb, Cr.
-const bsm4Magic = "BSM4"
+const splitMagic = "BSP1"
 
 // Channel kinds of a band coder.
 const (
 	bsm3Plain  = iota // luma of mixed leaves
 	bsm4Chroma        // smooth leaves only, down to 2x2
-	bsm4Glyph         // BSM4 luma with flag bit 1: flat and two-level leaves only
-	bsm4Detail        // BSM4 luma detail layer (flag bit 2)
-	bsm4Split         // BSM4 luma error-split binary tree (flag bit 3)
+	bsm4Glyph         // BSP1 luma with flag bit 1: flat and two-level leaves only
+	bsm4Detail        // BSP1 luma detail layer (flag bit 2)
+	bsm4Split         // BSP1 luma error-split binary tree (flag bit 3)
 )
 
 const (
@@ -93,7 +93,7 @@ const (
 )
 
 type bsm3Leaf struct {
-	od     int8 // BSM4 detail glyph: offset where the mask or line is, in level steps
+	od     int8 // BSP1 detail glyph: offset where the mask or line is, in level steps
 	mode   uint8
 	side   uint8 // mask side
 	fg, bg uint8 // levels; flat uses fg
@@ -111,8 +111,8 @@ type bsm3Token struct {
 type bsm3Channel struct {
 	blocks     []bsm4Block   // error-split luma: the decoded filled blocks
 	bandBlocks [][]bsm4Block // reusable per-band decode storage
-	curves     []byte        // BSM4: the edge curves' section (nil: none)
-	cells      []uint64      // BSM4 luma: the block cells with their own chroma, by tile (nil: none)
+	curves     []byte        // BSP1: the edge curves' section (nil: none)
+	cells      []uint64      // BSP1 luma: the block cells with their own chroma, by tile (nil: none)
 	ccCells    bool          // the cells are coded by our cell colour coder: exact, no seams
 	ccRGB      [3][]byte     // luma: their exact R, G, B (nil: coded in Y, Cb, Cr)
 	ccBorder   bool          // luma: ccRGB also holds the part cells along the border
@@ -730,7 +730,7 @@ func (c *bsm3Coder) node(x, y, lev int) error {
 	return c.leaf(x, y, n, lev, &l)
 }
 
-// minLeaf is the smallest leaf side: BSM4 chroma, smooth luma and detail
+// minLeaf is the smallest leaf side: BSP1 chroma, smooth luma and detail
 // layers stop at 2x2. Single pixels then only occur at odd image edges.
 func (c *bsm3Coder) minLeaf() int {
 	if c.kind == bsm4Chroma || c.kind == bsm4Detail {
@@ -973,7 +973,7 @@ func (c *bsm3Coder) baseCorners(x, y, n int, l *bsm3Leaf, count, mean int) error
 	return nil
 }
 
-// detailGlyph codes a BSM4 detail glyph: its signed offset, then its mask
+// detailGlyph codes a BSP1 detail glyph: its signed offset, then its mask
 // or line, and draws it over the layer's zero.
 func (c *bsm3Coder) detailGlyph(x, y, n, lev int, l *bsm3Leaf, mode int) error {
 	sc, m, ch := c.sc, c.m, c.ch
@@ -1132,7 +1132,7 @@ func bsm3BandRows(h, bands, b int) (int, int) {
 // Y, Cb and Cr; with layered luma, slot 0 is first its smooth layer and slot
 // 3 its detail, and slot 0 then receives their sum.
 func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]byte) (w, h int, color bool, err error) {
-	if len(data) < bsm3HeaderSize || string(data[:4]) != bsm4Magic {
+	if len(data) < bsm3HeaderSize || string(data[:4]) != splitMagic {
 		return 0, 0, false, fmt.Errorf("bsm3: invalid header")
 	}
 	w, h = int(binary.BigEndian.Uint32(data[4:])), int(binary.BigEndian.Uint32(data[8:]))
@@ -1174,7 +1174,7 @@ func unpackBSM3(data []byte, chans *[4]*bsm3Channel, parallel bool, refs ...[]by
 		pals[k] = &m
 		base += n
 	}
-	// BSM4: the block layer of the hybrid (its length, 0: none).
+	// BSP1: the block layer of the hybrid (its length, 0: none).
 	var hybData, crvData []byte
 	v, k := binary.Uvarint(data[base:])
 	n := v >> 1
@@ -1421,7 +1421,7 @@ func bandsTotal(coders []*bsm3Coder, k int) int {
 	return n
 }
 
-// decodeBSM3 reconstructs a BSM4 image as RGBA.
+// decodeBSM3 reconstructs a BSP1 image as RGBA.
 // bsm4PlanesPixels is the largest image whose planes are drawn in parallel.
 const bsm4PlanesPixels = 1 << 20
 
@@ -1433,13 +1433,13 @@ func (d *Decoder) decodeBSM3(data []byte) (*image.RGBA, error) {
 	return d.bsm4RGB(data, w, h, color, crvRef)
 }
 
-// DecodePlanes decodes a lossy split image (BSM4) into copies of
+// DecodePlanes decodes a lossy split image (BSP1) into copies of
 // its Y, Cb and Cr planes as drawn, before the RGB stages (guided chroma,
 // film grain, curves): what a video coder keeps as its reference
 // (cmd/babecam). Without colour Cb and Cr are 128.
 func (d *Decoder) DecodePlanes(data []byte) (w, h int, y, cb, cr []byte, err error) {
-	if len(data) < 4 || string(data[:4]) != bsm4Magic {
-		return 0, 0, nil, nil, nil, fmt.Errorf("not a BSM4 image")
+	if len(data) < 4 || string(data[:4]) != splitMagic {
+		return 0, 0, nil, nil, nil, fmt.Errorf("not a BSP1 image")
 	}
 	w, h, color, crvRef, err := d.bsm4Draw(data)
 	if err != nil {
@@ -1482,7 +1482,7 @@ func (d *Decoder) Picture() (*image.RGBA, error) {
 	return d.bsm4RGB(p.data, p.w, p.h, p.color, p.crv)
 }
 
-// bsm4Draw unpacks a BSM4 image and draws its planes
+// bsm4Draw unpacks a BSP1 image and draws its planes
 // (d.bsm3[k].rec): decoding up to the RGB stages. crvRef holds the planes as
 // unpacked, for the curves (nil without).
 func (d *Decoder) bsm4Draw(data []byte) (w, h int, color bool, crvRef *crvPlanes, err error) {
@@ -1556,7 +1556,7 @@ func (d *Decoder) bsm4Draw(data []byte) (w, h int, color bool, crvRef *crvPlanes
 	return w, h, color, crvRef, nil
 }
 
-// bsm4RGB is the RGB stages of decoding a drawn BSM4 image.
+// bsm4RGB is the RGB stages of decoding a drawn BSP1 image.
 func (d *Decoder) bsm4RGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (*image.RGBA, error) {
 	if d.dst == nil || d.dst.Bounds().Dx() != w || d.dst.Bounds().Dy() != h {
 		d.dst = image.NewRGBA(image.Rect(0, 0, w, h))
@@ -1685,7 +1685,7 @@ func (d *Decoder) curvePathsFor() *[][][2]float64 {
 }
 
 // pasteCCRGB writes our cell colour coder's exact RGB cells over the image.
-// bsm4Overlays reports whether a drawn BSM4 picture gets more drawn over
+// bsm4Overlays reports whether a drawn BSP1 picture gets more drawn over
 // its RGB (curves, -vertices, -blockmap): then DecodeNative hands over the
 // RGBA. (The cells' exact colours go into the planes: setYCCCells.)
 func (d *Decoder) bsm4Overlays() bool {
@@ -1753,7 +1753,7 @@ func bsm3Checksum(data []byte) uint32 {
 	return crc32.Update(crc32.ChecksumIEEE(data[4:20]), crc32.IEEETable, data[24:])
 }
 
-// bsmKind is the coder kind of a channel in a BSM4 image.
+// bsmKind is the coder kind of a channel in a BSP1 image.
 func bsmKind(flags byte, channel int) int {
 	switch {
 	case channel == 3:

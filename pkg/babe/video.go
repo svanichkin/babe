@@ -8,7 +8,7 @@ import (
 	"image"
 )
 
-// Video with the split coder (error-split BSM4, experimental). A keyframe
+// Video with the split coder (error-split BSP1, experimental). A keyframe
 // is a picture alone; every other frame is coded against a frame before as
 // the decoder shows it (its planes, Decoder.DecodePlanes): each block of the
 // error-split tree may copy that reference instead of being coded (a bit
@@ -19,7 +19,7 @@ import (
 // change frame its reference's number (two bytes) and whether its image's
 // header is the reference's (0: the image follows from its checksum on; 2:
 // its level palettes too, the image from its checksum on less them; 1: the
-// whole image), then the BSM4 image (its header the picture's). The reference is the frame before unless the
+// whole image), then the BSP1 image (its header the picture's). The reference is the frame before unless the
 // sender is told otherwise: after a loss the receiver asks to recover from
 // the newest frame it has (SplitVideoDecoder.LastGood, SplitVideoEncoder.RecoverFrom),
 // and may acknowledge every frame, so that each is coded against the newest

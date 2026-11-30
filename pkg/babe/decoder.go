@@ -73,7 +73,7 @@ type Decoder struct {
 	blockKinds          []byte    // the luma's block sizes by 4x4 cell (block_rhomb.go)
 
 	// ChromaBlur sets the radius of the box blurring the decoded chroma of
-	// error-split (BSM4) images, whose coarse levels leave coloured
+	// error-split (BSP1) images, whose coarse levels leave coloured
 	// rectangles: 0 by the chroma level step (three quarters of it, up to
 	// 6), a negative value none.
 	ChromaBlur int
@@ -81,7 +81,7 @@ type Decoder struct {
 	drawn drawnPlanes // DecodePlanes' last, for Picture
 
 	// Seam is the largest step across the border of a textured leaf or
-	// block cell (BSM4) smoothed as a seam; larger steps are edges. 0
+	// block cell (BSP1) smoothed as a seam; larger steps are edges. 0
 	// means the default (four level steps of the tree, at most 64), a
 	// negative value none.
 	Seam int
@@ -96,7 +96,7 @@ type Decoder struct {
 	// crvBand, 8 and 8).
 	CurveIter, CurveBand int
 
-	// ShowVertices replaces BSM4 images with error-split luma by their
+	// ShowVertices replaces BSP1 images with error-split luma by their
 	// vertex map: the junctions the smooth rendering interpolates between, in
 	// their grey value on black.
 	ShowVertices bool
@@ -877,7 +877,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
-	if len(compData) >= 4 && string(compData[:4]) == bsm4Magic {
+	if len(compData) >= 4 && string(compData[:4]) == splitMagic {
 		return d.decodeBSM3(compData)
 	}
 	payload, err := decompressPayloadExt(compData, d.payload[:0], d.Parallel, d.chat != nil, d.palCarry)

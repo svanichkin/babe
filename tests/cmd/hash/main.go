@@ -1,7 +1,7 @@
 // hash: for each PNG and quality (QS, "10 30" ...) the split file's size,
 // its SHA-256 and that of its decoded pixels, to compare two builds.
 // CODEC=block: the block mode; CODEC=text: the text cells (both with the
-// default decoder).
+// default decoder). NOMAGIC=1: the file's hash without its first 4 bytes.
 package main
 
 import (
@@ -28,6 +28,9 @@ func main() {
 				continue
 			}
 			out, err := dec().Decode(b, false)
+			if os.Getenv("NOMAGIC") == "1" && len(b) > 4 {
+				b = b[4:]
+			}
 			if err != nil {
 				fmt.Printf("%s q%d %d %x undecodable: %v\n", filepath.Base(p), q, len(b), sha256.Sum256(b), err)
 				continue

@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-// Encoder-side search for BSM4: per tile, each node's best leaf is compared
+// Encoder-side search for BSP1: per tile, each node's best leaf is compared
 // with splitting it, by squared error plus lambda times estimated bits.
 
 // bsm3Lambda maps quality to lambda: lambda = A * 2^(-q/B).
@@ -20,7 +20,7 @@ var bsm3Bits = struct {
 	split, one, flat, two, maskBit, side, grad, empty float64
 }{split: 1, one: 3, flat: 3.5, two: 7.5, maskBit: 0.5, side: 1, grad: 5, empty: 1}
 
-// bsm4SmoothLambda scales lambda for the smooth luma layer of layered BSM4.
+// bsm4SmoothLambda scales lambda for the smooth luma layer of layered BSP1.
 var bsm4SmoothLambda = 12.0
 
 // bsm3MinContrast is the smallest fg-bg difference of a two-level leaf of
@@ -282,7 +282,7 @@ func (s *bsm3Search) emit(x, y, lev, ix, iy int, out []bsm3Token) []bsm3Token {
 	return append(out, bsm3Token{leaf: s.leaf[i]})
 }
 
-// encodeBSM3 encodes the extracted planes as BSM4.
+// encodeBSM3 encodes the extracted planes as BSP1.
 func (e *Encoder) encodeBSM3(w, h, quality int, color bool) ([]byte, error) {
 	if e.Blend {
 		defer e.applyBlend(quality)()
@@ -293,7 +293,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool) ([]byte, error) {
 		}
 		quality = min(99, blendTreeQ(quality))
 	}
-	// BSM4 extends the low end of the scale (see bsm4Quality): sq drives
+	// BSP1 extends the low end of the scale (see bsm4Quality): sq drives
 	// the split thresholds, qi the level steps.
 	sq := bsm4Quality(quality)
 	qi := int(math.Round(max(0, sq)))
@@ -368,7 +368,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool) ([]byte, error) {
 		}
 	}
 	bands := bsm3Bands(w, h)
-	// A single BSM4 layer chooses its bands after planning, by its
+	// A single BSP1 layer chooses its bands after planning, by its
 	// expected size (see bsmCodeLayer).
 	autoBands := len(bsmSlots(flags)) == 1 && bsmKind(flags, 0) == bsm4Split && flags&32 != 0 && bsm4ParallelPlan
 	var chans [4]*bsm3Channel
@@ -494,7 +494,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool) ([]byte, error) {
 		capacity += len(stream)
 	}
 	out := make([]byte, bsm3HeaderSize, capacity)
-	copy(out, bsm4Magic)
+	copy(out, splitMagic)
 	binary.BigEndian.PutUint32(out[4:], uint32(w))
 	binary.BigEndian.PutUint32(out[8:], uint32(h))
 	out[12] = flags

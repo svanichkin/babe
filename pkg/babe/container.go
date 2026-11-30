@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	blockMagic          = "BRC2" // the streams with the sizes as uvarints (compactPayload)
+	blockMagic          = "BBL1" // the streams with the sizes as uvarints (compactPayload)
 	payloadHeaderSize   = 18
 	maxImagePixels      = 1 << 26
 	maxPayloadSize      = 1 << 30
@@ -642,7 +642,7 @@ func validateQuadChannel(streams [5][]byte, groups, blocks, tail int, ext bool) 
 	return nil
 }
 
-// compactPayload is a block file (BRC2): blockMagic; a byte of the block sizes (small << 4 | macro);
+// compactPayload is a block file (BBL1): blockMagic; a byte of the block sizes (small << 4 | macro);
 // the channel mask; the width and height (uvarints); then each channel's
 // number of blocks (uvarint) and its five streams: the size unpacked
 // (uvarint), for a stream not empty the method (a byte) and, but for a
@@ -674,14 +674,14 @@ func compactPayload(dst []byte, h payloadHeader, header []byte, blocks []int, st
 // fixed widths (decompressPayloadExt reads them so).
 func expandCompact(data []byte) ([]byte, error) {
 	if len(data) < 6 {
-		return nil, fmt.Errorf("invalid BRC2 header")
+		return nil, fmt.Errorf("invalid BBL1 header")
 	}
 	small, macro, mask := int(data[4]>>4), int(data[4]&15), data[5]
 	pos := 6
 	uv := func() (uint64, error) {
 		v, n := binary.Uvarint(data[pos:])
 		if n <= 0 {
-			return 0, fmt.Errorf("invalid BRC2 field")
+			return 0, fmt.Errorf("invalid BBL1 field")
 		}
 		pos += n
 		return v, nil
@@ -695,7 +695,7 @@ func expandCompact(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	if w > maxImagePixels || hh > maxImagePixels {
-		return nil, fmt.Errorf("invalid BRC2 size")
+		return nil, fmt.Errorf("invalid BBL1 size")
 	}
 	out := make([]byte, 0, len(data)+200)
 	out = append(out, codec...)
@@ -716,7 +716,7 @@ func expandCompact(data []byte) ([]byte, error) {
 			return nil, err
 		}
 		if b > maxPayloadSize {
-			return nil, fmt.Errorf("invalid BRC2 block count")
+			return nil, fmt.Errorf("invalid BBL1 block count")
 		}
 		out = binary.BigEndian.AppendUint32(out, uint32(b))
 		for s := 0; s < 5; s++ {
@@ -725,12 +725,12 @@ func expandCompact(data []byte) ([]byte, error) {
 				return nil, err
 			}
 			if n > maxPayloadSize {
-				return nil, fmt.Errorf("invalid BRC2 stream size")
+				return nil, fmt.Errorf("invalid BBL1 stream size")
 			}
 			method, stored := byte(methodRaw), n
 			if n > 0 {
 				if pos >= len(data) {
-					return nil, fmt.Errorf("invalid BRC2 stream")
+					return nil, fmt.Errorf("invalid BBL1 stream")
 				}
 				method = data[pos]
 				pos++
@@ -741,7 +741,7 @@ func expandCompact(data []byte) ([]byte, error) {
 				}
 			}
 			if stored > uint64(len(data)-pos) {
-				return nil, fmt.Errorf("invalid BRC2 stream length")
+				return nil, fmt.Errorf("invalid BBL1 stream length")
 			}
 			out = binary.BigEndian.AppendUint32(out, uint32(n))
 			out = binary.BigEndian.AppendUint32(out, uint32(stored))
@@ -751,7 +751,7 @@ func expandCompact(data []byte) ([]byte, error) {
 		}
 	}
 	if pos != len(data) {
-		return nil, fmt.Errorf("trailing BRC2 data")
+		return nil, fmt.Errorf("trailing BBL1 data")
 	}
 	return out, nil
 }

@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-// Command splitquality compares BSM4 split coding and decoded image quality. JPEG/PNG input
+// Command splitquality compares BSP1 split coding and decoded image quality. JPEG/PNG input
 // loading and SHA-256 verification are outside the timed codec operations.
 package main
 
@@ -27,7 +27,7 @@ func main() {
 	input := flag.String("input", "4.jpg", "source image")
 	q := flag.Int("q", 10, "quality (0–100)")
 	n := flag.Int("n", 30, "complete encode/decode cycles per process")
-	legacy := flag.Bool("legacy", false, "use the earlier BSM4 split encoder and reconstruction")
+	legacy := flag.Bool("legacy", false, "use the earlier BSP1 split encoder and reconstruction")
 	output := flag.String("out", "", "optional output prefix for .babe and decoded .png")
 	flag.Parse()
 	if err := run(*input, *q, *n, *legacy, *output); err != nil {

@@ -22,7 +22,7 @@ var (
 
 const guidedChromaBand = 64 // output rows per independent band
 
-// The luma-guided filter helps BSM4 chroma only in the middle of the
+// The luma-guided filter helps BSP1 chroma only in the middle of the
 // quality scale (4.jpg, 3.jpg, 1.jpg: +0.2 to +0.7 dB chroma PSNR at q8-q55).
 // Coarse images gain under 0.1 dB, and fine ones lose (-3 to -8 dB at
 // q80-q90): their chroma leaves are as small as the luma's, which the

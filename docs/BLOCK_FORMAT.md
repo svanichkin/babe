@@ -1,6 +1,6 @@
-# Block format (BRC2)
+# Block format (BBL1)
 
-The block mode (`-b`, `ModeBlock`) writes BRC2. The encoder uses byte-symbol range
+The block mode (`-b`, `ModeBlock`) writes BBL1. The encoder uses byte-symbol range
 coding for each of the five streams in each channel (or, for the value
 streams, contexts of the delta before, when that is smaller). Each block of up
 to 32 KiB gets a static frequency table. If the result is not smaller than the
@@ -18,7 +18,7 @@ are MSB-first. Method 16 uses unsigned varints and a bitmap as specified below.
 
 | Field | Bytes | Meaning |
 |---|---:|---|
-| Magic | 4 | ASCII `BRC2` |
+| Magic | 4 | ASCII `BBL1` |
 | Block sizes | 1 | small block size in the high nibble, macro block size in the low |
 | Channel mask | 1 | below |
 | Width, height | variable | unsigned varints |

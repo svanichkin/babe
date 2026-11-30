@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-// Error-split luma (BSM4 flag bit 3, experimental). Each 64x64 tile is a
+// Error-split luma (BSP1 flag bit 3, experimental). Each 64x64 tile is a
 // binary tree: a block is filled with one value unless filling it would
 // leave too large an error, in which case it is halved across its longer
 // side (64x64 -> 64x32 -> 32x32 -> ... -> 1x1) and each half is treated
@@ -593,7 +593,7 @@ func boxSmoothRowsGen(plane []byte, w, h int, out []byte, y0, y1 int) {
 	}
 }
 
-// bsm4Joint is a chroma channel coded in the luma tree (BSM4 flag bit 6):
+// bsm4Joint is a chroma channel coded in the luma tree (BSP1 flag bit 6):
 // every leaf carries its value after the luma value.
 type bsm4Joint struct {
 	ch          *bsm3Channel

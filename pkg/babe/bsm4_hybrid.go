@@ -8,7 +8,7 @@ import (
 	"math/bits"
 )
 
-// Hybrid BSM4 (Encoder.Hybrid). Noisy 8x8 cells are coded by the block
+// Hybrid BSP1 (Encoder.Hybrid). Noisy 8x8 cells are coded by the block
 // mode itself, in a layer of their own ahead of the tree: every plane at
 // full resolution in the block macroblocks of the quality (8/4, 4/2 or
 // 2/1 pixels, whole when their spread is small, else small blocks), each

@@ -1962,7 +1962,7 @@ func atlasDims(modes []byte, sub map[int]videoSubtiles, tw int) (int, int) {
 	return min(n, tw) * blockTile, (n + tw - 1) / tw * blockTile
 }
 
-// atlasStrip is an atlas's BRC2 picture without what the decoder knows or
+// atlasStrip is an atlas's BBL1 picture without what the decoder knows or
 // can tell: no magic, width and height (aw x ah, the decoder's atlasDims);
 // its block sizes and channel mask; each channel's block count (uvarint) and
 // which of its five streams are not empty (5 bits) with each one's method
@@ -1971,7 +1971,7 @@ func atlasDims(modes []byte, sub map[int]videoSubtiles, tw int) (int, int) {
 // last stream's size stored, which is what is left; then the streams.
 func atlasStrip(b []byte, aw, ah int) ([]byte, error) {
 	if len(b) < 6 || string(b[:4]) != blockMagic {
-		return nil, fmt.Errorf("block video: an atlas not BRC2")
+		return nil, fmt.Errorf("block video: an atlas not BBL1")
 	}
 	pos := 6
 	uv := func() (int, error) {
@@ -2076,7 +2076,7 @@ func atlasStrip(b []byte, aw, ah int) ([]byte, error) {
 	return out, nil
 }
 
-// atlasRestore is atlasStrip undone: the BRC2 picture.
+// atlasRestore is atlasStrip undone: the BBL1 picture.
 func atlasRestore(p []byte, aw, ah int) ([]byte, error) {
 	if len(p) < 2 || aw <= 0 || ah <= 0 {
 		return nil, fmt.Errorf("block video: a bad atlas")
@@ -2208,7 +2208,7 @@ func atlasMethodIndex(m byte) int {
 	return -1
 }
 
-// atlasChannels is how many channels a BRC2 channel mask names.
+// atlasChannels is how many channels a BBL1 channel mask names.
 func atlasChannels(mask byte) int {
 	n := 0
 	for _, f := range []byte{channelFlagY, channelFlagCb, channelFlagCr} {

@@ -15,8 +15,8 @@ import (
 type Mode int
 
 const (
-	ModeBlock Mode = iota // Babe block: blocks on a grid, solid or two-tone (BRC2; the command line's -b)
-	ModeSplit             // Babe split: the error-split tree drawn smoothly (BSM4; -s)
+	ModeBlock Mode = iota // Babe block: blocks on a grid, solid or two-tone (BBL1; the command line's -b)
+	ModeSplit             // Babe split: the error-split tree drawn smoothly (BSP1; -s)
 	ModeText              // Babe text: text cells, a glyph and two colours each (BTX1; -t)
 )
 
@@ -37,19 +37,19 @@ type Encoder struct {
 	// Set to false to reduce goroutine overhead and allocations.
 	Parallel bool
 
-	// LumaGlyphsOnly experimentally codes BSM4 luma with glyph leaves only
+	// LumaGlyphsOnly experimentally codes BSP1 luma with glyph leaves only
 	// (flat, mask or line), without smooth leaves.
 	LumaGlyphsOnly bool
 
-	// LumaLayers experimentally codes BSM4 luma as a smooth layer of
+	// LumaLayers experimentally codes BSP1 luma as a smooth layer of
 	// gradients plus a separate detail layer of glyphs.
 	LumaLayers bool
 
-	// LumaSplit experimentally codes BSM4 luma as an error-split binary
+	// LumaSplit experimentally codes BSP1 luma as an error-split binary
 	// tree of filled blocks (bsm4_split.go).
 	LumaSplit bool
 
-	// ChromaSplit experimentally codes BSM4 Cb and Cr the same way.
+	// ChromaSplit experimentally codes BSP1 Cb and Cr the same way.
 	ChromaSplit bool
 	// JointSplit codes split chroma in the luma tree: one split structure,
 	// three values per leaf (needs LumaSplit, ChromaSplit and colour).
@@ -58,7 +58,7 @@ type Encoder struct {
 	// blocks (lines one pixel wide, as in charts and screenshots). By
 	// default only sides of 8 and more are searched: faster, the same format.
 	TernaryThin bool
-	// BTCLeaves lets textured BSM4 luma leaves carry a two-tone texture: a
+	// BTCLeaves lets textured BSP1 luma leaves carry a two-tone texture: a
 	// mask of 2 x 2 pixel cells, enlarged smoothly by the decoder, around the
 	// leaf's value.
 	BTCLeaves bool
@@ -208,18 +208,18 @@ type Encoder struct {
 	// Blend (split unless -noblend) fades the means in and out along the
 	// quality scale (bsm4_blend.go).
 	Blend bool
-	// Fast plans BSM4 without ternary (1:2:1) splits: about 1.5x faster
+	// Fast plans BSP1 without ternary (1:2:1) splits: about 1.5x faster
 	// encoding for about 3-8% more bytes.
 	Fast bool
 	// FilmGrain measures the source's grain and codes a model of it, which
-	// the decoder synthesizes on large BSM4 leaves (off: none; the noise
+	// the decoder synthesizes on large BSP1 leaves (off: none; the noise
 	// does not match the source's, so it costs PSNR and SSIM).
 	FilmGrain bool
 	// Denoise (experimental, -denoise[=k], with FilmGrain) takes the source's
 	// noise out before coding (a bilateral filter of range k times the
 	// measured noise) and lays the grain over every leaf.
 	Denoise float64
-	// Hybrid codes noisy 8x8 BSM4 cells by the block mode itself, in a
+	// Hybrid codes noisy 8x8 BSP1 cells by the block mode itself, in a
 	// layer of their own ahead of the tree (more cells at higher
 	// qualities); the search plans and codes only the rest.
 	Hybrid bool
@@ -229,12 +229,12 @@ type Encoder struct {
 	// NoScreen keeps the blend from turning the hybrid's screen layer (text
 	// cells, no copies of the reference in them) on: a camera's video.
 	NoScreen bool
-	// MinSide (2, 4, 8, 16 or 32) keeps BSM4 luma blocks from splitting into a
+	// MinSide (2, 4, 8, 16 or 32) keeps BSP1 luma blocks from splitting into a
 	// side below it: the smallest blocks are leaves, textured where that
 	// pays (experimental; 0: down to single pixels).
 	MinSide int
 
-	// LegacySplit keeps the earlier BSM4 split decisions and reconstruction.
+	// LegacySplit keeps the earlier BSP1 split decisions and reconstruction.
 	LegacySplit bool
 
 	yPlane      []uint8
@@ -250,8 +250,8 @@ type Encoder struct {
 
 	packer payloadPacker
 
-	bsm3Rec      []*bsm3Channel  // last BSM4 reconstruction, for tests
-	bsm3Chans    [4]*bsm3Channel // reusable BSM4 channels
+	bsm3Rec      []*bsm3Channel  // last BSP1 reconstruction, for tests
+	bsm3Chans    [4]*bsm3Channel // reusable BSP1 channels
 	bsm4Smooth   [3][]byte       // smoothed planes of split layers
 	bsm3Luma     *bsm3Channel    // the luma channel being coded (grain)
 	grainScale   float64         // the blend's grain strength (0: full)
@@ -843,7 +843,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		defer func() { e.srcImg = nil }()
 		extractYCbCrPlanesIntoSerial(img, e.yPlane, e.cbPlane, e.crPlane)
 	}
-	// Split: BSM4 (bsm3_encode.go); q100 stays lossless.
+	// Split: BSP1 (bsm3_encode.go); q100 stays lossless.
 	if e.Mode == ModeSplit && (encQuality != 100 || splitLossless) {
 		return e.encodeBSM3(w, h, encQuality, !encodeBW)
 	}

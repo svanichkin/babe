@@ -4,8 +4,8 @@
 
 | Mode | Key | Format | What it is |
 |---|---|---|---|
-| **split** | `-s` | BSM4 | an error-split binary tree of filled blocks drawn smoothly between their corners: the most compact (photos, screens, calls) |
-| **block** | `-b` | BRC2 | blocks on a grid, solid or two-tone: the fastest, about twice as fast as Go's JPEG to decode a camera frame |
+| **split** | `-s` | BSP1 | an error-split binary tree of filled blocks drawn smoothly between their corners: the most compact (photos, screens, calls) |
+| **block** | `-b` | BBL1 | blocks on a grid, solid or two-tone: the fastest, about twice as fast as Go's JPEG to decode a camera frame |
 | **text** | `-t` | BTX1 | Text cells, a glyph and two colours each: the smallest pictures, from about 200 bytes |
 
 Quality runs 0–100; q100 is lossless in split and block (opaque 8-bit RGB).
@@ -51,7 +51,7 @@ the decoder's next `Decode`.
 
 ## Split
 
-Lossy split images are written as BSM4; quality q100 stays lossless.
+Lossy split images are written as BSP1; quality q100 stays lossless.
 The image is cut into 64×64 tiles, and each tile into one binary tree shared
 by luma and colour: a block is filled with one value per channel (Y, Cb, Cr)
 unless that would leave too large an error, in which case it is halved and
@@ -164,7 +164,7 @@ macroblocks (8, 4 or 2 pixels by quality), each coded whole or as four small
 blocks; a block is solid (one value) or two-tone (two values and a mask).
 Values are delta coded, every stream is range coded by bytes with a model per
 32 KB (or by the delta before), and the streams of the channels are packed in
-the BRC2 container ([layout](docs/BLOCK_FORMAT.md)). At q100 the channels are `G`,
+the BBL1 container ([layout](docs/BLOCK_FORMAT.md)). At q100 the channels are `G`,
 `B-G` and `R-G` (reversible) on 2×2 macroblocks of single pixels: opaque
 8-bit RGB is kept exactly (transparency and 16-bit input are refused).
 

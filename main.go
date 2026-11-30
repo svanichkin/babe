@@ -359,7 +359,7 @@ func main() {
 	outPath := base + ".babe"
 	encoder, err := newCLIEncoder(split, mode == "-t")
 	if err == nil {
-		// BSM4 codes luma and chroma as error-split trees of filled blocks,
+		// BSP1 codes luma and chroma as error-split trees of filled blocks,
 		// drawn as gradients between their vertices.
 		encoder.LumaSplit = split
 		encoder.ChromaSplit = split

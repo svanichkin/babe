@@ -39,8 +39,8 @@ func testBSMRoundTrip(t *testing.T, glyphs, layers bool) {
 				if err != nil {
 					t.Fatalf("%v q%d bw=%v: %v", dims, q, bw, err)
 				}
-				if string(data[:4]) != bsm4Magic {
-					t.Fatalf("%v q%d: got %q, want %q", dims, q, data[:4], bsm4Magic)
+				if string(data[:4]) != splitMagic {
+					t.Fatalf("%v q%d: got %q, want %q", dims, q, data[:4], splitMagic)
 				}
 				var chans [4]*bsm3Channel
 				_, _, color, err := unpackBSM3(data, &chans, true)

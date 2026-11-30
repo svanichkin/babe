@@ -6,7 +6,7 @@ import (
 	"sync"
 )
 
-// Film grain synthesis for BSM4, after AV1. Large leaves lose the source's
+// Film grain synthesis for BSP1, after AV1. Large leaves lose the source's
 // fine texture (skin, hair, fabric). The encoder measures that texture on
 // the source minus its 3x3 mean, away from edges, and codes in the luma
 // stream (no header change):

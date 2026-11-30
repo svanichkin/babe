@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// File statistics (-stats, temporary): the sections of a BSM4 file and,
+// File statistics (-stats, temporary): the sections of a BSP1 file and,
 // within the context-coded streams, each kind of symbol's share (the sum of
 // its bits' -log2 p as coded). Statistics need sequential encoding.
 
