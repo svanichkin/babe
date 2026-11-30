@@ -81,6 +81,3 @@ Tried (docs/BSP1_EXPERIMENTS.md):
    trackers' rounded mean every frame (each to keep its fraction and
    move at half a pixel, both ends). Also: in NoColour the points'
    canvas (the trackers, their sureness) is made of colours never sent.
-
-Split video against x264 (the journal's 2026-11-30 measurement; block's copies of 8 x 8, its tile's way by error and bytes are there already):
-1. A correction on a copied block (a residual) by flats, ramps and edges.
