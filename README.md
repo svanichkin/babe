@@ -391,4 +391,13 @@ their names (`BABE` there is block).
 
 ## License
 
-MIT
+Copyright (c) 2025–2026 s.vanichkin
+
+Babe is dual-licensed:
+
+- **AGPL-3.0-only** ([LICENSE](LICENSE)): free to use, change and distribute.
+  If you distribute a program with Babe in it, or let people use a changed Babe
+  over a network, you must offer them the source of the whole program under the
+  AGPL.
+- **Commercial licence** ([COMMERCIAL.md](COMMERCIAL.md)) for closed-source
+  products: s.vanichkin@me.com.
