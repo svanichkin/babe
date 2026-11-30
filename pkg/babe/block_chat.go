@@ -606,7 +606,7 @@ func (st *chatState) drawChat(cb, cr []byte, w, h int, quartered bool) {
 func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte, error) {
 	e := v.Enc
 	e.recordLuma, e.chatExt = true, true
-	b, err := e.encode(img, q, true, e.BlockChromaQ)
+	b, err := e.encodeOwn(img, q, true)
 	e.recordLuma, e.chatExt = false, false
 	if err != nil {
 		return nil, nil, err
@@ -615,7 +615,7 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 		return nil, nil, fmt.Errorf("block video: the chat mode needs a block picture")
 	}
 	quartered := b[4]>>4 == 4 && b[4]&15 == 8
-	step := byte(blockScale(q).YStep)
+	step := byte(e.ch[chY].quantStep) // the luma's as coded
 	cols := chatColours(img, e.ch[chY].cells, quartered, int(step))
 	var t *palTab
 	if e.Palette != nil {

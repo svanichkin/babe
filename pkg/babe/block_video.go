@@ -431,7 +431,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			out = binary.AppendUvarint([]byte{blockVideoChatKey}, uint64(len(luma)))
 			out = append(append(out, luma...), colour...)
 		} else {
-			b, err := v.Enc.encode(frame, q, false, v.Enc.BlockChromaQ)
+			b, err := v.Enc.encodeOwn(frame, q, false)
 			if err != nil {
 				return nil, err
 			}
@@ -819,7 +819,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			if b, colour, err = v.encodeChat(v.atlas, aq); err != nil {
 				return nil, err
 			}
-		} else if b, err = v.Enc.encode(v.atlas, aq, false, v.Enc.BlockChromaQ); err != nil {
+		} else if b, err = v.Enc.encodeOwn(v.atlas, aq, false); err != nil {
 			return nil, err
 		}
 		aw, ah := atlasDims(v.tiles.mode, subtiles, tw)
@@ -1016,7 +1016,9 @@ type numberedPlanes struct {
 // 0 / 15, the chat mode up to block q70, the refresh off): the best luma
 // for its bytes, the steps even in bytes (each about 1.36 times the one
 // before), 63 B a frame (24.3 dB) to 28 KB (51.2 dB).
-var blockVideoLadder = [21][3]int{{0, 30, 0}, {10, 25, 0}, {5, 20, 0}, {40, 20, 15}, {35, 16, 15}, {35, 13, 15}, {30, 10, 15},
+// q5-q25 again (2026-11-30, with block_levels.go's low qualities; call1 and
+// call2, 200 frames): 46 B a frame (27.1 dB) at q0.
+var blockVideoLadder = [21][3]int{{0, 30, 0}, {2, 25, 0}, {2, 20, 0}, {30, 20, 15}, {30, 16, 15}, {30, 13, 15}, {30, 10, 15},
 	{40, 10, 15}, {35, 8, 15}, {50, 8, 15}, {40, 6, 15}, {40, 4, 15}, {65, 6, 15}, {55, 4, 15}, {50, 3, 0}, {65, 2, 0},
 	{70, 3, 0}, {90, 2, 15}, {85, 2, 0}, {90, 2, 0}, {95, 2, 0}}
 

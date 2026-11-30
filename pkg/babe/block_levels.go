@@ -1,6 +1,7 @@
 package babe
 
-// A block picture (Encoder.Encode, not block video's) at the low qualities:
+// A block picture, or block video's keyframe or atlas (Encoder.encodeOwn), at
+// the low qualities:
 //
 // The luma's layout and values apart: a block has two tones where they are
 // photoTones apart, and the values go by a step of 8. Before, one step

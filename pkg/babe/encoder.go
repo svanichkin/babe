@@ -127,7 +127,7 @@ type Encoder struct {
 	// block_chat.go) in e.ch[chY].cells; chatExt leaves the luma's values
 	// out of the payload (given apart).
 	recordLuma, chatExt bool
-	// photo: a picture of its own (Encode), not block video's.
+	// photo: a picture, or block video's (encodeOwn), not a layer of another's.
 	photo bool
 	// BlockPalette (experimental) writes 4x4 and 8x8 masks as indices
 	// into the palette of cells learnt from calls (block_palette.go).
@@ -747,6 +747,12 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		// text cells, the quality over their scales (TextScale).
 		return e.text.encode(img, TextScale(quality, b.Dx(), b.Dy()), e.TextDirect)
 	}
+	return e.encodeOwn(img, quality, bwmode)
+}
+
+// encodeOwn is encode with the low qualities' ways (block_levels.go): a
+// picture, or a keyframe or an atlas of block video.
+func (e *Encoder) encodeOwn(img image.Image, quality int, bwmode bool) ([]byte, error) {
 	e.photo = true
 	defer func() { e.photo = false }()
 	return e.encode(img, quality, bwmode, e.BlockChromaQ)
