@@ -127,6 +127,8 @@ type Encoder struct {
 	// block_chat.go) in e.ch[chY].cells; chatExt leaves the luma's values
 	// out of the payload (given apart).
 	recordLuma, chatExt bool
+	// photo: a picture of its own (Encode), not block video's.
+	photo bool
 	// BlockPalette (experimental) writes 4x4 and 8x8 masks as indices
 	// into the palette of cells learnt from calls (block_palette.go).
 	BlockPalette bool
@@ -505,6 +507,15 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	pyr := macroBlock == 4 || macroBlock == 8
 	if pyr {
 		scratch.pyramid(plane, stride, w4, h4, macroBlock)
+		if scratch.levels != nil {
+			b := &scratch.pyr[macroBlock/4]
+			blockLevels(b.sum, macroBlock*macroBlock, step, scratch.levels)
+			step = quantTabBase
+			if scratch.levels == &quantTabs[1] {
+				step++
+			}
+			scratch.quantStep = step
+		}
 	}
 	// Merging (block_merge.go): the macroblocks planned first, then coded
 	// from the plan, the merged ones skipped.
@@ -736,6 +747,8 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		// text cells, the quality over their scales (TextScale).
 		return e.text.encode(img, TextScale(quality, b.Dx(), b.Dy()), e.TextDirect)
 	}
+	e.photo = true
+	defer func() { e.photo = false }()
 	return e.encode(img, quality, bwmode, e.BlockChromaQ)
 }
 
@@ -765,11 +778,15 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	// hand); the split and hybrid modes keep the first curve.
 	scaled := e.Mode != ModeSplit && !e.Hybrid && encQuality != 100
 	var knobs BlockKnobs
+	photoTone := 0
 	scaleSpread = -1
 	if scaled {
 		knobs = blockScale(encQuality)
 		if e.BlockKnobs != nil {
 			knobs = *e.BlockKnobs
+		}
+		if e.photo && e.BlockKnobs == nil {
+			knobs, photoTone = photoKnobs(encQuality, knobs)
 		}
 		smallBlock, macroBlock = knobs.Macro/2, knobs.Macro
 		scaleSpread = knobs.Spread
@@ -806,6 +823,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	e.ch[chCb].quantStep = cStep
 	e.ch[chCr].quantStep = cStep
 	e.ch[chY].solidThreshold = 0
+	e.ch[chY].toneMin = photoTone
 	for c := range e.ch {
 		e.ch[c].glyph = e.BlockGlyphs && encQuality != 100
 	}
@@ -855,6 +873,14 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		remaining := 35*256 - qualityProfileFP
 		threshold := int(int64(remaining) * int64(remaining) * 255 / (35 * 35 * 256 * 256))
 		smoothLowQualityLuma(e.yPlane, w, h, threshold)
+	}
+
+	for c := range e.ch {
+		// The chroma's levels from the picture (block_levels.go).
+		e.ch[c].levels = nil
+		if c != chY && scaled && e.photo && cStep >= blockLevelsFrom {
+			e.ch[c].levels = &quantTabs[c-chCb]
+		}
 	}
 
 	// Decide which channels will be stored. Y is always present; Cb/Cr

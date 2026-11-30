@@ -71,6 +71,9 @@ func quantizeLevel(v uint8, step int) uint8 {
 	if step <= 1 {
 		return v
 	}
+	if step >= quantTabBase {
+		return quantTabs[step-quantTabBase][v] // block_levels.go
+	}
 	if step&(step-1) == 0 {
 		return uint8(min(255, (int(v)+step/2)&-step))
 	}

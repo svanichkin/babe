@@ -1250,6 +1250,10 @@ func (s *encoderChannelScratch) squareCore(plane []uint8, stride, x0, y0, n int)
 		v := quantizeLevel(mean, step)
 		return v, v, false, 0
 	}
+	if int(fgSum/fgCnt)-int((sum-fgSum)/(total-fgCnt)) < s.toneMin {
+		v := quantizeLevel(mean, step)
+		return v, v, false, 0
+	}
 	fg := quantizeLevel(uint8(fgSum/fgCnt), step)
 	bg := quantizeLevel(uint8((sum-fgSum)/(total-fgCnt)), step)
 	if fg == bg {
@@ -1344,7 +1348,9 @@ func encodeChannelBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, step 
 type encoderChannelScratch struct {
 	quantStep      int
 	solidThreshold int
-	wholeMacro     bool // every macroblock whole (Encoder.BlockChroma)
+	levels         *[256]uint8 // the levels fitted to the picture (block_levels.go; nil: the step's)
+	toneMin        int         // the least contrast of a block's two tones (block_levels.go; 0: the levels')
+	wholeMacro     bool        // every macroblock whole (Encoder.BlockChroma)
 	// The palettes (block_palette.go): on, the channel's by kind, the
 	// stream rewritten, the scratch of its layout.
 	palOn       bool
