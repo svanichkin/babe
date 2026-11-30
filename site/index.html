@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Babe compared</title>
+<meta name="description" content="Babe's three image modes against JPEG, WebP, AVIF and JPEG XL, at equal quality or equal size, in your browser.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Babe compared</h1>
+  <p>One picture through every codec, at the same quality to compare the bytes, or at the same size to compare the pictures. All of it runs in your browser; your pictures are not sent anywhere.</p>
+</header>
+
+<main>
+  <section class="pick" aria-label="Picture and size">
+    <label class="drop" id="drop"><input type="file" id="file" accept="image/*"><span class="btn">Add your photo</span><small>or drop it anywhere, or paste it. The longer side is cut down to 1280 px. It stays in your browser.</small></label>
+    <div id="samples" class="samples"></div>
+    <div class="size">
+      <div class="zoom" role="group" aria-label="What is equal">
+        <button data-by="ssim" aria-pressed="true">Same SSIM</button>
+        <button data-by="psnr" aria-pressed="false">Same PSNR</button>
+        <button data-by="size" aria-pressed="false">Same size</button>
+      </div>
+      <label for="aim" id="aimLabel">Quality</label>
+      <input type="range" id="aim" min="0" max="100" value="30">
+      <output id="sizeOut" for="aim"></output>
+    </div>
+  </section>
+
+  <section class="view" aria-label="Comparison">
+    <div class="bar">
+      <select id="left" aria-label="Left side"></select>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button data-zoom="fit" aria-pressed="true">Fit</button>
+        <button data-zoom="1" aria-pressed="false">1×</button>
+        <button data-zoom="2" aria-pressed="false">2×</button>
+        <button data-zoom="4" aria-pressed="false">4×</button>
+      </div>
+      <select id="right" aria-label="Right side"></select>
+    </div>
+    <div class="stage" id="stage">
+      <div class="paper" id="paper">
+        <canvas id="cl"></canvas>
+        <canvas id="cr"></canvas>
+        <div class="split" id="split" role="slider" tabindex="0" aria-label="Divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+      </div>
+    </div>
+    <p class="note" id="status" role="status"></p>
+  </section>
+
+  <section aria-label="Numbers">
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Codec</th><th>Bytes</th><th>Quality set</th><th>PSNR, dB</th><th>SSIM</th><th>Encode, ms</th><th>Decode, ms</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="note">At the same quality each codec is set to the lowest of its settings that reaches it, and the fewest bytes are underlined. At the same size it is set to the highest that fits, and the best PSNR and SSIM are underlined. If a codec cannot, the row says so and shows its nearest. PSNR is over R, G and B; SSIM is the mean over luma's 8×8 windows. Numbers do not see everything: look at the pictures.</p>
+    <p class="note">Encoders: Babe <span id="ver"></span>, MozJPEG, libwebp (method 4), libaom AVIF (speed 6, 4:2:0, 8 bit), libjxl (effort 7), all as WebAssembly, the last four from <a href="https://github.com/jamsinclair/jSquash">jSquash</a>. Times are this browser's: the best of 5 in a row, one codec at a time, each in one thread. Babe here is its plain Go code without the NEON and SSE2 assembly and the threads its native build has. Pictures: <a href="https://github.com/gianni-rosato/gb82-image-set">GB82</a> (CC0).</p>
+  </section>
+</main>
+
+<footer><a href="https://github.com/svanichkin/Babe">Babe on GitHub</a> · AGPL-3.0 or commercial · <a href="vendor/LICENSES.txt">licences of the other codecs</a></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

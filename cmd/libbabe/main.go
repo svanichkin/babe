@@ -17,6 +17,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/svanichkin/Babe/internal/preset"
 	"github.com/svanichkin/Babe/pkg/babe"
 )
 
@@ -38,21 +39,9 @@ var (
 
 func init() {
 	for m := range modes {
-		encoders[m].New = func() any { return newEncoder(babe.Mode(m)) }
+		encoders[m].New = func() any { return preset.Encoder(babe.Mode(m)) }
 	}
 	decoders.New = func() any { return babe.NewDecoder() }
-}
-
-// newEncoder is an encoder set as the command line's modes are.
-func newEncoder(mode babe.Mode) *babe.Encoder {
-	e := babe.NewEncoder()
-	e.Mode = mode
-	if mode == babe.ModeSplit {
-		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
-		e.TextNN, e.Blend = true, true
-	}
-	e.BTCLeaves, e.BTCFine, e.Fast = true, true, true
-	return e
 }
 
 func main() {}

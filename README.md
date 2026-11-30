@@ -8,6 +8,10 @@
 | **block** | `-b` | BBL1 | blocks on a grid, solid or two-tone: the fastest, about twice as fast as Go's JPEG to decode a camera frame |
 | **text** | `-t` | BTX1 | Text cells, a glyph and two colours each: the smallest pictures, from about 200 bytes |
 
+Compare it with JPEG, WebP, AVIF and JPEG XL at equal quality or size in your
+browser: https://svanichkin.github.io/Babe/ (`scripts/site.command` runs it
+locally).
+
 Quality runs 0–100; q100 is lossless in split and block (opaque 8-bit RGB).
 Hot loops run as NEON (arm64) or SSE2 (amd64) assembly with the same results
 as the Go code; other architectures and `-tags purego` use Go. The formats are
@@ -248,54 +252,6 @@ frame palette. `-t` stretches the quality over the cells' sizes, from about
 200 cells at q0 to the picture's 4×8 cells at q100. Decoding draws the cells
 row by row (and `DecodeNative` hands them over as planes).
 
-## BabeCam
-
-To view a live camera through Babe on macOS, build and open the native
-viewer (Go with cgo and Xcode command-line tools required):
-
-```sh
-./scripts/build-babecam.sh
-open dist/BabeCam.app
-```
-
-The window shows the camera through the codec picked in its menu: Babe
-(split, split without the text network, block, text, and the split and
-block videos), JPEG, WebP, AVIF, HEIC,
-JPEG XL (their command-line tools, from Homebrew), the text cells as video
-sent the way a call sends it, QOI, and video codecs
-through ffmpeg (x264, x265, VP8, VP9, SVT-AV1, VideoToolbox H.264 and HEVC,
-set up as for a call: no B-frames, a keyframe every 300 frames). Below the
-picture: the frames shown a second, the average coded frame, the bytes the
-codec sends a second, and SSIM and PSNR of the picture shown against the
-camera's frame (luma). The slider selects q0–q100 (q100 is lossless for
-Babe). "Глифы text" draws the decoded picture again as the text's glyphs, its
-slider setting the cells' size. The network menu sends every codec through
-a simulated path and shows what arrives: 3% loss in bursts; a link of
-1000 kbit/s narrowing to 150 for 10 s of every 30; a path switch every 40 s
-(1 s of outage, the round trip up to 6 s and back to about 200 ms over some
-15 s); or all of these in a 60 s round. Packets wait in the link's queue
-(dropped past 1 s), up to 50 ms more one way, and are lost by 1400-byte
-fragment. Pictures go a datagram each, a lost one not shown. Babe text video
-goes in two layers of small packets, so that a loss never stops the
-picture: a lower layer of the whole picture at a quarter of the slider's
-rows, 15 frames a second, each packet carrying the frame before as well;
-and an upper layer at the grid the rate allows, cut into bands of 8 rows,
-each band a stream of its own (references, recovery from the newest frame
-decoded, acknowledgements after a loss), so a lost packet breaks its band
-only, and only until it recovers, the lower layer showing there meanwhile.
-The sender keeps a rate, as WebRTC does, from the receiver's reports every
-100 ms (a standing queue with less arriving than went cuts it to below what
-arrived, heavy loss gently, a clean path raises it); the bands go while its
-budget holds, the longest waiting first, and the upper grid fills what the
-lower layer leaves of it. The bytes a second shown are the codec's own sent.
-The ffmpeg videos go a frame a datagram through the same
-receiver, without a way back: a loss shows until the next keyframe. A third
-line tells the path and the frames sent, lost, recovered; the quality is of
-the picture shown against the camera frame it came from.
-`github.com/svanichkin/gocam` selects the
-default camera and captures up to 352×288; macOS will ask for camera
-permission. The first build downloads the Go module dependencies.
-
 ## Tests
 
 `tests/` holds the tools and scripts that check and measure the codec: files
@@ -325,8 +281,7 @@ to code and 0.1–0.5 ms to decode.
 
 Video: 300 frames of a recorded call (352×288, 4:2:0) through Babe split
 video, Babe block video and Babe text video (text cells sent as a call sends
-them) as BabeCam runs them, and x264, x265, VP9 and
-SVT-AV1 through ffmpeg as BabeCam runs them (no B-frames, no lookahead, a
+them), and x264, x265, VP9 and SVT-AV1 through ffmpeg (no B-frames, no lookahead, a
 keyframe every 300 frames, crf from the quality), all in one thread
 (`cmd/videocurves`; ffmpeg's CPU time less that of copying the raw frames
 through it). Split video is ahead of x264 at the lowest rates (12 kbit/s:
