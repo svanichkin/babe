@@ -1377,7 +1377,9 @@ type encoderChannelScratch struct {
 	mRes     []macroPlan
 	mState   []int8
 	mMap     bitAppender
-	mLevel   [3][]int16 // groups of 2x2, 4x4, 8x8 macroblocks: one solid value, or -1
+	mLevel   [3][]int32 // groups of 2x2, 4x4, 8x8 macroblocks: one solid value, or -1
+	mKeyBuf  []int32
+	mKey     []int32 // the chat mode: each macroblock's Cb, Cr, kept apart by merging (nil: none)
 }
 
 // blockStats are the sum, least and greatest value of each n x n block of

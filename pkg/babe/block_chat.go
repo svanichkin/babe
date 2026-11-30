@@ -601,6 +601,55 @@ func (st *chatState) drawChat(cb, cr []byte, w, h int, quartered bool) {
 	}
 }
 
+// chatColourSpan is the least span of a macroblock's Cb or Cr its blocks are
+// laid out by.
+const chatColourSpan = 20
+
+// chatLayout puts into the luma's plane what the blocks are laid out by (their
+// colours are the picture's own): the luma, but where a macroblock's Cb or Cr
+// spans more than its luma (and chatColourSpan), that one's course about the
+// luma's mean, stretched, so that an edge of colour alone makes a mask; and
+// gives the merging each macroblock's Cb and Cr, so that two colours of one
+// luma stay apart (an arm before a wall of its luma was merged with it).
+func (e *Encoder) chatLayout(w, h, yStep int) {
+	n := macroBlock
+	gw, gh := w/n, h/n
+	key := grow(e.ch[chY].mKeyBuf, gw*gh)
+	for by := range gh {
+		for bx := range gw {
+			var lo, hi, sum [3]int
+			for c, p := range [3][]byte{e.yPlane, e.cbPlane, e.crPlane} {
+				lo[c] = 255
+				for y := by * n; y < by*n+n; y++ {
+					for _, v := range p[y*w+bx*n : y*w+bx*n+n] {
+						lo[c], hi[c], sum[c] = min(lo[c], int(v)), max(hi[c], int(v)), sum[c]+int(v)
+					}
+				}
+			}
+			a := n * n
+			key[by*gw+bx] = int32(chatC5((sum[1]+a/2)/a))<<5 | int32(chatC5((sum[2]+a/2)/a))
+			c := 1
+			if hi[2]-lo[2] > hi[1]-lo[1] {
+				c = 2
+			}
+			span := hi[c] - lo[c]
+			if span < chatColourSpan || span <= hi[0]-lo[0] {
+				continue
+			}
+			// Past the luma's quantization and the least contrast of two tones.
+			p := [3][]byte{nil, e.cbPlane, e.crPlane}[c]
+			reach := max(96, min(160, 3*yStep))
+			mid := min(255-reach/2, max(reach/2, (sum[0]+a/2)/a))
+			for y := by * n; y < by*n+n; y++ {
+				for x := bx * n; x < bx*n+n; x++ {
+					e.yPlane[y*w+x] = byte(mid - reach/2 + (int(p[y*w+x])-lo[c])*reach/span)
+				}
+			}
+		}
+	}
+	e.ch[chY].mKeyBuf, e.ch[chY].mKey = key, key
+}
+
 // encodeChat is a picture of the video in the chat mode: its luma payload
 // (no values) and its colour part.
 func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte, error) {

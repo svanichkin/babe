@@ -52,7 +52,8 @@ type Decoder struct {
 	// (SplitVideoDecoder): blocks the frame copies come from them. Nil: a
 	// picture alone.
 	Ref     [3][]byte
-	refHalf bool // the shifts of Ref by quarter pixels (bsp_halfpel.go)
+	cut     *image.RGBA // a padded picture cut (block_pad.go)
+	refHalf bool        // the shifts of Ref by quarter pixels (bsp_halfpel.go)
 
 	// BlockChromaBlur is the radius of the box blurring the block
 	// mode's chroma at macroblocks of 4 and 8 (block_chroma_blur.go): 0
@@ -875,6 +876,9 @@ func (d *Decoder) decodeChannelInto(data []byte, imgW, imgH int, scratch *decode
 func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) {
 	if len(compData) >= 4 && string(compData[:4]) == textMagic {
 		return d.text.decode(compData, d.TextNearest, d)
+	}
+	if len(compData) >= 4 && string(compData[:4]) == padMagic {
+		return d.decodePadded(compData)
 	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()

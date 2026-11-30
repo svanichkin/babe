@@ -748,6 +748,9 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		// text cells, the quality over their scales (TextScale).
 		return e.text.encode(img, TextScale(quality, b.Dx(), b.Dy()), e.TextDirect)
 	}
+	if e.padded(b.Dx(), b.Dy(), quality) {
+		return e.encodePadded(img, quality, bwmode)
+	}
 	return e.encodeOwn(img, quality, bwmode)
 }
 
@@ -882,6 +885,10 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		smoothLowQualityLuma(e.yPlane, w, h, threshold)
 	}
 
+	e.ch[chY].mKey = nil
+	if e.chatExt && macroBlock >= 4 {
+		e.chatLayout(w, h, yStep)
+	}
 	for c := range e.ch {
 		// The chroma's levels from the picture (block_levels.go).
 		e.ch[c].levels = nil

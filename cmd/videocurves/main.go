@@ -156,13 +156,16 @@ func splitCoders() (*babe.Encoder, *babe.Decoder) {
 	e.Mode = babe.ModeSplit
 	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
+	e.NoScreen = true // a camera's frames
 	return e, d
 }
 
 func splitVideo() session {
 	e, d := splitCoders()
 	_, d2 := splitCoders()
-	return &split{enc: babe.NewSplitVideoEncoder(e, d), dec: babe.NewSplitVideoDecoder(d2)}
+	v := babe.NewSplitVideoEncoder(e, d)
+	v.SkipUnchanged = true
+	return &split{enc: v, dec: babe.NewSplitVideoDecoder(d2)}
 }
 
 func (s *split) encode(f *image.YCbCr, q int) ([]byte, error) {
@@ -171,6 +174,9 @@ func (s *split) encode(f *image.YCbCr, q int) ([]byte, error) {
 }
 
 func (s *split) decode(pk []byte) (err error) {
+	if pk == nil {
+		return nil // the same picture stays
+	}
 	_, _, s.y, _, _, err = s.dec.Decode(pk)
 	return err
 }
@@ -183,7 +189,13 @@ type block struct {
 }
 
 func blockVideo() session {
-	return &block{babe.NewBlockVideoEncoder(babe.NewEncoder()), babe.NewBlockVideoDecoder(babe.NewDecoder())}
+	e := babe.NewEncoder()
+	e.BlockPalette = true
+	ve, vd := babe.NewBlockVideoEncoder(e), babe.NewBlockVideoDecoder(babe.NewDecoder())
+	ve.UseAcknowledgedPalette()
+	vd.UseAcknowledgedPalette()
+	ve.Chat = true
+	return &block{ve, vd}
 }
 
 func (b *block) encode(f *image.YCbCr, q int) ([]byte, error) { return b.enc.EncodeLadder(f, q) }
@@ -194,7 +206,10 @@ func (b *block) decode(pk []byte) error {
 	if pk == nil {
 		return nil
 	}
-	return b.dec.Decode(pk)
+	if err := b.dec.Decode(pk); err != nil {
+		return err
+	}
+	return b.enc.AcknowledgePaletteFrame(pk)
 }
 
 func (b *block) luma() []byte { return luma(b.dec.Picture()) }

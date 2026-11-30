@@ -395,9 +395,12 @@ func (s *encoderChannelScratch) mergePays(gw, gh, gone int) bool {
 // solid and of one value found bottom up first (s.mLevel: a group's value,
 // -1 if none), then walked top down.
 func (s *encoderChannelScratch) mergeGroups(gw, gh int) int {
-	val := func(i int) int16 {
+	val := func(i int) int32 {
 		if r := &s.mRes[i]; r.big && !r.pat {
-			return int16(r.fg)
+			if s.mKey != nil {
+				return int32(r.fg) | s.mKey[i]<<8
+			}
+			return int32(r.fg)
 		}
 		return -1
 	}
@@ -406,7 +409,7 @@ func (s *encoderChannelScratch) mergeGroups(gw, gh int) int {
 		s.mLevel[l] = grow(s.mLevel[l], lw*lh)
 		for y := range lh {
 			for x := range lw {
-				var a, b, c, d int16
+				var a, b, c, d int32
 				if l == 0 {
 					a, b = val(2*y*gw+2*x), val(2*y*gw+2*x+1)
 					c, d = val((2*y+1)*gw+2*x), val((2*y+1)*gw+2*x+1)
@@ -415,7 +418,7 @@ func (s *encoderChannelScratch) mergeGroups(gw, gh int) int {
 					a, b = q[2*y*pw+2*x], q[2*y*pw+2*x+1]
 					c, d = q[(2*y+1)*pw+2*x], q[(2*y+1)*pw+2*x+1]
 				}
-				v := int16(-1)
+				v := int32(-1)
 				if a >= 0 && a == b && a == c && a == d {
 					v = a
 				}

@@ -24,6 +24,11 @@ are MSB-first. Method 16 uses unsigned varints and a bitmap as specified below.
 | Width, height | variable | unsigned varints |
 | Channel records | variable | Y, then Cb and Cr if their mask bits are set |
 
+A picture whose sides are not multiples of 4 is coded padded to them, its last
+column and row repeated. Its magic is `BBP1`, then a byte: the columns added in
+the high four bits, the rows in the low; the rest is the padded picture's file
+less its magic.
+
 Channel mask bits 0, 1, 2 indicate the three color streams respectively. The
 first is required. Bit 3 indicates the reversible lossless RGB transform below;
 without it the streams use the original Y/Cb/Cr interpretation. Bit 4 marks
