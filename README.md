@@ -49,6 +49,35 @@ the GPU convert it. Video: `NewSplitVideoEncoder` / `NewSplitVideoDecoder`
 reused: a file is valid until the encoder's next `Encode`, a picture until
 the decoder's next `Decode`.
 
+## C
+
+`libbabe` is Babe as a shared library (`.so`, `.dylib`, `.dll`) for pictures in
+any mode; the archives with `babe.h` and the licences are in the releases.
+`sh scripts/build-lib.sh` builds it for your machine in `dist/lib` (Go and a C
+compiler needed) and runs its test.
+
+```c
+#include "babe.h"
+
+uint8_t *file, *pic;
+size_t size;
+int w2, h2;
+char *err = NULL;
+if (babe_encode(rgba, w, h, 0, BABE_SPLIT, 50, 0, &file, &size, &err)) {
+    fprintf(stderr, "%s\n", err);
+    babe_free(err);
+    return 1;
+}
+if (!babe_decode(file, size, &pic, &w2, &h2, &err)) {
+    /* pic: RGBA, 4*w2 bytes a row */
+    babe_free(pic);
+}
+babe_free(file);
+```
+
+Link with `-lbabe`. Every call is safe from several threads; the rest is in
+`babe.h`.
+
 ## Split
 
 Lossy split images are written as BSP1; quality q100 stays lossless.
