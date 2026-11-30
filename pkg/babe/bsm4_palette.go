@@ -19,7 +19,7 @@ func paletteBytes(step int) int { return (paletteLevels(step) + 1) / 2 }
 
 // paletteChans reports which of channels 0-2 carry a palette, given the
 // header's flags and level steps.
-func paletteChans(magic string, flags byte, steps [3]int) (use [3]bool) {
+func paletteChans(flags byte, steps [3]int) (use [3]bool) {
 	if flags&128 == 0 {
 		return
 	}
@@ -27,7 +27,7 @@ func paletteChans(magic string, flags byte, steps [3]int) (use [3]bool) {
 		if k > 0 && flags&1 == 0 {
 			continue
 		}
-		use[k] = bsmKind(magic, flags, k) == bsm4Split && steps[k] >= bsm4PaletteMinStep
+		use[k] = bsmKind(flags, k) == bsm4Split && steps[k] >= bsm4PaletteMinStep
 	}
 	return
 }

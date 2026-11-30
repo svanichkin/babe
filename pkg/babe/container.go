@@ -3,15 +3,13 @@ package babe
 import (
 	"encoding/binary"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"runtime"
 	"sync"
 )
 
 const (
-	packedMagic         = "BRC1"
-	compactMagic        = "BRC2" // packedMagic's streams with the sizes as uvarints (compactPayload)
+	blockMagic          = "BRC2" // the streams with the sizes as uvarints (compactPayload)
 	payloadHeaderSize   = 18
 	maxImagePixels      = 1 << 26
 	maxPayloadSize      = 1 << 30
@@ -130,9 +128,8 @@ func (h payloadHeader) checkLength(stream, n, blocks int) error {
 	return nil
 }
 
-// BRC1 stores the raw header, checksum, and five streams per channel (BRC2,
-// the files written, expands to it): byte-symbol range coding, contexts, or
-// raw bytes if smaller.
+// A block file (compactPayload) holds five streams per channel: byte-symbol
+// range coding, contexts, or raw bytes if smaller.
 type payloadStream struct {
 	src, dst []byte
 	size     int
@@ -147,7 +144,6 @@ type payloadPacker struct {
 	contrast [3][]byte
 	ctx      bool      // also try the context-coded methods (Encoder.BlockCtx)
 	mask     bool      // also try the context-coded masks (Encoder.BlockMask)
-	compact  bool      // BRC2 (compactPayload) instead of BRC1
 	carry    *palCarry // block video's palette models carried (nil: none)
 }
 
@@ -315,23 +311,7 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 	if cap(dst) < size {
 		dst = make([]byte, 0, size)
 	}
-	if p.compact {
-		return compactPayload(dst, h, raw[:payloadHeaderSize], blocks[:h.channels], streams[:count]), nil
-	}
-	out := append(dst[:0], packedMagic...)
-	out = append(out, raw[:payloadHeaderSize]...)
-	out = binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(raw))
-	for c := 0; c < h.channels; c++ {
-		out = binary.BigEndian.AppendUint32(out, uint32(blocks[c]))
-		for s := 0; s < 5; s++ {
-			job := &streams[c*5+s]
-			out = binary.BigEndian.AppendUint32(out, uint32(job.size))
-			out = binary.BigEndian.AppendUint32(out, uint32(len(job.dst)))
-			out = append(out, job.method)
-			out = append(out, job.dst...)
-		}
-	}
-	return out, nil
+	return compactPayload(dst, h, raw[:payloadHeaderSize], blocks[:h.channels], streams[:count]), nil
 }
 
 func decompressPayload(data, dst []byte, parallel bool) ([]byte, error) {
@@ -342,18 +322,14 @@ func decompressPayload(data, dst []byte, parallel bool) ([]byte, error) {
 // apart (the chat mode), their streams empty.
 // carry: block video's palette models carried (nil: none).
 func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry) ([]byte, error) {
-	noSum := false
-	if len(data) >= 4 && string(data[:4]) == compactMagic {
-		var err error
-		if data, err = expandCompact(data); err != nil {
-			return nil, err
-		}
-		noSum = true
-	}
-	if len(data) < 4 || string(data[:4]) != packedMagic {
+	if len(data) < 4 || string(data[:4]) != blockMagic {
 		return nil, fmt.Errorf("not a Babe block stream")
 	}
-	r := payloadReader{data: data, pos: 4}
+	data, err := expandCompact(data)
+	if err != nil {
+		return nil, err
+	}
+	r := payloadReader{data: data}
 	header, err := r.take(payloadHeaderSize)
 	if err != nil {
 		return nil, err
@@ -363,10 +339,6 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 		return nil, err
 	}
 	h.extValues = ext
-	checksum, err := r.take(4)
-	if err != nil {
-		return nil, err
-	}
 	var streams [15]payloadStream
 	var blocks [3]int
 	count := h.channels * 5
@@ -521,9 +493,6 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 			}
 		}
 	}
-	if !noSum && crc32.ChecksumIEEE(dst) != binary.BigEndian.Uint32(checksum) {
-		return nil, fmt.Errorf("BABE checksum mismatch")
-	}
 	return dst, nil
 }
 
@@ -673,15 +642,13 @@ func validateQuadChannel(streams [5][]byte, groups, blocks, tail int, ext bool) 
 	return nil
 }
 
-// compactPayload is BRC2: the streams of BRC1 with less around them (the
-// block mode's fixed cost, about 170 bytes a picture, mostly 4-byte
-// sizes). compactMagic; a byte of the block sizes (small << 4 | macro);
+// compactPayload is a block file (BRC2): blockMagic; a byte of the block sizes (small << 4 | macro);
 // the channel mask; the width and height (uvarints); then each channel's
 // number of blocks (uvarint) and its five streams: the size unpacked
 // (uvarint), for a stream not empty the method (a byte) and, but for a
 // raw one, the size packed (uvarint), then the bytes. No checksum.
 func compactPayload(dst []byte, h payloadHeader, header []byte, blocks []int, streams []payloadStream) []byte {
-	out := append(dst[:0], compactMagic...)
+	out := append(dst[:0], blockMagic...)
 	out = append(out, byte(h.small<<4|h.macro), header[9])
 	out = binary.AppendUvarint(out, uint64(h.w))
 	out = binary.AppendUvarint(out, uint64(h.h))
@@ -703,7 +670,8 @@ func compactPayload(dst []byte, h payloadHeader, header []byte, blocks []int, st
 	return out
 }
 
-// expandCompact is a BRC2 payload as BRC1 (its checksum 0: not checked).
+// expandCompact is a block file with its header and sizes in the payload's
+// fixed widths (decompressPayloadExt reads them so).
 func expandCompact(data []byte) ([]byte, error) {
 	if len(data) < 6 {
 		return nil, fmt.Errorf("invalid BRC2 header")
@@ -730,14 +698,12 @@ func expandCompact(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("invalid BRC2 size")
 	}
 	out := make([]byte, 0, len(data)+200)
-	out = append(out, packedMagic...)
 	out = append(out, codec...)
 	out = binary.BigEndian.AppendUint16(out, uint16(small))
 	out = binary.BigEndian.AppendUint16(out, uint16(macro))
 	out = append(out, mask)
 	out = binary.BigEndian.AppendUint32(out, uint32(w))
 	out = binary.BigEndian.AppendUint32(out, uint32(hh))
-	out = binary.BigEndian.AppendUint32(out, 0) // the checksum, unchecked
 	channels := 0
 	for _, flag := range []byte{channelFlagY, channelFlagCb, channelFlagCr} {
 		if mask&flag != 0 {

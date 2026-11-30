@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-// Encoder-side search for BSM3: per tile, each node's best leaf is compared
+// Encoder-side search for BSM4: per tile, each node's best leaf is compared
 // with splitting it, by squared error plus lambda times estimated bits.
 
 // bsm3Lambda maps quality to lambda: lambda = A * 2^(-q/B).
@@ -282,9 +282,9 @@ func (s *bsm3Search) emit(x, y, lev, ix, iy int, out []bsm3Token) []bsm3Token {
 	return append(out, bsm3Token{leaf: s.leaf[i]})
 }
 
-// encodeBSM3 encodes the extracted planes as BSM3.
-func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byte, error) {
-	if magic == bsm4Magic && e.Blend {
+// encodeBSM3 encodes the extracted planes as BSM4.
+func (e *Encoder) encodeBSM3(w, h, quality int, color bool) ([]byte, error) {
+	if e.Blend {
 		defer e.applyBlend(quality)()
 		if quality >= 100 {
 			// Lossless: our cells take everything; the tree at its top.
@@ -295,14 +295,11 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	}
 	// BSM4 extends the low end of the scale (see bsm4Quality): sq drives
 	// the split thresholds, qi the level steps.
-	sq := float64(quality)
-	if magic == bsm4Magic {
-		sq = bsm4Quality(quality)
-	}
+	sq := bsm4Quality(quality)
 	qi := int(math.Round(max(0, sq)))
 	e.bsm4Hyb = nil
 	e.fgOrig = [3][]byte{}
-	if magic == bsm4Magic && e.FilmGrain && e.Denoise > 0 {
+	if e.FilmGrain && e.Denoise > 0 {
 		// Noise as grain: the grain measured on the source as it was.
 		planes := [][]byte{e.yPlane[:w*h], e.cbPlane[:w*h], e.crPlane[:w*h]}
 		for k, p := range planes {
@@ -315,7 +312,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 			denoisePlane(p, w, h, e.Denoise*noiseSigma(p, sm), e.Parallel)
 		}
 	}
-	if magic == bsm4Magic && (e.blendCurves || e.blendGrain) && e.isScreen(e.yPlane[:w*h], w, h) {
+	if (e.blendCurves || e.blendGrain) && e.isScreen(e.yPlane[:w*h], w, h) {
 		// The blend's curves and grain: none on screen content.
 		if e.blendCurves {
 			e.Curves = 0
@@ -326,7 +323,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	}
 	var curveSearch *crvPrepared
 	var curveDone chan struct{}
-	if magic == bsm4Magic && e.Curves > 0 && e.CurveLost <= 0 && e.Parallel {
+	if e.Curves > 0 && e.CurveLost <= 0 && e.Parallel {
 		curveDone = make(chan struct{})
 		go func() {
 			var cb, cr []byte
@@ -346,14 +343,14 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	if color {
 		flags |= 1
 	}
-	if magic == bsm4Magic && e.LumaGlyphsOnly {
+	if e.LumaGlyphsOnly {
 		flags |= 2
-	} else if magic == bsm4Magic && e.LumaSplit {
+	} else if e.LumaSplit {
 		flags |= 8
-	} else if magic == bsm4Magic && e.LumaLayers {
+	} else if e.LumaLayers {
 		flags |= 4
 	}
-	if magic == bsm4Magic && e.ChromaSplit && color {
+	if e.ChromaSplit && color {
 		flags |= 16
 	}
 	if flags&24 != 0 && !e.LegacySplit {
@@ -366,14 +363,14 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	for c := 0; c < 3; c++ {
 		p := bsm3ParamsFor(qi, c)
 		hsteps[c] = p.step
-		if bsmKind(magic, flags, c) == bsm4Split {
+		if bsmKind(flags, c) == bsm4Split {
 			hsteps[c] = bsm4SplitStepFor(p.step, c)
 		}
 	}
 	bands := bsm3Bands(w, h)
 	// A single BSM4 layer chooses its bands after planning, by its
 	// expected size (see bsmCodeLayer).
-	autoBands := len(bsmSlots(flags)) == 1 && bsmKind(magic, flags, 0) == bsm4Split && flags&32 != 0 && bsm4ParallelPlan
+	autoBands := len(bsmSlots(flags)) == 1 && bsmKind(flags, 0) == bsm4Split && flags&32 != 0 && bsm4ParallelPlan
 	var chans [4]*bsm3Channel
 	var streams [][]byte
 	// A single band codes every layer into one stream, saving the stream
@@ -386,7 +383,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	params := func(c int) bsm3Params {
 		k := c % 3
 		p := bsm3ParamsFor(qi, k)
-		if bsmKind(magic, flags, c) == bsm4Split {
+		if bsmKind(flags, c) == bsm4Split {
 			p.gstep = bsm4SplitStepFor(p.step, k)
 			p.step = p.gstep
 			p.lambda = bsm4SplitThresholdF(sq) // the split thresholds
@@ -411,9 +408,9 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	}
 	var palBytes []byte
 	var pals [3]*levelMap
-	if magic == bsm4Magic && bsm4Palette && flags&8 != 0 {
+	if bsm4Palette && flags&8 != 0 {
 		flags |= 128
-		use := paletteChans(magic, flags, hsteps)
+		use := paletteChans(flags, hsteps)
 		planes := [3][]byte{e.yPlane[:w*h], e.cbPlane[:w*h], e.crPlane[:w*h]}
 		any := false
 		for k := 0; k < 3; k++ {
@@ -470,7 +467,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 			}
 		}
 		e.bsm3Luma = chans[0]
-		layer, nb, err := e.bsmCodeLayer(plane, w, h, bands, autoBands, bsmKind(magic, flags, c), p, chans[c], shared, joint)
+		layer, nb, err := e.bsmCodeLayer(plane, w, h, bands, autoBands, bsmKind(flags, c), p, chans[c], shared, joint)
 		bands = nb
 		if err != nil {
 			return nil, err
@@ -492,20 +489,18 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	// All stream sizes are known. In hybrid mode growing after appending
 	// the block layer would copy almost the entire file once more.
 	capacity := bsm3HeaderSize + len(palBytes) + 4*len(streams)
-	if magic == bsm4Magic {
-		capacity += binary.MaxVarintLen64 + len(e.bsm4Hyb)
-	}
+	capacity += binary.MaxVarintLen64 + len(e.bsm4Hyb)
 	for _, stream := range streams {
 		capacity += len(stream)
 	}
 	out := make([]byte, bsm3HeaderSize, capacity)
-	copy(out, magic)
+	copy(out, bsm4Magic)
 	binary.BigEndian.PutUint32(out[4:], uint32(w))
 	binary.BigEndian.PutUint32(out[8:], uint32(h))
 	out[12] = flags
 	for c := 0; c < 3; c++ {
 		p := bsm3ParamsFor(qi, c)
-		if bsmKind(magic, flags, c) == bsm4Split {
+		if bsmKind(flags, c) == bsm4Split {
 			p.gstep = bsm4SplitStepFor(p.step, c)
 		}
 		out[13+c], out[16+c] = byte(p.step), byte(p.gstep)
@@ -518,22 +513,20 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 		out := append([]byte(nil), head...)
 		statSection("header", bsm3HeaderSize)
 		statSection("palettes", len(palBytes))
-		if magic == bsm4Magic {
-			// The low bit of the block layer's length: edge curves follow it.
-			n0 := len(out)
-			out = binary.AppendUvarint(out, uint64(len(e.bsm4Hyb))<<1|uint64(b2i(crv != nil)))
+		// The low bit of the block layer's length: edge curves follow it.
+		n0 := len(out)
+		out = binary.AppendUvarint(out, uint64(len(e.bsm4Hyb))<<1|uint64(b2i(crv != nil)))
+		statSection("lengths", len(out)-n0)
+		out = append(out, e.bsm4Hyb...)
+		if len(e.bsm4Hyb) > 0 {
+			statSection("glyph layer (hybrid)", len(e.bsm4Hyb))
+		}
+		if crv != nil {
+			n0 = len(out)
+			out = binary.AppendUvarint(out, uint64(len(crv)))
 			statSection("lengths", len(out)-n0)
-			out = append(out, e.bsm4Hyb...)
-			if len(e.bsm4Hyb) > 0 {
-				statSection("glyph layer (hybrid)", len(e.bsm4Hyb))
-			}
-			if crv != nil {
-				n0 = len(out)
-				out = binary.AppendUvarint(out, uint64(len(crv)))
-				statSection("lengths", len(out)-n0)
-				out = append(out, crv...)
-				statSection("curves", len(crv))
-			}
+			out = append(out, crv...)
+			statSection("curves", len(crv))
 		}
 		if bands > 1 {
 			for _, s := range streams {
@@ -555,7 +548,7 @@ func (e *Encoder) encodeBSM3(w, h, quality int, color bool, magic string) ([]byt
 	}
 	out = build(nil)
 	statsOn = statsOn0
-	if magic == bsm4Magic && e.Curves > 0 {
+	if e.Curves > 0 {
 		// The curves' colours are predicted from the planes as coded.
 		var cb, cr []byte
 		pl := &crvPlanes{y: e.bsm3Rec[0].rec[:w*h]}

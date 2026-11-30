@@ -2,8 +2,6 @@ package babe
 
 import (
 	"bytes"
-	"encoding/binary"
-	"hash/crc32"
 	"math/rand"
 	"testing"
 )
@@ -49,7 +47,7 @@ func TestBackgroundContrast(t *testing.T) {
 }
 
 // Force method 17 regardless of encoder heuristics, and compare the complete
-// reconstructed payload (including its CRC) with the legacy representation.
+// reconstructed payload.
 func TestContrastPayload(t *testing.T) {
 	for _, q := range []int{0, 10, 50, 100} {
 		enc := NewEncoder()
@@ -62,12 +60,11 @@ func TestContrastPayload(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := payloadReader{data: raw, pos: payloadHeaderSize}
-		out := append([]byte(packedMagic), raw[:payloadHeaderSize]...)
-		out = binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(raw))
-		badOffset := 0
+		var jobs []payloadStream
+		var blocks []int
 		for c := 0; c < h.channels; c++ {
-			blocks, _ := r.u32()
-			out = binary.BigEndian.AppendUint32(out, uint32(blocks))
+			n, _ := r.u32()
+			blocks = append(blocks, n)
 			var streams [5][]byte
 			for s := range streams {
 				n, _ := r.u32()
@@ -75,30 +72,25 @@ func TestContrastPayload(t *testing.T) {
 			}
 			for s, src := range streams {
 				packed, method := src, byte(methodRaw)
-				if s == 4 {
+				if s == 4 && len(src) > 0 {
 					contrast := bytes.Clone(src)
 					if err := transformBackground(contrast, streams[3], streams[1], false); err != nil {
 						t.Fatal(err)
 					}
 					packed, method = encodeByteRangeInto(nil, contrast), methodContrastRange
 				}
-				out = binary.BigEndian.AppendUint32(out, uint32(len(src)))
-				out = binary.BigEndian.AppendUint32(out, uint32(len(packed)))
-				if c == 0 && s == 3 {
-					badOffset = len(out)
-				}
-				out = append(out, method)
-				out = append(out, packed...)
+				jobs = append(jobs, payloadStream{dst: packed, size: len(src), method: method})
 			}
 		}
+		out := compactPayload(nil, h, raw[:payloadHeaderSize], blocks, jobs)
 		for _, parallel := range []bool{false, true} {
 			got, err := decompressPayload(out, nil, parallel)
 			if err != nil || !bytes.Equal(got, raw) {
 				t.Fatalf("q=%d parallel=%v: %v", q, parallel, err)
 			}
 		}
-		broken := bytes.Clone(out)
-		broken[badOffset] = methodContrastRange
+		jobs[3].method = methodContrastRange
+		broken := compactPayload(nil, h, raw[:payloadHeaderSize], blocks, jobs)
 		if _, err := decompressPayload(broken, nil, true); err == nil {
 			t.Fatal("accepted contrast coding on foreground")
 		}

@@ -6,7 +6,7 @@
 |---|---|---|---|
 | **split** | `-s` | BSM4 | an error-split binary tree of filled blocks drawn smoothly between their corners: the most compact (photos, screens, calls) |
 | **block** | `-b` | BRC2 | blocks on a grid, solid or two-tone: the fastest, about twice as fast as Go's JPEG to decode a camera frame |
-| **text** | `-t` | BSAY | Text cells, a glyph and two colours each: the smallest pictures, from about 200 bytes |
+| **text** | `-t` | BTX1 | Text cells, a glyph and two colours each: the smallest pictures, from about 200 bytes |
 
 Quality runs 0–100; q100 is lossless in split and block (opaque 8-bit RGB).
 Hot loops run as NEON (arm64) or SSE2 (amd64) assembly with the same results

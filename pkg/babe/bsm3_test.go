@@ -8,24 +8,22 @@ import (
 
 // The decoder must rebuild exactly the encoder's reconstruction.
 func TestBSM3RoundTrip(t *testing.T) {
-	for _, v3 := range []bool{false, true} {
-		testBSMRoundTrip(t, v3, false, false)
-	}
-	testBSMRoundTrip(t, false, true, false)
-	testBSMRoundTrip(t, false, false, true)
+	testBSMRoundTrip(t, false, false)
+	testBSMRoundTrip(t, true, false)
+	testBSMRoundTrip(t, false, true)
 	split = true
 	defer func() { split = false }()
-	testBSMRoundTrip(t, false, false, false)
+	testBSMRoundTrip(t, false, false)
 	splitColor = true
 	defer func() { splitColor = false }()
-	testBSMRoundTrip(t, false, false, false)
+	testBSMRoundTrip(t, false, false)
 }
 
 var splitColor bool // test toggle for error-split chroma
 
 var split bool // test toggle for error-split luma
 
-func testBSMRoundTrip(t *testing.T, v3, glyphs, layers bool) {
+func testBSMRoundTrip(t *testing.T, glyphs, layers bool) {
 	for _, dims := range []image.Point{{1, 1}, {7, 5}, {33, 17}, {64, 64}, {130, 66}, {301, 203}, {1100, 1000}} {
 		if b := bsm3Bands(dims.X, dims.Y); dims.X == 1100 && b < 2 {
 			t.Fatalf("expected several bands, got %d", b)
@@ -41,8 +39,8 @@ func testBSMRoundTrip(t *testing.T, v3, glyphs, layers bool) {
 				if err != nil {
 					t.Fatalf("%v q%d bw=%v: %v", dims, q, bw, err)
 				}
-				if want := map[bool]string{false: bsm4Magic, true: bsm3Magic}[v3]; string(data[:4]) != want {
-					t.Fatalf("%v q%d: got %q, want %q", dims, q, data[:4], want)
+				if string(data[:4]) != bsm4Magic {
+					t.Fatalf("%v q%d: got %q, want %q", dims, q, data[:4], bsm4Magic)
 				}
 				var chans [4]*bsm3Channel
 				_, _, color, err := unpackBSM3(data, &chans, true)

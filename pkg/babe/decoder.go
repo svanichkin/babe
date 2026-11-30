@@ -877,7 +877,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
-	if len(compData) >= 4 && (string(compData[:4]) == bsm3Magic || string(compData[:4]) == bsm4Magic) {
+	if len(compData) >= 4 && string(compData[:4]) == bsm4Magic {
 		return d.decodeBSM3(compData)
 	}
 	payload, err := decompressPayloadExt(compData, d.payload[:0], d.Parallel, d.chat != nil, d.palCarry)

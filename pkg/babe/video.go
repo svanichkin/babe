@@ -70,7 +70,7 @@ func videoPals(img []byte) int {
 	for k := range steps {
 		steps[k] = int(img[16+k])
 	}
-	use := paletteChans(string(img[:4]), img[12], steps)
+	use := paletteChans(img[12], steps)
 	n := 0
 	for k := range use {
 		if use[k] {

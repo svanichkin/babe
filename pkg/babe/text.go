@@ -32,7 +32,7 @@ import (
 // file: textMagic, the width and height (uint32 big-endian), the
 // number of stripes (a byte), the length of each stripe but the last
 // (uint32 big-endian), the stripes' frames, top to bottom.
-const textMagic = "BSAY"
+const textMagic = "BTX1"
 
 // TextGrid is the cells across and down of a w x h picture as text cells
 // at scale s (Encoder.TextCellScale): no more than the picture's 4x8 blocks

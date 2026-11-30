@@ -1,7 +1,6 @@
 # Block format (BRC2)
 
-The block mode (`-b`, `ModeBlock`) writes BRC2: the BRC1 container below with
-the streams' sizes as unsigned varints. The encoder uses byte-symbol range
+The block mode (`-b`, `ModeBlock`) writes BRC2. The encoder uses byte-symbol range
 coding for each of the five streams in each channel (or, for the value
 streams, contexts of the delta before, when that is smaller). Each block of up
 to 32 KiB gets a static frequency table. If the result is not smaller than the
@@ -19,9 +18,10 @@ are MSB-first. Method 16 uses unsigned varints and a bitmap as specified below.
 
 | Field | Bytes | Meaning |
 |---|---:|---|
-| Magic | 4 | ASCII `BRC1` |
-| Original payload header | 18 | `BABE\n` (5), small block size (2), macro block size (2), channel mask (1), width (4), height (4) |
-| Checksum | 4 | CRC32/IEEE of the complete reconstructed original payload |
+| Magic | 4 | ASCII `BRC2` |
+| Block sizes | 1 | small block size in the high nibble, macro block size in the low |
+| Channel mask | 1 | below |
+| Width, height | variable | unsigned varints |
 | Channel records | variable | Y, then Cb and Cr if their mask bits are set |
 
 Channel mask bits 0, 1, 2 indicate the three color streams respectively. The
@@ -30,7 +30,7 @@ without it the streams use the original Y/Cb/Cr interpretation. Bit 4 marks
 predicted values (`-cpred`), bit 5 glyph tiles (`-cglyph`), bit 6 merged flat
 macroblocks (below). Bit 7 is invalid. Lossless mode requires small blocks of 1, macroblocks of 2, and either
 all three channels or the first channel alone (for an already grayscale input).
-Each channel record begins with a 4-byte block count, followed by five streams:
+Each channel record begins with the block count (unsigned varint), followed by five streams:
 
 1. Macro block size flags (one bit per macro group).
 2. Block type flags (one bit per block; 1 means a two-tone pattern).
@@ -50,8 +50,10 @@ one solid block of one value: it has no size flags, one type flag (0) and
 one foreground level, at the place of its top-left macroblock in the
 stream's order; its other macroblocks have nothing.
 
-Each stream contains a 4-byte raw length, a 4-byte stored length, a one-byte
-method, and `stored length` bytes. Methods:
+Each stream contains its raw length (unsigned varint), a one-byte method, the
+stored length (unsigned varint) and `stored length` bytes. An empty stream has
+no method and no stored length; a raw one (method 255) has no stored length.
+Methods:
 
 | Method | Representation |
 |---:|---|
@@ -106,7 +108,7 @@ representation is identical to method 16, but the symbols are `FG - BG` modulo
 After decompressing the channel streams, accumulate the foreground deltas from
 zero. For each foreground whose type bit is 1, consume one contrast byte and
 recover `BG = FG - contrast` modulo 256. Convert these backgrounds back to the
-original delta stream, starting from zero, before checking the payload CRC.
+original delta stream, starting from zero.
 There must be exactly one contrast byte per set type bit within the block count.
 
 The encoder estimates both predictors' range-coded sizes from the normalized
@@ -130,10 +132,9 @@ stream. The implementation follows the carry convention of Igor Pavlov's
 public-domain [LZMA SDK](https://github.com/ip7z/7zip/blob/main/C/LzmaEnc.c),
 without its dictionary or match model.
 
-The original payload is reconstructed by retaining its 18-byte header, channel
-block counts and each stream's raw length/data, discarding the container's method
-and stored length fields. CRC validation is followed by structural validation
-before block decoding. Trailing bytes, unknown methods, inconsistent block/mask
+The payload is reconstructed from the header, channel block counts and each
+stream's raw length/data, discarding the container's method and stored length
+fields. Its structure is validated before block decoding. Trailing bytes, unknown methods, inconsistent block/mask
 counts and truncated streams are errors. Image dimensions are limited to
 67,108,864 pixels, and decompressed payloads to 1 GiB.
 
@@ -162,7 +163,7 @@ least 8. Smaller spreads may still be represented as solid in lossy modes.
 
 ## Lossless quality 100
 
-This mode uses the same BRC1 channel streams, block flags, masks, delta levels
+This mode uses the same channel streams, block flags, masks, delta levels
 and entropy compression as the lossy modes. Channel mask bit 3 selects an
 invertible color transform: the three channels are `G`, `B-G+128` and
 `R-G+128`, with arithmetic modulo 256. Decode uses `G`, `B=G+Cb-128` and

@@ -1970,7 +1970,7 @@ func atlasDims(modes []byte, sub map[int]videoSubtiles, tw int) (int, int) {
 // the size unpacked, and for a packed stream the size stored), but the
 // last stream's size stored, which is what is left; then the streams.
 func atlasStrip(b []byte, aw, ah int) ([]byte, error) {
-	if len(b) < 6 || string(b[:4]) != compactMagic {
+	if len(b) < 6 || string(b[:4]) != blockMagic {
 		return nil, fmt.Errorf("block video: an atlas not BRC2")
 	}
 	pos := 6
@@ -2161,7 +2161,7 @@ func atlasRestore(p []byte, aw, ah int) ([]byte, error) {
 	} else if pos != len(p) {
 		return nil, bad
 	}
-	out := append([]byte(compactMagic), p[0], p[1])
+	out := append([]byte(blockMagic), p[0], p[1])
 	out = binary.AppendUvarint(out, uint64(aw))
 	out = binary.AppendUvarint(out, uint64(ah))
 	for c := range nc {

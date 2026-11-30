@@ -611,7 +611,7 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(b) < 5 || string(b[:4]) != compactMagic {
+	if len(b) < 5 || string(b[:4]) != blockMagic {
 		return nil, nil, fmt.Errorf("block video: the chat mode needs a block picture")
 	}
 	quartered := b[4]>>4 == 4 && b[4]&15 == 8

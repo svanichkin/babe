@@ -17,7 +17,7 @@ type Mode int
 const (
 	ModeBlock Mode = iota // Babe block: blocks on a grid, solid or two-tone (BRC2; the command line's -b)
 	ModeSplit             // Babe split: the error-split tree drawn smoothly (BSM4; -s)
-	ModeText              // Babe text: text cells, a glyph and two colours each (BSAY; -t)
+	ModeText              // Babe text: text cells, a glyph and two colours each (BTX1; -t)
 )
 
 type Encoder struct {
@@ -250,8 +250,8 @@ type Encoder struct {
 
 	packer payloadPacker
 
-	bsm3Rec      []*bsm3Channel  // last BSM3 reconstruction, for tests
-	bsm3Chans    [4]*bsm3Channel // reusable BSM3 channels
+	bsm3Rec      []*bsm3Channel  // last BSM4 reconstruction, for tests
+	bsm3Chans    [4]*bsm3Channel // reusable BSM4 channels
 	bsm4Smooth   [3][]byte       // smoothed planes of split layers
 	bsm3Luma     *bsm3Channel    // the luma channel being coded (grain)
 	grainScale   float64         // the blend's grain strength (0: full)
@@ -845,7 +845,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	}
 	// Split: BSM4 (bsm3_encode.go); q100 stays lossless.
 	if e.Mode == ModeSplit && (encQuality != 100 || splitLossless) {
-		return e.encodeBSM3(w, h, encQuality, !encodeBW, bsm4Magic)
+		return e.encodeBSM3(w, h, encQuality, !encodeBW)
 	}
 	if scaled {
 		if knobs.LumaSmooth > 0 {
@@ -1073,7 +1073,6 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 			return nil, err
 		}
 	}
-	e.packer.compact = true // BRC2
 	e.packer.carry = e.palCarry
 	comp, err := e.packer.compress(raw, e.comp[:0], e.Parallel)
 	if err != nil {

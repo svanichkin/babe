@@ -72,7 +72,7 @@ func TestCompressionRoundTrip(t *testing.T) {
 					t.Fatal(err)
 				}
 				encoded = bytes.Clone(encoded)
-				if string(encoded[:4]) == packedMagic {
+				if string(encoded[:4]) == blockMagic {
 					sawRange = true
 				}
 				payload := bytes.Clone(e.raw.Bytes())
@@ -202,8 +202,9 @@ func TestCorruptContainer(t *testing.T) {
 		t.Fatal("accepted trailing bytes")
 	}
 	// Geometry must be checked before allocating a declared output stream.
-	bad := bytes.Clone(packed)
-	binary.BigEndian.PutUint32(bad[14:], ^uint32(0))
+	bad := binary.AppendUvarint(bytes.Clone(packed[:6]), 1<<32-1) // the width
+	_, n := binary.Uvarint(packed[6:])
+	bad = append(bad, packed[6+n:]...)
 	if _, err := d.Decode(bad, false); err == nil {
 		t.Fatal("accepted oversized image")
 	}
@@ -228,14 +229,17 @@ func FuzzDecodeContainer(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(bytes.Clone(lossless))
-	f.Add([]byte(packedMagic))
+	f.Add([]byte(blockMagic))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		// Keep mutation-driven memory use small while exercising actual decoding.
-		if len(data) < 22 || string(data[:4]) != packedMagic {
+		if len(data) < 8 || string(data[:4]) != blockMagic {
 			return
 		}
-		w, h := binary.BigEndian.Uint32(data[14:]), binary.BigEndian.Uint32(data[18:])
-		if w > 128 || h > 128 {
+		w, n := binary.Uvarint(data[6:])
+		if n <= 0 || w > 128 {
+			return
+		}
+		if h, k := binary.Uvarint(data[6+n:]); k <= 0 || h > 128 {
 			return
 		}
 		d := NewDecoder()
