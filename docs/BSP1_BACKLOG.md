@@ -81,3 +81,9 @@ Tried (docs/BSP1_EXPERIMENTS.md):
    trackers' rounded mean every frame (each to keep its fraction and
    move at half a pixel, both ends). Also: in NoColour the points'
    canvas (the trackers, their sureness) is made of colours never sent.
+
+Block and split video against x264 (the journal's 2026-11-30 measurement), to try in this order:
+1. Block video: a correction on a copied tile (a residual) instead of the whole tile anew.
+2. Block video: copies of 8 x 8 blocks, not only of 16 x 16 tiles.
+3. Split video: half-pixel copies with a fast search (2026-11-22: -19% bytes on fractional motion, +30-34% time).
+4. Block video: the tile's way by its error and its bytes (2026-11-23's cost rule: call3 -80% bytes, -1.5 to -3 dB).
