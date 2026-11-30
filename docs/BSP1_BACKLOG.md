@@ -52,12 +52,12 @@ dictionary full (4096) and unused.
 
 Tried (docs/BSP1_EXPERIMENTS.md):
 - Kept: unchanged 8 x 8 tiles as runs and exact copies of the frame before
-  shifted up to 3 (modeTiles, 7271df0): the scrolling terminal -53%
+  shifted up to 3 (modeTiles, 758d03f): the scrolling terminal -53%
   (recursive), call3 -5.6%.
 - Rolled back: changed tiles predicted from their neighbours (MED as
   JPEG-LS, the difference range coded, models new every packet): call3
   -28%, but decoding 0.10 -> 1.03 ms a frame and encoding 0.97 -> 1.93 ms
-  (6f3abe5's notes).
+  (3b856e3's notes).
 
 ## Tidying
 
