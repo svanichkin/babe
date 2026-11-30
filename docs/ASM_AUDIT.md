@@ -81,7 +81,7 @@ speedup is claimed, and the SSE2 code is unchanged.
 New exact tests compare integer sums and float32 bit patterns with the Go
 reference, covering short/long rows, tails, unaligned slices and destination
 guards. Guided fit tests also compare updated integer accumulators and
-float32 coefficients exactly. Guided-filter reference, hybrid and BSM4
+float32 coefficients exactly. Guided-filter reference, hybrid and BSP1
 round-trip/reuse tests pass. Pure Go fallback checks pass.
 
 ```sh

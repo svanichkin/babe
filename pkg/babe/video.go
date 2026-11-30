@@ -51,19 +51,19 @@ type videoFrame struct {
 	pal    []byte          // its image's level palettes (after the header)
 }
 
-// videoHead is how much of a frame's image header (bsm3HeaderSize less the
+// videoHead is how much of a frame's image header (bspHeaderSize less the
 // checksum) a change frame takes from its reference's when the same: a
 // change frame is then its type, number, reference's number, a 0 and the
 // image from the checksum on (19 bytes fewer); else a 1 and the whole
 // image. On the call at q20 the headers were 20% of the bytes.
-const videoHead = bsm3HeaderSize - 4
+const videoHead = bspHeaderSize - 4
 
 // videoPals is the length of an image's level palettes, which follow its
 // header (paletteChans; at low qualities, a coarse level step). A change
 // frame whose header and palettes are its reference's sends neither: on the
 // call at q20 they were up to 27 bytes a frame.
 func videoPals(img []byte) int {
-	if len(img) < bsm3HeaderSize {
+	if len(img) < bspHeaderSize {
 		return 0
 	}
 	var steps [3]int
@@ -77,7 +77,7 @@ func videoPals(img []byte) int {
 			n += paletteBytes(steps[k])
 		}
 	}
-	return min(n, len(img)-bsm3HeaderSize)
+	return min(n, len(img)-bspHeaderSize)
 }
 
 // videoRing is the frames kept: the last videoKeep, and the marks.
@@ -104,7 +104,7 @@ func keep(fs []videoFrame, n int, f videoFrame) []videoFrame {
 func (r *videoRing) put(id uint16, w, h int, p [3][]byte, img []byte) {
 	f := videoFrame{id: id, w: w, h: h, planes: p}
 	copy(f.head[:], img[:videoHead])
-	f.pal = append([]byte(nil), img[bsm3HeaderSize:bsm3HeaderSize+videoPals(img)]...)
+	f.pal = append([]byte(nil), img[bspHeaderSize:bspHeaderSize+videoPals(img)]...)
 	r.f = keep(r.f, videoKeep, f)
 	if id%videoMarkEvery == 0 {
 		r.marks = keep(r.marks, videoMarks, f)
@@ -217,7 +217,7 @@ var SplitVideoMoveMean = 4
 // luma; whether any tile moves.
 func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
-	tw, th := (w+bsm3Tile-1)/bsm3Tile, (h+bsm3Tile-1)/bsm3Tile
+	tw, th := (w+bspTile-1)/bspTile, (h+bspTile-1)/bspTile
 	if len(v.still) != tw*th || len(v.camY) != w*h {
 		v.still, v.run, v.rough, v.mask = make([]uint16, tw*th), make([]uint16, tw*th), make([]bool, tw*th), make([]bool, tw*th)
 		v.camY = make([]byte, w*h)
@@ -228,8 +228,8 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 	}
 	any := false
 	for t := range v.still {
-		x0, y0 := t%tw*bsm3Tile, t/tw*bsm3Tile
-		x1, y1 := min(w, x0+bsm3Tile), min(h, y0+bsm3Tile)
+		x0, y0 := t%tw*bspTile, t/tw*bspTile
+		x1, y1 := min(w, x0+bspTile), min(h, y0+bspTile)
 		moving := false
 		for by := y0; by < y1 && !moving; by += 8 {
 			for bx := x0; bx < x1 && !moving; bx += 8 {
@@ -375,7 +375,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		return nil, ref[0], ref[1], ref[2], nil
 	}
 	id := v.id
-	if len(b) < bsm3HeaderSize {
+	if len(b) < bspHeaderSize {
 		return nil, nil, nil, nil, fmt.Errorf("video: a short image")
 	}
 	refHead, refPal, _ := v.ring.head(refID)
@@ -405,7 +405,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		if !key {
 			previous := v.ring.source(refID, w, h)
 			for c := range source {
-				ch := v.Dec.bsm3[c]
+				ch := v.Dec.bspChans[c]
 				if ch == nil || len(previous[c]) != w*h || len(ch.copied) < w*h || len(ch.copyID) < w*h {
 					continue
 				}
@@ -441,9 +441,9 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		head[0] = videoDelta
 		head = binary.BigEndian.AppendUint16(head, refID)
 		if string(b[:videoHead]) == string(refHead[:]) {
-			if n := videoPals(b); n > 0 && string(b[bsm3HeaderSize:bsm3HeaderSize+n]) == string(refPal) {
-				head = append(append(head, 2), b[videoHead:bsm3HeaderSize]...)
-				return append(head, b[bsm3HeaderSize+n:]...), y, cb, cr, nil
+			if n := videoPals(b); n > 0 && string(b[bspHeaderSize:bspHeaderSize+n]) == string(refPal) {
+				head = append(append(head, 2), b[videoHead:bspHeaderSize]...)
+				return append(head, b[bspHeaderSize+n:]...), y, cb, cr, nil
 			}
 			return append(append(head, 0), b[videoHead:]...), y, cb, cr, nil
 		}
@@ -572,7 +572,7 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 		default:
 			return 0, 0, nil, nil, nil, fmt.Errorf("video: an unknown header")
 		}
-		if len(img) < bsm3HeaderSize {
+		if len(img) < bspHeaderSize {
 			return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
 		}
 		// The frame's size, from its image's header: a reference of

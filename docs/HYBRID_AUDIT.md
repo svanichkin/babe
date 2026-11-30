@@ -96,13 +96,13 @@ The hybrid layer's third header byte uses flags 1=half masks, 2=compact
 framing, **4=implied flat-chroma streams, 8=within-block contrast**.
 Flags 4/8 require compact framing. Updated decoders still read the old
 layouts; old decoders reject the new flags. Rebuild both encoder and
-decoder when exchanging new files. The outer BSM4 header is unchanged.
+decoder when exchanging new files. The outer BSP1 header is unchanged.
 
 Tests cover the legacy/compact layer pixel equivalence, all three block
 geometries, flat/non-flat chroma, half/full masks, clipped tiles, multiple
 groups, serial/parallel decoding, input immutability, truncated streams
 and the bit-mask overlap test against a cell-by-cell reference. The
-existing quantizer/quad, range-coder and BSM4 round-trip/reuse tests are
+existing quantizer/quad, range-coder and BSP1 round-trip/reuse tests are
 also run.
 
 All 15 additional photograph/quality pairs below have identical decoded

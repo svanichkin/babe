@@ -104,7 +104,7 @@ type Decoder struct {
 	NoGrain bool
 	// BlockMap (-blockmap): BlockMapImg gets the decoded image enlarged
 	// with every coded block framed in its coder's colour
-	// (bsm4_blockmap.go).
+	// (bsp_blockmap.go).
 	BlockMap    bool
 	BlockMapImg *image.RGBA
 	curvePaths  [][][2]float64 // the curves' paths for the block map
@@ -120,9 +120,9 @@ type Decoder struct {
 	guidedOut  []byte
 	crvRef     [3][]byte   // the planes as unpacked, for the curves
 	fgCache    fgTemplates // film grain templates of the last model
-	bsm3       [4]*bsm3Channel
-	bsm4Flat   [3][]uint8 // per plane when the planes are drawn in parallel, else [0]
-	bsm4Vertex [3][]int32
+	bspChans   [4]*bspChannel
+	bspFlatPix [3][]uint8 // per plane when the planes are drawn in parallel, else [0]
+	bspVertex  [3][]int32
 }
 
 func NewDecoder() *Decoder {
@@ -878,7 +878,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
 	if len(compData) >= 4 && string(compData[:4]) == splitMagic {
-		return d.decodeBSM3(compData)
+		return d.decodeBSP(compData)
 	}
 	payload, err := decompressPayloadExt(compData, d.payload[:0], d.Parallel, d.chat != nil, d.palCarry)
 	if err != nil {

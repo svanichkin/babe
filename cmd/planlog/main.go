@@ -1,5 +1,5 @@
 // planlog collects the planner's decisions for its network
-// (docs/BSM4_BACKLOG.md, item 18): it codes pictures as the command line's
+// (docs/BSP1_BACKLOG.md, item 18): it codes pictures as the command line's
 // split (serially) at several qualities, and recorded video frames as
 // a call does, and writes every node babe.PlanLog sees: the picture's
 // number, the quality, whether video, the decision and the features.

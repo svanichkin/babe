@@ -1,6 +1,6 @@
 > Removed 2026-11-15: this half-resolution planning gave no gain. The later
 > `-coarse` (the image reduced by the quality) was removed too; see
-> BSM4_EXPERIMENTS.md.
+> BSP1_EXPERIMENTS.md.
 
 # Half-resolution planning experiment
 
@@ -15,9 +15,9 @@ go run . 1.jpg 10 -smooth -coarse 1-coarse.png
 go run . benchmark.jpg 50 -smooth -hybrid -coarse=8 benchmark-coarse8.png
 ```
 
-The output keeps the original dimensions and the existing BSM4 format. No
+The output keeps the original dimensions and the existing BSP1 format. No
 new decoder option is needed. q100 remains lossless and bypasses this
-experiment. `-coarse` requires BSM4 `-smooth`; the CLI rejects combinations
+experiment. `-coarse` requires BSP1 `-smooth`; the CLI rejects combinations
 with `-bsm2`/`-bsm3`, invalid thresholds and use during decoding. API:
 `Encoder.CoarseMinSide = 8`, `16` or `32`; zero disables it.
 

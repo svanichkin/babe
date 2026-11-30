@@ -1,11 +1,11 @@
-// trainplannet trains the planner's network (docs/BSM4_BACKLOG.md, item
+// trainplannet trains the planner's network (docs/BSP1_BACKLOG.md, item
 // 18) on cmd/planlog's records: will the full search split this node? The
 // network is the text network's shape (internal/textmap: 32 inputs in
 // [0, 127], 16 clipped-ReLU hidden, one output, int8 weights), so it runs
 // on the same NEON and SSE2 kernels. The pictures are split by number:
 // every seventh validates.
 //
-//	go run ./cmd/trainplannet -in plan.bin -out block/bsm4_plannet_weights.go
+//	go run ./cmd/trainplannet -in plan.bin -out block/bsp_plannet_weights.go
 package main
 
 import (

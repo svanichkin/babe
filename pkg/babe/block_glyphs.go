@@ -15,7 +15,7 @@ import (
 // leaves the least error with the block's two values, then refits the
 // values to the tiles. On 4.jpg at q0 the files -15.5% at the same quality,
 // Kodak -19.7% at +0.3 dB (an estimate on the block mode's own blocks,
-// docs/BSM4_EXPERIMENTS.md); from q5, where 4x4 blocks come in, the shapes
+// docs/BSP1_EXPERIMENTS.md); from q5, where 4x4 blocks come in, the shapes
 // lose what the bytes save.
 //
 // As the predicted values, the encoder writes its payload as ever and then

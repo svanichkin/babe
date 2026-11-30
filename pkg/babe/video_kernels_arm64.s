@@ -2,7 +2,7 @@
 
 #include "textflag.h"
 
-// Kernels of video's copies (bsm4_plan.go): the sums of absolute
+// Kernels of video's copies (bsp_plan.go): the sums of absolute
 // differences the shifts are searched by, and the summed-area tables of
 // squared differences and of pixels the plan weighs copies by.
 

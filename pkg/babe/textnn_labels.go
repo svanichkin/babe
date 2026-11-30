@@ -89,7 +89,7 @@ func TextNNCellCosts(img image.Image, q int, ours bool) (TextNNCosts, error) {
 		}
 		return c, nil
 	}
-	l := d.bsm3[0]
+	l := d.bspChans[0]
 	if l == nil || len(l.blocks) == 0 {
 		for i := range c.Bits {
 			c.Bits[i] = c.TotBit / float64(len(c.Bits))

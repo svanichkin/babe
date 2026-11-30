@@ -1,6 +1,6 @@
 # Experimental text/graphics routing (`-textnn`)
 
-`-textnn` adds a trained early-exit classifier to the current BSM4 `-smooth`
+`-textnn` adds a trained early-exit classifier to the current BSP1 `-smooth`
 encoder. It does not read characters. Each 8×8 cell gets a score from 0 to
 255 for text/line-graphics-like structure. A score of at least 160 sends a
 complete cell to the existing RGB cell-colour coder, which codes it within
@@ -131,7 +131,7 @@ Validation: randomized NEON/Go agreement, feature-reference agreement,
 flat/gradient/thin-stroke tests, partial-cell handling, encoder reuse and
 exact selected-cell RGB reconstruction all pass, including targeted race
 checks. The repository suite passes with the pre-existing
-`TestBSM4LegacySplitFixture` excluded: its
+`TestBSPLegacySplitFixture` excluded: its
 `classic/testdata/bsm4-split-legacy.babe` file is absent from this checkout
 and from HEAD. The normal full-suite invocation fails at that missing file.
 Linux/amd64 cross-build and `purego` classifier tests also pass.

@@ -428,20 +428,20 @@ func main() {
 		// QS to q99 instead of the noise threshold.
 		encoder.HybridShare = hybShare
 		// -paltest (measurements): the block cells' colours coded three
-		// more ways, sizes on stderr (block/bsm4_paltest.go).
+		// more ways, sizes on stderr (block/bsp_paltest.go).
 		encoder.PalTest = palTest
 		// -screen=T (experimental): screen content all in block cells
 		// coded by our cell colour coder within T of the source.
 		encoder.ScreenTol = screenTol
 		encoder.TextNN, encoder.TextNNThreshold = textNN, textNNThreshold
 		// split blends its means along the quality scale (block/
-		// bsm4_blend.go); -noblend: the plain modes as before.
+		// bsp_blend.go); -noblend: the plain modes as before.
 		encoder.Blend = split && !noblend
 		// -segment (experimental): blocks 256 to 16 for our coder on
-		// screens instead of 64x64 tiles (block/bsm4_segment.go).
+		// screens instead of 64x64 tiles (block/bsp_segment.go).
 		encoder.Segment = segment
 		// -cellmap=FILE: the cells' kinds and coders as a PNG (block/
-		// bsm4_cellmapimg.go).
+		// bsp_cellmapimg.go).
 		encoder.CellMapOut = cellMapOut
 		// -hybrid also turns on -hmask (masks of the block cells' blocks of
 		// 4 and 8 at half resolution), -hcchroma and -hcompact.
@@ -608,7 +608,7 @@ var cliRuns = 1
 var cliCPUProf string
 
 // -blockmap: the decoded PNG is the image enlarged with its coded blocks
-// framed by coder (block/bsm4_blockmap.go).
+// framed by coder (block/bsp_blockmap.go).
 var cliBlockMap bool
 
 // parseDecodeTuning reads -cblur=N and -seam=N.

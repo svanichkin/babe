@@ -27,21 +27,21 @@ const guidedChromaBand = 64 // output rows per independent band
 // Coarse images gain under 0.1 dB, and fine ones lose (-3 to -8 dB at
 // q80-q90): their chroma leaves are as small as the luma's, which the
 // filter's 7x7 windows blur across. The decoder tells by the mean leaf side
-// (√(area/leaves)), filtering from bsm4GuideSideLo to below bsm4GuideSideHi.
+// (√(area/leaves)), filtering from bspGuideSideLo to below bspGuideSideHi.
 // The hybrid's block cells are not leaves: their chroma is kept as decoded,
 // and counted as 8x8 leaves they lifted the side of a fine tree over the low
 // end (q98 of the blend: -0.9 to -1.3 dB on Kodak), so the side is of the
 // tree's own leaves over the area they cover.
-var bsm4GuideSideLo, bsm4GuideSideHi = 3.0, 14.0
+var bspGuideSideLo, bspGuideSideHi = 3.0, 14.0
 
 // guideSplit reports whether the error-split luma ch gets guided chroma.
-func guideSplit(ch *bsm3Channel) bool {
+func guideSplit(ch *bspChannel) bool {
 	cells := 0
 	for _, m := range ch.cells {
 		cells += bits.OnesCount64(m)
 	}
 	leaves := len(ch.blocks) - cells
-	area := ch.w*ch.h - cells*bsm4HybridSide*bsm4HybridSide
+	area := ch.w*ch.h - cells*bspHybridSide*bspHybridSide
 	if cells > 0 && area < ch.w*ch.h/8 {
 		// Nearly all block cells, whose chroma stays as decoded: the
 		// filter would be undone.
@@ -51,7 +51,7 @@ func guideSplit(ch *bsm3Channel) bool {
 		return true
 	}
 	side := math.Sqrt(float64(max(area, leaves)) / float64(leaves))
-	return side >= bsm4GuideSideLo && side < bsm4GuideSideHi
+	return side >= bspGuideSideLo && side < bspGuideSideHi
 }
 
 // SetGuidedChroma turns the luma-guided chroma filter on or off
@@ -313,14 +313,14 @@ func boxSumF32Go(src, dst []float32, w, r, x0 int) {
 // keepCells copies the pixels of the block cells from src into the w x h
 // plane dst.
 func keepCells(dst, src []byte, cells []uint64, w, h int) {
-	tilesX := (w + bsm3Tile - 1) / bsm3Tile
-	const n = bsm3Tile / bsm4HybridSide
+	tilesX := (w + bspTile - 1) / bspTile
+	const n = bspTile / bspHybridSide
 	for t, m := range cells {
-		tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
+		tx, ty := (t%tilesX)*bspTile, (t/tilesX)*bspTile
 		for ; m != 0; m &= m - 1 {
 			c := bits.TrailingZeros64(m)
-			x, y := tx+(c%n)*bsm4HybridSide, ty+(c/n)*bsm4HybridSide
-			x1, y1 := min(w, x+bsm4HybridSide), min(h, y+bsm4HybridSide)
+			x, y := tx+(c%n)*bspHybridSide, ty+(c/n)*bspHybridSide
+			x1, y1 := min(w, x+bspHybridSide), min(h, y+bspHybridSide)
 			for yy := y; yy < y1; yy++ {
 				copy(dst[yy*w+x:yy*w+x1], src[yy*w+x:yy*w+x1])
 			}
@@ -329,14 +329,14 @@ func keepCells(dst, src []byte, cells []uint64, w, h int) {
 }
 
 func keepCellChroma(out, cb, cr []byte, cells []uint64, w, h int) {
-	tilesX := (w + bsm3Tile - 1) / bsm3Tile
-	const n = bsm3Tile / bsm4HybridSide
+	tilesX := (w + bspTile - 1) / bspTile
+	const n = bspTile / bspHybridSide
 	for t, m := range cells {
-		tx, ty := (t%tilesX)*bsm3Tile, (t/tilesX)*bsm3Tile
+		tx, ty := (t%tilesX)*bspTile, (t/tilesX)*bspTile
 		for ; m != 0; m &= m - 1 {
 			c := bits.TrailingZeros64(m)
-			x, y := tx+(c%n)*bsm4HybridSide, ty+(c/n)*bsm4HybridSide
-			x1, y1 := min(w, x+bsm4HybridSide), min(h, y+bsm4HybridSide)
+			x, y := tx+(c%n)*bspHybridSide, ty+(c/n)*bspHybridSide
+			x1, y1 := min(w, x+bspHybridSide), min(h, y+bspHybridSide)
 			for yy := y; yy < y1; yy++ {
 				copy(out[2*yy*w+x:2*yy*w+x1], cb[yy*w+x:yy*w+x1])
 				copy(out[2*yy*w+w+x:2*yy*w+w+x1], cr[yy*w+x:yy*w+x1])

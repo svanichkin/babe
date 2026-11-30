@@ -109,7 +109,7 @@ blocks differ by at most 16 levels, their shared side passes through their
 mean instead, so they do not join through a band of their surroundings); single pixels stay as they
 are. Colour edges are finally aligned with luma. `-glyphs-only` shows only
 luma and `-vertices` the vertex map.
-See [docs/BSM4_EXPERIMENTS.md](docs/BSM4_EXPERIMENTS.md) for what was measured.
+See [docs/BSP1_EXPERIMENTS.md](docs/BSP1_EXPERIMENTS.md) for what was measured.
 
 Learned text/graphics routing is on by default in `-s` below q93
 (`-notextnn` turns it off; `-textnn=N` sets its threshold).
@@ -273,8 +273,8 @@ permission. The first build downloads the Go module dependencies.
 and pixels against a commit, timing in an order that load cannot favour,
 memory, video, the curves against JPEG. See [tests/README.md](tests/README.md).
 The experiments and their numbers are in
-[docs/BSM4_EXPERIMENTS.md](docs/BSM4_EXPERIMENTS.md), what is left to do in
-[docs/BSM4_BACKLOG.md](docs/BSM4_BACKLOG.md).
+[docs/BSP1_EXPERIMENTS.md](docs/BSP1_EXPERIMENTS.md), what is left to do in
+[docs/BSP1_BACKLOG.md](docs/BSP1_BACKLOG.md).
 
 ## Benchmark comparison
 

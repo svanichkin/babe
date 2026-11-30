@@ -46,7 +46,7 @@ type Encoder struct {
 	LumaLayers bool
 
 	// LumaSplit experimentally codes BSP1 luma as an error-split binary
-	// tree of filled blocks (bsm4_split.go).
+	// tree of filled blocks (bsp_split.go).
 	LumaSplit bool
 
 	// ChromaSplit experimentally codes BSP1 Cb and Cr the same way.
@@ -65,7 +65,7 @@ type Encoder struct {
 	// BTCFine also allows one-pixel cells: more detail, sharper and noisier.
 	BTCFine bool
 	// Curves (experimental, -curves=N, 1 to 4) codes the edges as curves
-	// with their side colours, drawn over the decoded image (bsm4_curves.go).
+	// with their side colours, drawn over the decoded image (bsp_curves.go).
 	Curves int
 	// CurveCells (experimental, -curvecells=N) codes the cells the edge
 	// curves of level N pass through by the hybrid's block layer (glyphs);
@@ -156,7 +156,7 @@ type Encoder struct {
 	// the quality, the chroma's quantization step and its solid blocks'
 	// threshold are this quality's (the encoder's alone, as the steps). From
 	// the block q15 to q21 the bytes go to the chroma alone while the
-	// luma stays at the 4x4 blocks' (docs/BSM4_EXPERIMENTS.md).
+	// luma stays at the 4x4 blocks' (docs/BSP1_EXPERIMENTS.md).
 	BlockChromaQ int
 	// BlockKnobs (measurements, cmd/blockscale): the block mode's
 	// parameters by hand instead of its scale's at the quality.
@@ -185,7 +185,7 @@ type Encoder struct {
 	// t the way from QS to q99, instead of a noise threshold.
 	HybridShare float64
 	// PalTest (-paltest, measurements): prints the block cells' pixels
-	// coded three more ways beside the layer (bsm4_paltest.go).
+	// coded three more ways beside the layer (bsp_paltest.go).
 	PalTest bool
 	// ScreenTol (experimental, -screen=TY,TC): on screen content every
 	// cell is coded by our cell colour coder; ScreenTol-1 packs the luma
@@ -193,10 +193,10 @@ type Encoder struct {
 	ScreenTol int
 	// Segment (experimental, -segment): on screen content our cell colour
 	// coder takes blocks from 256 down to 16 labelled by their cells
-	// (bsm4_segment.go) instead of whole 64x64 tiles.
+	// (bsp_segment.go) instead of whole 64x64 tiles.
 	Segment bool
 	// CellMapOut (-cellmap=FILE): a PNG of the luma cells' kinds and
-	// which coder takes them (bsm4_cellmapimg.go).
+	// which coder takes them (bsp_cellmapimg.go).
 	CellMapOut string
 
 	// TextNN routes learned text/graphics cells through the exact colour coder.
@@ -206,7 +206,7 @@ type Encoder struct {
 	TextNNThreshold int
 	textDetector    textmap.Detector
 	// Blend (split unless -noblend) fades the means in and out along the
-	// quality scale (bsm4_blend.go).
+	// quality scale (bsp_blend.go).
 	Blend bool
 	// Fast plans BSP1 without ternary (1:2:1) splits: about 1.5x faster
 	// encoding for about 3-8% more bytes.
@@ -250,23 +250,23 @@ type Encoder struct {
 
 	packer payloadPacker
 
-	bsm3Rec      []*bsm3Channel  // last BSP1 reconstruction, for tests
-	bsm3Chans    [4]*bsm3Channel // reusable BSP1 channels
-	bsm4Smooth   [3][]byte       // smoothed planes of split layers
-	bsm3Luma     *bsm3Channel    // the luma channel being coded (grain)
-	grainScale   float64         // the blend's grain strength (0: full)
-	hybridQ      int             // the blend's quality for the hybrid threshold (0: the tree's)
-	lossless     bool            // split q100: every cell ours, exact in RGB
-	blendScreen  bool            // the blend's hybrid starts at blendScreenQS on screen content
-	srcImg       image.Image     // the image being encoded (our cell colour coder codes its RGB)
-	blendCurves  bool            // the blend set the curves (none on screen content)
-	blendGrain   bool            // the blend set the grain (none on screen content)
-	screen       int8            // screen content: 0 not yet told, 1 no, 2 yes
-	cellMap      *cellMap        // the luma cells' features (Encoder.cells)
-	text         textScratch     // the text's buffers (-ctext)
-	curveDecoder *Decoder        // reusable base reconstruction for curve colour prediction
-	bsm4Detail   []byte
-	bsm4Hyb      []byte    // the hybrid's block layer of the current encode
+	bspRec       []*bspChannel  // last BSP1 reconstruction, for tests
+	bspChans     [4]*bspChannel // reusable BSP1 channels
+	bspSmooth    [3][]byte      // smoothed planes of split layers
+	bspLuma      *bspChannel    // the luma channel being coded (grain)
+	grainScale   float64        // the blend's grain strength (0: full)
+	hybridQ      int            // the blend's quality for the hybrid threshold (0: the tree's)
+	lossless     bool           // split q100: every cell ours, exact in RGB
+	blendScreen  bool           // the blend's hybrid starts at blendScreenQS on screen content
+	srcImg       image.Image    // the image being encoded (our cell colour coder codes its RGB)
+	blendCurves  bool           // the blend set the curves (none on screen content)
+	blendGrain   bool           // the blend set the grain (none on screen content)
+	screen       int8           // screen content: 0 not yet told, 1 no, 2 yes
+	cellMap      *cellMap       // the luma cells' features (Encoder.cells)
+	text         textScratch    // the text's buffers (-ctext)
+	curveDecoder *Decoder       // reusable base reconstruction for curve colour prediction
+	bspDetail    []byte
+	bspHyb       []byte    // the hybrid's block layer of the current encode
 	fgOrig       [3][]byte // Denoise: the planes before the filter, for the grain
 }
 
@@ -826,7 +826,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 
 	// split q100 is lossless by its own means: the tree with every cell
 	// (the part cells along the border too) coded by our cell colour coder
-	// exact in RGB, pasted over the picture last (encodeBSM3).
+	// exact in RGB, pasted over the picture last (encodeBSP).
 	splitLossless := encQuality == 100 && e.Blend && e.Mode == ModeSplit && !bwmode
 
 	e.ensurePlanes(w, h)
@@ -843,9 +843,9 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		defer func() { e.srcImg = nil }()
 		extractYCbCrPlanesIntoSerial(img, e.yPlane, e.cbPlane, e.crPlane)
 	}
-	// Split: BSP1 (bsm3_encode.go); q100 stays lossless.
+	// Split: BSP1 (bsp_encode.go); q100 stays lossless.
 	if e.Mode == ModeSplit && (encQuality != 100 || splitLossless) {
-		return e.encodeBSM3(w, h, encQuality, !encodeBW)
+		return e.encodeBSP(w, h, encQuality, !encodeBW)
 	}
 	if scaled {
 		if knobs.LumaSmooth > 0 {
