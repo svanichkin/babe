@@ -9,7 +9,9 @@
 | **text** | `-t` | BTX1 | Text cells, a glyph and two colours each: the smallest pictures, from about 200 bytes |
 
 Compare it with JPEG, WebP, AVIF and JPEG XL at equal quality or size in your
-browser: https://svanichkin.github.io/Babe/ (`scripts/site.command` runs it
+browser: https://svanichkin.github.io/Babe/, and its video with the browser's
+H.264, VP8, VP9 and AV1, live and through a simulated network:
+https://svanichkin.github.io/Babe/video.html (`scripts/site.command` runs both
 locally).
 
 Quality runs 0–100; q100 is lossless in split and block (opaque 8-bit RGB).
