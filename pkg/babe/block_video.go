@@ -43,8 +43,11 @@ import (
 // last atlas as its dictionary. The block picture goes without its magic,
 // width and height (atlasStrip: the decoder knows them from the map).
 //
-// A resync frame (blockVideoResync, Resync): the frame number since which
-// (uvarint) its tiles changed, then a change frame's body; every tile that
+// A resync frame (blockVideoResync, Resync): twice the frame number since
+// which its tiles changed, plus one when it is anchored (uvarint), then a
+// change frame's body. Anchored it is over that frame's picture, kept by both
+// sides (BlockVideoHistory), as a change frame is over the one before. Else
+// every tile that
 // changed after that frame is coded in it, none copied, its map's and
 // colours' models and the atlas's dictionary anew, the references for the
 // copies after it only the picture it makes: it makes the picture shown
@@ -344,6 +347,7 @@ type BlockVideoEncoder struct {
 	frameNo, keyNo uint32
 	changedAt      []uint32
 	resync         int64
+	sources        []numberedPlanes // the camera's pixels by frame, as the decoder's history (an anchored resync's)
 	flate          videoFlate
 }
 
@@ -396,7 +400,7 @@ func BlockVideoResyncSince(frame []byte) (uint32, bool) {
 		return 0, false
 	}
 	n, k := binary.Uvarint(frame[1:])
-	return uint32(n), k > 0 && n < 1<<32
+	return uint32(n >> 1), k > 0 && n>>1 < 1<<32
 }
 
 // Shown is the frame the receiver shows after the last frame coded.
@@ -478,9 +482,24 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.saveSource(det, 0, 0, w, h)
 		v.sourceRefs = v.sourceRefs[:0]
 		v.pushSourceRef()
+		v.keepSource()
 		return out, nil
 	}
 	tw, th := d.tilesW, d.tilesH
+	// A resync with its frame's picture kept on both sides is coded over that
+	// picture, as a change frame over the one before (anchored).
+	anchored := false
+	if resync >= 0 {
+		if a, src := d.history(uint32(resync)), v.sourceAt(uint32(resync)); a != nil && src != nil {
+			anchored = true
+			d.rebase(a)
+			copy(v.source.y, src.y)
+			copy(v.source.cb, src.cb)
+			copy(v.source.cr, src.cr)
+			v.sourceRefs = append(v.sourceRefs[:0], videoPlanes{append([]byte(nil), src.y...), append([]byte(nil), src.cb...), append([]byte(nil), src.cr...)})
+		}
+	}
+	plain := resync < 0 || anchored
 	v.tiles.resize(tw * th)
 	hold := BlockVideoHold
 	if v.Hold > 0 {
@@ -496,6 +515,11 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	if BlockVideoLimitTest > 0 {
 		limit = BlockVideoLimitTest
+	}
+	// Over an older picture no more leave than the floor: it would show that
+	// picture's.
+	if anchored && BlockVideoAnchorLimit > 0 {
+		limit = min(limit, BlockVideoAnchorLimit*blockTile*blockTile)
 	}
 	// The limit's floor for still tiles and for telling motion
 	// (BlockVideoStillFloor): the camera's noise on a fine texture.
@@ -574,7 +598,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	// A resync's copies: from frame resync's picture when kept (both sides
 	// keep it then: BlockVideoHistory), any shift within the limit.
 	var anchor *videoPlanes
-	if resync >= 0 {
+	if !plain {
 		anchor = d.history(uint32(resync))
 	}
 	anchorCopy := func(tx, ty, l int) (int, int, bool) {
@@ -606,7 +630,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				var dx, dy, off, ref int
 				ok := false
 				e0, stage := -1, 0 // BlockCopyLog's
-				if len(d.refs) > 0 && resync < 0 {
+				if len(d.refs) > 0 && plain {
 					p := &d.refs[0]
 					dx, dy, ok = d.bestCopy(p, frame, tx, ty, l, true)
 					if BlockCopyLog != nil {
@@ -626,7 +650,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 						stage = 1
 					}
 				}
-				if !ok && resync < 0 {
+				if !ok && plain {
 					// A decoded reference can miss a match because of quantization.
 					// Search camera references, then check the actual copy error.
 					held := d.tileMean(frame, tx, ty, 0, 0)
@@ -670,7 +694,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				// The neighbour's copy when hardly worse than the best found
 				// (BlockVideoCopyTolerance): a moving head's tiles then copy
 				// alike, the map coding each in a bit (tileMap.near).
-				if ok && BlockVideoCopyTolerance > 0 && resync < 0 {
+				if ok && BlockVideoCopyTolerance > 0 && plain {
 					if j, _ := v.tiles.near(i, tw); j >= 0 && int(v.tiles.ref[j]) < len(d.refs) {
 						sx, sy, so, sr := int(v.tiles.shift[j][0]), int(v.tiles.shift[j][1]), int(v.tiles.off[j]), int(v.tiles.ref[j])
 						x0, y0 := tx*blockTile, ty*blockTile
@@ -737,7 +761,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	// over and over, the still call3 went 26 -> 59 B a frame at q30).
 	refresh := false
 	boost := v.refreshQ > q // a refresh above the quality: not refined by the frame's own
-	if coded == 0 && BlockVideoRefresh > 0 && !v.refreshOff && !v.NoRefresh {
+	if coded == 0 && resync < 0 && BlockVideoRefresh > 0 && !v.refreshOff && !v.NoRefresh {
 		v.refreshes = v.refreshes[:0]
 		for i, m := range v.tiles.mode {
 			if m != tileKeep || !v.rough[i] || int(v.still[i]) < BlockVideoStill {
@@ -759,7 +783,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			refresh = true
 		}
 	}
-	if resync >= 0 {
+	if !plain {
 		// Every tile changed since that frame coded (the receiver may hold
 		// any frame from it on), none copied.
 		for i, at := range v.changedAt {
@@ -794,7 +818,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	if resync >= 0 {
 		// Anew: the map's and the colours' models, the atlas's dictionary
 		// (the receiver's may be another's).
-		out = binary.AppendUvarint([]byte{blockVideoResync}, uint64(resync))
+		out = binary.AppendUvarint([]byte{blockVideoResync}, uint64(resync)<<1|uint64(b2u(anchored)))
 		v.tiles.restart()
 		v.chatModels = nil
 		v.Enc.palCarry = &palCarry{}
@@ -872,6 +896,14 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		return nil, err
 	}
 	v.frameNo++
+	if anchored {
+		// What changed since that frame is as it was then, or coded now.
+		for i, at := range v.changedAt {
+			if at > uint32(resync) {
+				v.changedAt[i] = v.frameNo
+			}
+		}
+	}
 	if resync >= 0 {
 		v.sourceRefs = v.sourceRefs[:0] // as the receiver's references: the picture alone
 	}
@@ -896,7 +928,44 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 	}
 	v.pushSourceRef()
+	v.keepSource()
 	return out, nil
+}
+
+// keepSource keeps the camera's pixels of the frame just made, as the decoder
+// its picture (keepHistory).
+func (v *BlockVideoEncoder) keepSource() {
+	if BlockVideoHistory <= 0 {
+		return
+	}
+	var e numberedPlanes
+	if len(v.sources) >= BlockVideoHistory {
+		e = v.sources[0] // its buffers again
+		v.sources = append(v.sources[:0], v.sources[1:]...)
+	}
+	e.num = v.frameNo
+	e.p.y, e.p.cb, e.p.cr = append(e.p.y[:0], v.source.y...), append(e.p.cb[:0], v.source.cb...), append(e.p.cr[:0], v.source.cr...)
+	v.sources = append(v.sources, e)
+}
+
+// sourceAt is the camera's pixels of frame num (nil: not kept, or of another
+// size).
+func (v *BlockVideoEncoder) sourceAt(num uint32) *videoPlanes {
+	for i := range v.sources {
+		if e := &v.sources[i]; e.num == num && len(e.p.y) == len(v.source.y) {
+			return &e.p
+		}
+	}
+	return nil
+}
+
+// rebase makes the picture shown p, copies from it alone.
+func (d *BlockVideoDecoder) rebase(p *videoPlanes) {
+	copy(d.y, p.y)
+	copy(d.cb, p.cb)
+	copy(d.cr, p.cr)
+	d.dirty, d.dispOK = true, false
+	d.refs = []videoPlanes{{append([]byte(nil), p.y...), append([]byte(nil), p.cb...), append([]byte(nil), p.cr...)}}
 }
 
 func (v *BlockVideoEncoder) pushSourceRef() {
@@ -1013,6 +1082,10 @@ type videoPlanes struct{ y, cb, cr []byte }
 // 467 -> 495 / 94 -> 101 B a frame).
 var BlockVideoRefs = 1
 
+// BlockVideoAnchorLimit is the change limit's most, a pixel, in an anchored
+// resync (0: the quality's).
+var BlockVideoAnchorLimit = 6
+
 // BlockVideoHistory is how many frames shown both sides keep by their
 // number (the acknowledged palette's, the coder's frame number): a resync
 // from frame N copies tiles from N's picture when the coder still keeps it
@@ -1022,8 +1095,9 @@ var BlockVideoHistory = 64
 
 // numberedPlanes is a frame shown and its number.
 type numberedPlanes struct {
-	num uint32
-	p   videoPlanes
+	num   uint32
+	p     videoPlanes
+	kinds []byte // the block sizes by 4 x 4 (BlockVideoSmooth; the decoder's)
 }
 
 // blockVideoLadder is the video's quality in steps of 5 (0-100): the
@@ -1295,6 +1369,9 @@ func (d *BlockVideoDecoder) paste(a *atlasPlanes, sx, sy, x0, y0, x1, y1 int) {
 	d.dirty, d.dispOK = true, false
 }
 
+// errBlockVideoNoAnchor: an anchored resync's picture is not kept.
+var errBlockVideoNoAnchor = errors.New("block video: a resync's picture is not kept")
+
 // errBlockVideoNoKey: a change frame before any keyframe.
 var errBlockVideoNoKey = errors.New("block video: a change frame without a keyframe before")
 
@@ -1343,9 +1420,17 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.Dec.palCarry = &palCarry{}
 		d.lastAtlas = d.lastAtlas[:0]
 		d.store, d.storeKinds = d.store[:0], d.storeKinds[:0] // the receiver's may be another's
-		// The copies from frame since's picture alone (none without it).
+		// The copies from frame since's picture alone (none without it);
+		// anchored, the frame over that picture.
 		d.refs = d.refs[:0:0]
-		if a := d.history(uint32(since)); a != nil {
+		a := d.history(uint32(since >> 1))
+		if since&1 != 0 {
+			if a == nil {
+				return errBlockVideoNoAnchor
+			}
+			d.rebase(a)
+			d.kinds = append(d.kinds[:0], d.kindsAt(uint32(since>>1))...)
+		} else if a != nil {
 			d.refs, d.borrowed = []videoPlanes{*a}, true
 		}
 		err := d.Decode(append([]byte{blockVideoChange}, data[1+k:]...))
@@ -2560,7 +2645,18 @@ func (d *BlockVideoDecoder) keepHistory(num uint32) {
 	}
 	e.num = num
 	e.p.y, e.p.cb, e.p.cr = append(e.p.y[:0], d.y...), append(e.p.cb[:0], d.cb...), append(e.p.cr[:0], d.cr...)
+	e.kinds = append(e.kinds[:0], d.kinds...)
 	d.hist = append(d.hist, e)
+}
+
+// kindsAt is frame num's block sizes (the shown ones when not kept).
+func (d *BlockVideoDecoder) kindsAt(num uint32) []byte {
+	for i := range d.hist {
+		if e := &d.hist[i]; e.num == num && len(e.kinds) == len(d.kinds) {
+			return e.kinds
+		}
+	}
+	return d.kinds
 }
 
 // history is frame num's picture kept (nil: not kept, or of another size).
