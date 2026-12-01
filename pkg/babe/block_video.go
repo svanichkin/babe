@@ -224,6 +224,11 @@ func blockShiftBits() int { return bits.Len(uint(2 * shiftReach())) }
 // 2026-12-01 (the user's choice).
 var BlockVideoSub = 4
 
+// BlockVideoSubFrom: below this video quality a copy is searched by whole pixels
+// only (as split's below SplitVideoHalfFrom): a tile copied by parts of a pixel
+// again and again blurs, a breathing picture turned soft.
+var BlockVideoSubFrom = 20
+
 // subAt is plane (w wide) at x + hx/4, y + hy/4 (hx, hy in quarter pixels),
 // times 16 when round is false.
 func subAt(plane []byte, w, x, y, hx, hy int, round bool) int {
@@ -1142,6 +1147,7 @@ var BlockVideoPredictFrom = 85
 func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, error) {
 	cq, limit, drop := BlockVideoLadder(q)
 	v.Drop = drop
+	v.dec.wholeOnly = q < BlockVideoSubFrom
 	switch {
 	case q <= BlockVideoStillFloorTo:
 		v.stillFloor = BlockVideoStillFloor
@@ -1174,6 +1180,7 @@ func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, err
 		v.ladderLimit, v.DisableSubtiles, v.Chat, v.stillFloor = 0, keep, chat, 0
 		v.Enc.BlockPredict = keepPred
 		v.storeOn = false
+		v.dec.wholeOnly = false
 		v.refreshOff, v.refreshQ = false, 0
 	}()
 	return v.Encode(frame, cq)
@@ -1197,6 +1204,7 @@ type BlockVideoDecoder struct {
 	tilesW, tilesH int
 	tiles          tileMap
 	refs           []videoPlanes    // the frames shown copies come from, the newest first
+	wholeOnly      bool             // the coder's copies by whole pixels (BlockVideoSubFrom)
 	borrowed       bool             // refs holds a history's picture (not pushRef's to reuse)
 	hist           []numberedPlanes // the frames shown by number, the oldest first (BlockVideoHistory)
 	lastAtlas      []byte           // the last atlas (the block picture), the next one's dictionary
@@ -1932,7 +1940,7 @@ func (d *BlockVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty,
 	// quarter pixels around the best half (as BlockVideoSub allows).
 	hx, hy := 4*bx, 4*by
 	best16 := 16 * best
-	for step := 2; step >= 4/BlockVideoSub && step >= 1; step /= 2 {
+	for step := 2; step >= 4/BlockVideoSub && step >= 1 && !d.wholeOnly; step /= 2 {
 		cx, cy := hx, hy
 		for sy := -step; sy <= step; sy += step {
 			for sx := -step; sx <= step; sx += step {
