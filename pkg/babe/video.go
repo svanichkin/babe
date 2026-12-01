@@ -217,6 +217,11 @@ var (
 	SplitVideoStill        = 3
 )
 
+// SplitVideoOldFrom: a frame against an older one than the last (a lossy path)
+// is coded at this quality at least: below it the old frame's copies were
+// cheaper than the change, frames of the past among the new.
+var SplitVideoOldFrom = 10
+
 // SplitVideoRefreshEvery: while something moves a refresh comes at most once in
 // this many frames (the moving tiles stand a frame).
 // SplitVideoRefreshFrom: a tile whose every 16 x 16 is this near the camera (a
@@ -364,8 +369,13 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	// others copied whole.
 	moving := v.motion(frame)
 	eq, refresh := q, false
+	if !key && refID != v.prev {
+		eq = max(eq, SplitVideoOldFrom)
+	}
 	v.sinceRefresh++
-	if !key && !v.NoRefresh && q < SplitVideoRefreshBelow && (!moving || v.sinceRefresh >= SplitVideoRefreshEvery) {
+	// Against an older frame (a lossy path) none: what it copies would be that
+	// frame's, a frame of the past among the new.
+	if !key && refID == v.prev && !v.NoRefresh && q < SplitVideoRefreshBelow && (!moving || v.sinceRefresh >= SplitVideoRefreshEvery) {
 		for t, r := range v.rough {
 			v.mask[t] = true
 			if !r || int(v.still[t]) < SplitVideoStill {
@@ -391,7 +401,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	var stands []bool
 	if v.SkipUnchanged && !key && !recovering && q == v.lastQ {
 		if source := v.ring.source(refID, w, h); len(source[0]) == w*h {
-			changed := v.calm.look(frame, &source, &ref, q)
+			changed := v.calm.look(frame, &source, &ref, q, refID != v.prev)
 			if v.calm.moving {
 				v.calm.quiet = 0
 			} else {

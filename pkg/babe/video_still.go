@@ -75,8 +75,9 @@ func (*splitStill) rects(w, h int, f func(i, x0, y0, x1, y1 int)) {
 }
 
 // look decides which 16 x 16s of frame changed against source (the camera's
-// where last sent) and shown, and whether any does or moves.
-func (s *splitStill) look(frame *image.YCbCr, source, shown *[3][]byte, q int) (changed bool) {
+// where last sent) and shown, and whether any does or moves. Against an older
+// frame (old) by the floor alone: the limit's leave would show that frame's.
+func (s *splitStill) look(frame *image.YCbCr, source, shown *[3][]byte, q int, old bool) (changed bool) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	tw, th := (w+splitStill16-1)/splitStill16, (h+splitStill16-1)/splitStill16
 	if len(s.changed) != tw*th {
@@ -90,6 +91,9 @@ func (s *splitStill) look(frame *image.YCbCr, source, shown *[3][]byte, q int) (
 	if q <= SplitVideoStillFloorTo {
 		floor = max(floor, SplitVideoStillFloor)
 	}
+	if old {
+		floor = min(floor, SplitVideoStillFloor)
+	}
 	hasCam := len(s.cam[0]) == w*h
 	s.moving = false
 	s.rects(w, h, func(i, x0, y0, x1, y1 int) {
@@ -100,7 +104,7 @@ func (s *splitStill) look(frame *image.YCbCr, source, shown *[3][]byte, q int) (
 			limit /= 2
 		}
 		s.changed[i] = splitDiff(frame, source, w, x0, y0, x1, y1) > limit
-		if s.changed[i] && !moving && splitDiff(frame, shown, w, x0, y0, x1, y1)*10 < s.after[i]*splitStillGain {
+		if s.changed[i] && !moving && !old && splitDiff(frame, shown, w, x0, y0, x1, y1)*10 < s.after[i]*splitStillGain {
 			s.changed[i] = false
 		}
 	})
