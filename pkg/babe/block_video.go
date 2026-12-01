@@ -213,8 +213,9 @@ func blockShiftBits() int { return bits.Len(uint(2 * shiftReach())) }
 // With BlockVideoGain a tile stands as copies longer, copied again and
 // again: half pixels then blurred it more each time (the user: "muddy
 // blocks, not ours"); whole pixels move the decoder's own. Half pixels again
-// since 2026-11-30: muddier, but the traffic less (the user's choice).
-var BlockVideoSub = 2
+// since 2026-11-30: muddier, but the traffic less; quarters since
+// 2026-12-01 (the user's choice).
+var BlockVideoSub = 4
 
 // subAt is plane (w wide) at x + hx/4, y + hy/4 (hx, hy in quarter pixels),
 // times 16 when round is false.
