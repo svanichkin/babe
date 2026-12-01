@@ -85,13 +85,14 @@ var BlockVideoMoving = 5
 
 // BlockVideoRefresh, BlockVideoStill, BlockVideoRefreshGain: a frame with no
 // other tile coded codes again at most BlockVideoRefresh of the rough
-// tiles (coded below the quality or copied) standing still
-// BlockVideoStill frames whose difference from the camera is over
-// BlockVideoRefreshGain tenths of what the full quality gave them.
+// tiles (a keyframe's, and those that moved, by the still floor, since their
+// last refresh) standing still BlockVideoStill frames whose difference from
+// the camera is over BlockVideoRefreshGain tenths of what their last refresh
+// left.
 var (
 	BlockVideoRefresh     = 4
 	BlockVideoStill       = 3
-	BlockVideoRefreshGain = 13
+	BlockVideoRefreshGain = 18
 	// BlockVideoRefreshBelow, BlockVideoRefreshBoost: EncodeLadder refreshes
 	// below this video quality only (above it the quality is fine as it
 	// is: call3 q50 72 -> 112 B a frame for +0.34 dB), at the block quality
@@ -99,6 +100,9 @@ var (
 	// a refresh at the same quality gave the same coarse tile).
 	BlockVideoRefreshBelow = 50
 	BlockVideoRefreshBoost = 30
+	// BlockVideoRefreshFrom: a tile this near the camera (a pixel's |dY| +
+	// |dCb| + |dCr|) or nearer is not refreshed at a raised quality.
+	BlockVideoRefreshFrom = 11
 )
 
 // BlockVideoHold is the change frames' hold in tenths of the luma step.
@@ -457,8 +461,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.still = make([]uint16, d.tilesW*d.tilesH)
 		v.run = make([]uint16, d.tilesW*d.tilesH)
 		for i := range v.after {
+			v.rough[i] = true // a keyframe's tiles refined too
 			v.after[i] = d.tileMean(frame, i%d.tilesW, i/d.tilesW, 0, 0)
-			v.best[i] = d.tileMean(det, i%d.tilesW, i/d.tilesW, 0, 0)
+			v.best[i] = 0 // not refined yet
 		}
 		v.frameNo++
 		v.keyNo = v.frameNo
@@ -510,7 +515,16 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	for i := range v.moving {
 		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > max(limit, still)*BlockVideoMoving
-		if v.moving[i] {
+		// The refresh's motion is told by the floor alone (the limit of a low
+		// quality, 30 a pixel, saw none in a face that talks).
+		stirs := v.moving[i]
+		if still > 0 && len(v.camera.y) == w*h {
+			stirs = d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > still*BlockVideoMoving
+		}
+		if stirs && int(v.run[i])+1 >= BlockVideoMoveRun {
+			v.rough[i] = true // refreshed once it stops
+		}
+		if stirs {
 			v.still[i] = 0
 			if v.run[i] < 1<<15 {
 				v.run[i]++
@@ -722,14 +736,15 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	// near enough is let be. Either way not again until it moves (refreshed
 	// over and over, the still call3 went 26 -> 59 B a frame at q30).
 	refresh := false
-	boost := v.refreshQ > q // a refresh above the quality: every rough tile gains
+	boost := v.refreshQ > q // a refresh above the quality: not refined by the frame's own
 	if coded == 0 && BlockVideoRefresh > 0 && !v.refreshOff && !v.NoRefresh {
 		v.refreshes = v.refreshes[:0]
 		for i, m := range v.tiles.mode {
 			if m != tileKeep || !v.rough[i] || int(v.still[i]) < BlockVideoStill {
 				continue
 			}
-			if e := d.tileMean(det, i%tw, i/tw, 0, 0); boost || e*10 > v.best[i]*BlockVideoRefreshGain {
+			e := d.tileMean(det, i%tw, i/tw, 0, 0)
+			if e*10 > v.best[i]*BlockVideoRefreshGain && (!boost || e > BlockVideoRefreshFrom*blockTile*blockTile) {
 				v.refreshes = append(v.refreshes, [2]int{i, e})
 			} else {
 				v.rough[i] = false // near enough as it stopped: not refreshed, not looked at again
@@ -864,10 +879,8 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if mode != tileKeep {
 			v.changedAt[i] = v.frameNo
 			v.after[i] = d.tileMean(frame, i%tw, i/tw, 0, 0)
-			if mode == tileCode && (refresh || v.Drop == 0) {
+			if mode == tileCode && (refresh || v.Drop == 0 && !boost) {
 				v.best[i], v.rough[i] = d.tileMean(det, i%tw, i/tw, 0, 0), false
-			} else if v.moving[i] && int(v.run[i]) >= BlockVideoMoveRun {
-				v.rough[i] = true // left coarse by a motion: refreshed once it stops
 			}
 			x, y := (i%tw)*blockTile, (i/tw)*blockTile
 			if s, ok := subtiles[i]; ok {

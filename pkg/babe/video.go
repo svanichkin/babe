@@ -15,11 +15,14 @@ import (
 // before its split flag, Encoder.Ref / Decoder.Ref), so what stands still
 // costs about a bit a block.
 //
-// A frame is its type (videoKey, videoDelta), its number (two bytes), for a
-// change frame its reference's number (two bytes) and whether its image's
-// header is the reference's (0: the image follows from its checksum on; 2:
-// its level palettes too, the image from its checksum on less them; 1: the
-// whole image), then the BSP1 image (its header the picture's). The reference is the frame before unless the
+// A keyframe is videoKey, its number (two bytes) and the BSP1 image. A change
+// frame is videoDelta with its bits (how its image's header, its reference and
+// its shifts are told), its number (two bytes), its reference (nothing: the
+// number before; a byte back; or two bytes) and its image less what it takes
+// from the reference's: videoSame, its header and checksum (two bytes of it
+// sent), videoSamePals, its level palettes too, videoWhole, nothing; with
+// videoNoLayers less the byte that says the image has neither block layer nor
+// curves. The reference is the frame before unless the
 // sender is told otherwise: after a loss the receiver asks to recover from
 // the newest frame it has (SplitVideoDecoder.LastGood, SplitVideoEncoder.RecoverFrom),
 // and may acknowledge every frame, so that each is coded against the newest
@@ -31,12 +34,20 @@ import (
 // still keeps. With neither kept an acknowledgement leaves the frames going
 // against the one before, a recovery takes a keyframe.
 const (
-	videoKey       byte = 'K'
-	videoDelta     byte = 'D'
-	videoHalf      byte = 'H' // a change frame, its shifts by quarter pixels (bsp_halfpel.go)
-	videoKeep           = 32
-	videoMarkEvery      = 8
-	videoMarks          = 32
+	videoKey      byte = 'K'
+	videoDelta    byte = 0x80 // a change frame, or'ed with:
+	videoHalf     byte = 0x40 // its shifts by quarter pixels (bsp_halfpel.go)
+	videoRefBack  byte = 0x08 // its reference a byte back (the numbers' difference less 2)
+	videoRefID    byte = 0x10 // its reference's number, two bytes (neither: the number before)
+	videoNoLayers byte = 0x04
+	videoSame     byte = 0 // the image's header the reference's
+	videoWhole    byte = 1
+	videoSamePals byte = 2 // and its palettes
+	videoImage    byte = 3 // the mask of the three
+
+	videoKeep      = 32
+	videoMarkEvery = 8
+	videoMarks     = 32
 )
 
 // ErrVideoNoRef: a change frame whose reference the decoder does not have
@@ -54,9 +65,8 @@ type videoFrame struct {
 
 // videoHead is how much of a frame's image header (bspHeaderSize less the
 // checksum) a change frame takes from its reference's when the same: a
-// change frame is then its type, number, reference's number, a 0 and the
-// image from the checksum on (19 bytes fewer); else a 1 and the whole
-// image. On the call at q20 the headers were 20% of the bytes.
+// change frame then sends the image after the header and two bytes of the
+// checksum; else the whole image. On the call at q20 the headers were 20% of the bytes.
 const videoHead = bspHeaderSize - 4
 
 // videoPals is the length of an image's level palettes, which follow its
@@ -182,12 +192,14 @@ type SplitVideoEncoder struct {
 	// The refresh after a motion (SplitVideoRefreshBelow): the camera's
 	// luma before; each 64 x 64 tile's frames standing still, moved since
 	// its last refresh; the copy-only mask of a refresh.
-	camY        []byte
-	still       []uint16
-	run         []uint16 // the frames in a row moving
-	rough       []bool
-	mask        []bool
-	lastRefresh bool
+	camY         []byte
+	still        []uint16
+	run          []uint16 // the frames in a row moving
+	rough        []bool
+	mask         []bool
+	lastRefresh  bool
+	sinceRefresh int        // frames
+	calm         splitStill // the still picture (video_still.go)
 }
 
 // LastRefresh says whether the frame Encode returned last was a refresh.
@@ -204,6 +216,31 @@ var (
 	SplitVideoRefreshBoost = 30
 	SplitVideoStill        = 3
 )
+
+// SplitVideoRefreshEvery: while something moves a refresh comes at most once in
+// this many frames (the moving tiles stand a frame).
+// SplitVideoRefreshFrom: a tile whose every 16 x 16 is this near the camera (a
+// pixel's |dY| + |dCb| + |dCr|) or nearer is not refreshed.
+var (
+	SplitVideoRefreshEvery = 12
+	SplitVideoRefreshFrom  = 8
+)
+
+// near reports whether the 64 x 64 tile t is shown near enough the camera's.
+func (v *SplitVideoEncoder) near(frame *image.YCbCr, shown *[3][]byte, t int) bool {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	tw := (w + bspTile - 1) / bspTile
+	x0, y0 := t%tw*bspTile, t/tw*bspTile
+	for y := y0; y < min(h, y0+bspTile); y += splitStill16 {
+		for x := x0; x < min(w, x0+bspTile); x += splitStill16 {
+			x1, y1 := min(w, x+splitStill16), min(h, y+splitStill16)
+			if splitDiff(frame, shown, w, x, y, x1, y1) > SplitVideoRefreshFrom*(x1-x)*(y1-y) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // SplitVideoMoveRun: a tile is refreshed after it has moved this many
 // frames in a row.
@@ -327,21 +364,51 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	// others copied whole.
 	moving := v.motion(frame)
 	eq, refresh := q, false
-	if !key && !moving && !v.NoRefresh && q < SplitVideoRefreshBelow {
+	v.sinceRefresh++
+	if !key && !v.NoRefresh && q < SplitVideoRefreshBelow && (!moving || v.sinceRefresh >= SplitVideoRefreshEvery) {
 		for t, r := range v.rough {
-			v.mask[t] = !(r && int(v.still[t]) >= SplitVideoStill)
-			refresh = refresh || !v.mask[t]
+			v.mask[t] = true
+			if !r || int(v.still[t]) < SplitVideoStill {
+				continue
+			}
+			if v.near(frame, &ref, t) {
+				v.rough[t] = false // near enough as it stopped
+				continue
+			}
+			v.mask[t], refresh = false, true
 		}
 		if refresh {
 			eq = min(99, q+SplitVideoRefreshBoost*(SplitVideoRefreshBelow-q)/SplitVideoRefreshBelow)
 		}
 	}
 	if key {
-		clear(v.rough)
+		for t := range v.rough {
+			v.rough[t] = true // refined too, once it stands
+		}
 	}
 	v.lastRefresh = false
-	if !refresh && v.SkipUnchanged && !key && !recovering && refID == v.prev && q == v.lastQ && cameraFrameStill(frame, v.ring.source(refID, w, h)) {
-		return nil, ref[0], ref[1], ref[2], nil
+	// The still picture: nothing sent, or its still tiles copied whole.
+	var stands []bool
+	if v.SkipUnchanged && !key && !recovering && q == v.lastQ {
+		if source := v.ring.source(refID, w, h); len(source[0]) == w*h {
+			changed := v.calm.look(frame, &source, &ref, q)
+			if v.calm.moving {
+				v.calm.quiet = 0
+			} else {
+				v.calm.quiet++
+			}
+			wait := !v.calm.moving && SplitVideoQuiet > 1 && v.calm.quiet%SplitVideoQuiet != 0
+			if !refresh {
+				if refID == v.prev && (!changed || wait) {
+					v.calm.keep(frame)
+					return nil, ref[0], ref[1], ref[2], nil
+				}
+				stands = v.calm.still(w, h)
+			}
+		}
+	}
+	if v.SkipUnchanged {
+		v.calm.keep(frame)
 	}
 	if key {
 		v.Enc.Ref, v.Dec.Ref = [3][]byte{}, [3][]byte{}
@@ -349,14 +416,15 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		v.Enc.Ref, v.Dec.Ref = ref, ref
 	}
 	if refresh {
-		v.Enc.CopyOnly = v.mask
+		stands = v.mask
 	}
+	v.Enc.CopyOnly = stands
 	half := !key && q >= SplitVideoHalfFrom
 	v.Enc.refHalf, v.Dec.refHalf = half, half
 	b, err := v.Enc.Encode(frame, eq, false)
 	v.Enc.Ref, v.Enc.CopyOnly, v.Enc.refHalf = [3][]byte{}, nil, false
 	if refresh {
-		v.lastRefresh = true
+		v.lastRefresh, v.sinceRefresh = true, 0
 		for t, m := range v.mask {
 			if !m {
 				v.rough[t] = false // refreshed: not again until it moves
@@ -432,6 +500,9 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 			}
 		}
 	}
+	if v.SkipUnchanged {
+		v.calm.sent(frame, &[3][]byte{y, cb, cr}, stands)
+	}
 	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, b)
 	// The ring and its periodic marks share the same immutable source planes.
 	v.ring.f[len(v.ring.f)-1].source = source
@@ -442,71 +513,109 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	v.lastQ = q
 	v.id++
 	v.n++
-	head := []byte{videoKey, 0, 0}
-	binary.BigEndian.PutUint16(head[1:], id)
-	if !key {
-		head[0] = videoDelta
-		if half {
-			head[0] = videoHalf
-		}
-		head = binary.BigEndian.AppendUint16(head, refID)
-		if string(b[:videoHead]) == string(refHead[:]) {
-			if n := videoPals(b); n > 0 && string(b[bspHeaderSize:bspHeaderSize+n]) == string(refPal) {
-				head = append(append(head, 2), b[videoHead:bspHeaderSize]...)
-				return append(head, b[bspHeaderSize+n:]...), y, cb, cr, nil
-			}
-			return append(append(head, 0), b[videoHead:]...), y, cb, cr, nil
-		}
-		head = append(head, 1)
+	if key {
+		head := []byte{videoKey, 0, 0}
+		binary.BigEndian.PutUint16(head[1:], id)
+		return append(head, b...), y, cb, cr, nil
 	}
-	return append(head, b...), y, cb, cr, nil
+	return packDelta(id, refID, half, b, refHead, refPal), y, cb, cr, nil
 }
 
-// cameraFrameStill ignores small sensor noise, but checks each 8x8 region
-// independently so that a local change cannot disappear in a frame average.
-func cameraFrameStill(frame *image.YCbCr, source [3][]byte) bool {
-	w, h := frame.Rect.Dx(), frame.Rect.Dy()
-	if len(source[0]) != w*h || len(source[1]) != w*h || len(source[2]) != w*h {
-		return false
+// packDelta is the change frame id against refID whose image is b, the
+// reference's header and palettes refHead and refPal.
+func packDelta(id, refID uint16, half bool, b []byte, refHead [videoHead]byte, refPal []byte) []byte {
+	kind := videoDelta
+	if half {
+		kind |= videoHalf
 	}
-	const meanLimit, pixelLimit = 3, 24
-	rows := frame.SubsampleRatio == image.YCbCrSubsampleRatio444
-	for by := 0; by < h; by += 8 {
-		for bx := 0; bx < w; bx += 8 {
-			x1, y1 := min(w, bx+8), min(h, by+8)
-			sum := 0
-			for y := by; y < y1; y++ {
-				if rows {
-					// 4:4:4: the rows' slices.
-					n := x1 - bx
-					yo, co, i := frame.YOffset(bx, y), frame.COffset(bx, y), y*w+bx
-					fy, fb, fr := frame.Y[yo:yo+n], frame.Cb[co:co+n], frame.Cr[co:co+n]
-					sy, sb, sr := source[0][i:i+n], source[1][i:i+n], source[2][i:i+n]
-					for x := range fy {
-						d := absInt(int(fy[x])-int(sy[x])) + absInt(int(fb[x])-int(sb[x])) + absInt(int(fr[x])-int(sr[x]))
-						if d > pixelLimit {
-							return false
-						}
-						sum += d
-					}
-					continue
-				}
-				for x := bx; x < x1; x++ {
-					i, ci := y*w+x, frame.COffset(x, y)
-					d := absInt(int(frame.Y[frame.YOffset(x, y)])-int(source[0][i])) +
-						absInt(int(frame.Cb[ci])-int(source[1][i])) + absInt(int(frame.Cr[ci])-int(source[2][i]))
-					if d > pixelLimit {
-						return false
-					}
-					sum += d
-				}
-			}
-			if sum > meanLimit*(x1-bx)*(y1-by) {
-				return false
-			}
+	out := binary.BigEndian.AppendUint16(make([]byte, 1, len(b)+8), id)
+	switch back := id - refID; {
+	case back == 1:
+	case back >= 2 && back < 2+256:
+		kind |= videoRefBack
+		out = append(out, byte(back-2))
+	default:
+		kind |= videoRefID
+		out = binary.BigEndian.AppendUint16(out, refID)
+	}
+	if string(b[:videoHead]) != string(refHead[:]) {
+		out[0] = kind | videoWhole
+		return append(out, b...)
+	}
+	out = append(out, b[videoHead+2:bspHeaderSize]...) // the checksum's low half
+	pals := videoPals(b)
+	if pals > 0 && string(b[bspHeaderSize:bspHeaderSize+pals]) == string(refPal) {
+		kind |= videoSamePals
+	} else {
+		out = append(out, b[bspHeaderSize:bspHeaderSize+pals]...)
+	}
+	rest := b[bspHeaderSize+pals:]
+	if len(rest) > 0 && rest[0] == 0 {
+		kind |= videoNoLayers
+		rest = rest[1:]
+	}
+	out[0] = kind
+	return append(out, rest...)
+}
+
+// unpackDelta is the reference's number of the change frame data and its image
+// (head: a frame's header and palettes by number).
+func unpackDelta(data []byte, head func(uint16) ([videoHead]byte, []byte, bool)) (refID uint16, img []byte, err error) {
+	short := fmt.Errorf("video: a short frame")
+	kind, id, body := data[0], binary.BigEndian.Uint16(data[1:]), data[3:]
+	switch kind & (videoRefBack | videoRefID) {
+	case 0:
+		refID = id - 1
+	case videoRefBack:
+		if len(body) < 1 {
+			return 0, nil, short
 		}
+		refID, body = id-2-uint16(body[0]), body[1:]
+	case videoRefID:
+		if len(body) < 2 {
+			return 0, nil, short
+		}
+		refID, body = binary.BigEndian.Uint16(body), body[2:]
+	default:
+		return 0, nil, fmt.Errorf("video: an unknown reference")
 	}
-	return true
+	if kind&videoImage == videoWhole {
+		return refID, body, nil
+	}
+	if kind&videoImage == videoImage || kind&0x20 != 0 {
+		return 0, nil, fmt.Errorf("video: an unknown header")
+	}
+	rh, rp, ok := head(refID)
+	if !ok {
+		return 0, nil, ErrVideoNoRef
+	}
+	if len(body) < 2 {
+		return 0, nil, short
+	}
+	sum := binary.BigEndian.Uint16(body)
+	body = body[2:]
+	img = make([]byte, 0, bspHeaderSize+len(rp)+1+len(body))
+	img = append(append(img, rh[:]...), 0, 0, 0, 0)
+	if kind&videoImage == videoSamePals {
+		img = append(img, rp...)
+	} else {
+		// The palettes' length is the header's.
+		n := videoPals(append(append([]byte(nil), img...), make([]byte, 3*256)...))
+		if len(body) < n {
+			return 0, nil, short
+		}
+		img, body = append(img, body[:n]...), body[n:]
+	}
+	if kind&videoNoLayers != 0 {
+		img = append(img, 0)
+	}
+	img = append(img, body...)
+	whole := bspChecksum(img)
+	if uint16(whole) != sum {
+		return 0, nil, fmt.Errorf("video: checksum mismatch")
+	}
+	binary.BigEndian.PutUint32(img[videoHead:], whole)
+	return refID, img, nil
 }
 
 // SplitVideoDecoder decodes frames of video (SplitVideoEncoder's).
@@ -536,7 +645,7 @@ func (v *SplitVideoDecoder) LastMark() (uint16, bool) { return newest(v.ring.mar
 
 // FrameID is a frame's number (false: not a frame).
 func FrameID(data []byte) (uint16, bool) {
-	if len(data) < 3 || data[0] != videoKey && data[0] != videoDelta && data[0] != videoHalf {
+	if len(data) < 3 || data[0] != videoKey && data[0]&videoDelta == 0 {
 		return 0, false
 	}
 	return binary.BigEndian.Uint16(data[1:]), true
@@ -552,35 +661,9 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 	body := data[3:]
 	v.Dec.Ref = [3][]byte{}
 	if data[0] != videoKey {
-		if len(body) < 2 {
-			return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
-		}
-		refID, img := binary.BigEndian.Uint16(body), body[2:]
-		if len(img) < 1 {
-			return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
-		}
-		switch img[0] {
-		case 0: // the header as the reference's
-			rh, _, ok := v.ring.head(refID)
-			if !ok {
-				return 0, 0, nil, nil, nil, ErrVideoNoRef
-			}
-			img = append(append(make([]byte, 0, len(rh)+len(img)-1), rh[:]...), img[1:]...)
-		case 2: // the header and the level palettes as the reference's
-			rh, rp, ok := v.ring.head(refID)
-			if !ok {
-				return 0, 0, nil, nil, nil, ErrVideoNoRef
-			}
-			if len(img) < 1+4 {
-				return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
-			}
-			full := make([]byte, 0, len(rh)+len(rp)+len(img)-1)
-			full = append(append(full, rh[:]...), img[1:5]...)
-			img = append(append(full, rp...), img[5:]...)
-		case 1:
-			img = img[1:]
-		default:
-			return 0, 0, nil, nil, nil, fmt.Errorf("video: an unknown header")
+		refID, img, err := unpackDelta(data, v.ring.head)
+		if err != nil {
+			return 0, 0, nil, nil, nil, err
 		}
 		if len(img) < bspHeaderSize {
 			return 0, 0, nil, nil, nil, fmt.Errorf("video: a short frame")
@@ -594,7 +677,7 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 		}
 		v.Dec.Ref, body = ref, img
 	}
-	v.Dec.refHalf = data[0] == videoHalf
+	v.Dec.refHalf = data[0] != videoKey && data[0]&videoHalf != 0
 	w, h, y, cb, cr, err = v.Dec.DecodePlanes(body)
 	v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 	if err != nil {
