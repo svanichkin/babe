@@ -994,8 +994,10 @@ type videoPlanes struct{ y, cb, cr []byte }
 // newest first; the same on both sides; at most 4). On the call (hold 25 /
 // 40): 1 -> 4 frames, block q12 738 / 273 -> 716 / 269 B a frame, q26
 // 559 / 283 -> 531 / 270, q50 3443 / 1030 -> 3348 / 975, the coding up to
-// 1.9 times as long (each frame searched).
-var BlockVideoRefs = 4
+// 1.9 times as long (each frame searched). One since 2026-12-01 (the user's
+// choice; with half pixels call1 / call3 q40 1.85 -> 1.46 / 0.83 -> 0.78 ms,
+// 467 -> 495 / 94 -> 101 B a frame).
+var BlockVideoRefs = 1
 
 // BlockVideoHistory is how many frames shown both sides keep by their
 // number (the acknowledged palette's, the coder's frame number): a resync
