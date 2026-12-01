@@ -13,10 +13,11 @@ import (
 //
 // The channel is a bucket of bytes filled at Rate, up to videoRateHold seconds
 // of it. A frame's size is foreseen as the codec's at the quality (curve, from
-// the calls) times a power of the change, the rest learnt from the frames sent;
-// the quality is the one that takes half of the bucket and a little more. A
-// frame waits only for the bucket to be out of debt (waiting for a better
-// quality, q5 or q10, cost 1 to 2.5 dB of the calls: the picture late).
+// the calls) times a power of the change, by what the frames sent took at the
+// quality and the change (stat) and a bias, both learnt on; the quality is the
+// highest that takes half of the bucket and a little more. A frame waits only
+// for the bucket to be out of debt (waiting for a better quality, q5 or q10,
+// cost 1 to 2.5 dB of the calls: the picture late).
 type VideoRate struct {
 	Rate float64 // bytes a second
 
@@ -26,6 +27,7 @@ type VideoRate struct {
 	at       time.Duration // the last Next
 	started  bool
 	q        float64
+	stat     videoRateStat
 	bias     float64 // learnt: log2 of the size against the foreseen
 	luma     []byte  // the camera frame last sent, shrunk by 4
 	now      []byte
@@ -40,6 +42,8 @@ const (
 	videoRateRise  = 1.5   // the quality rises by this a frame at most
 	videoRateOwes  = 3.0   // seconds of the rate owed at most (a keyframe)
 	videoRatePower = 0.8   // of the change
+	videoRateLearn = 0.15  // of a frame's error, to the bias
+	videoRateTrust = 4.0   // frames a statistic is trusted half after
 )
 
 // The bytes a frame of the call by quality, in steps of 10 (call1).
@@ -48,14 +52,64 @@ var (
 	blockRateCurve = []float64{90, 119, 199, 318, 464, 660, 1380, 3000, 5800, 11000, 18000}
 )
 
+// videoRateStat is what the frames sent took against the foreseen (log2), by the
+// quality's ten (the frame's) and the change (log2), and how many were seen:
+// the calls' to start with, learnt on.
+type videoRateStat [10][6][2]float64
+
+var (
+	splitRateStat = videoRateStat{
+		{{}, {-0.10, 8}, {0.01, 8}, {-0.01, 8}, {-0.09, 8}, {-0.24, 8}},
+		{{}, {0.36, 8}, {0.25, 8}, {0.20, 8}, {0.01, 8}, {-0.12, 8}},
+		{{}, {-0.19, 8}, {0.11, 8}, {0.13, 8}, {-0.17, 8}, {-0.24, 8}},
+		{{}, {-0.23, 8}, {-0.03, 8}, {0.13, 8}, {0.01, 8}, {-0.27, 8}},
+		{{}, {-0.25, 8}, {-0.08, 8}, {0.05, 8}, {-0.03, 8}, {-0.17, 8}},
+		{{}, {-0.10, 8}, {0.11, 8}, {0.27, 8}, {-0.26, 8}, {}},
+		{{}, {0.30, 8}, {0.82, 8}, {}, {}, {}},
+		{{}, {}, {}, {}, {}, {}},
+		{{}, {}, {}, {}, {}, {}},
+		{{}, {}, {}, {}, {}, {}},
+	}
+	blockRateStat = videoRateStat{
+		{{}, {0.52, 8}, {0.23, 8}, {-0.02, 8}, {-0.19, 8}, {-0.22, 8}},
+		{{}, {0.21, 8}, {0.09, 8}, {0.28, 8}, {-0.17, 8}, {-0.10, 8}},
+		{{}, {0.26, 8}, {0.05, 8}, {0.12, 8}, {-0.06, 8}, {-0.35, 8}},
+		{{}, {-0.46, 8}, {0.08, 8}, {0.16, 8}, {-0.15, 8}, {-0.39, 8}},
+		{{}, {-0.31, 8}, {0.25, 8}, {0.40, 8}, {-0.15, 8}, {}},
+		{{}, {-0.25, 8}, {0.72, 8}, {}, {}, {}},
+		{{}, {-0.40, 8}, {0.67, 8}, {}, {}, {}},
+		{{}, {-0.56, 8}, {}, {}, {}, {}},
+		{{}, {-0.04, 8}, {}, {}, {}, {}},
+		{{}, {0.02, 8}, {}, {}, {}, {}},
+	}
+)
+
+// changeBin is the change's column of the statistics.
+func (r *VideoRate) changeBin() int {
+	return min(5, max(0, int(math.Log2(r.change+0.3)+3)))
+}
+
+// learnt is the statistics' correction (log2) at quality q, between the rows'
+// middles.
+func (r *VideoRate) learnt(q float64) float64 {
+	at := func(i int) float64 {
+		c := r.stat[max(0, min(9, i))][r.changeBin()]
+		return c[0] * c[1] / (c[1] + videoRateTrust)
+	}
+	p := q/10 - 0.5
+	i := int(math.Floor(p))
+	t := p - float64(i)
+	return (1-t)*at(i) + t*at(i+1)
+}
+
 // NewSplitVideoRate and NewBlockVideoRate fit split and block video into rate
 // bytes a second.
 func NewSplitVideoRate(rate float64) *VideoRate {
-	return &VideoRate{Rate: rate, curve: splitRateCurve, keyTimes: 6, refresh: 300}
+	return &VideoRate{Rate: rate, curve: splitRateCurve, keyTimes: 6, refresh: 300, stat: splitRateStat}
 }
 
 func NewBlockVideoRate(rate float64) *VideoRate {
-	return &VideoRate{Rate: rate, curve: blockRateCurve, keyTimes: 20, refresh: 100}
+	return &VideoRate{Rate: rate, curve: blockRateCurve, keyTimes: 20, refresh: 100, stat: blockRateStat}
 }
 
 // size is the call's bytes at quality q.
@@ -128,9 +182,13 @@ func (r *VideoRate) Next(frame *image.YCbCr, now time.Duration) (q int, send, re
 	}
 	budget := r.Rate/60 + r.tokens/2
 	f := r.factor()
-	want := r.quality(budget / f)
+	// The highest quality all up to which fit.
+	want := 0.0
+	for q := 1.0; q <= 99 && r.size(q)*f*math.Exp2(r.learnt(q)) <= budget; q++ {
+		want = q
+	}
 	r.q = min(want, r.q+videoRateRise)
-	r.foreseen = r.size(r.q) * f
+	r.foreseen = r.size(r.q) * f * math.Exp2(r.learnt(r.q))
 	return int(r.q), true, r.tokens >= r.refresh/2
 }
 
@@ -146,7 +204,11 @@ func (r *VideoRate) Sent(n int, refreshed bool) {
 	case refreshed:
 		r.refresh = 0.7*r.refresh + 0.3*float64(n)
 	case r.foreseen > 0:
-		r.bias = max(-5, min(5, r.bias+0.25*max(-2, min(2, math.Log2(float64(n)/r.foreseen)))))
+		e := max(-2, min(2, math.Log2(float64(n)/r.foreseen)))
+		r.bias = max(-5, min(5, r.bias+videoRateLearn*e))
+		c := &r.stat[min(9, int(r.q)/10)][r.changeBin()]
+		c[0] += e * max(0.1, 1/(c[1]+2))
+		c[1]++
 	}
 }
 
