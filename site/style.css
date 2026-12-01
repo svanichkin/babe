@@ -69,9 +69,36 @@ th, td { padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--li
 th { font-weight: 600; font-size: 0.85rem; color: var(--dim); }
 th:first-child, td:first-child { text-align: left; }
 tr.babe td:first-child { color: var(--babe); font-weight: 600; }
+tr.off td { color: var(--dim); }
+tr.off td:last-child { text-align: left; font-size: 0.85rem; }
 td small { color: var(--dim); display: block; }
 td.best { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 td button { font: inherit; font-size: 0.85rem; color: inherit; background: none; border: 1px solid var(--line); padding: 3px 8px; cursor: pointer; }
 td button:hover { border-color: var(--fg); }
 .note { color: var(--dim); font-size: 0.9rem; max-width: 78ch; min-height: 1.4em; }
+/* The two pages. */
+.pages { display: flex; gap: 18px; margin-bottom: 14px; font-size: 0.95rem; }
+.pages a { text-decoration: none; color: var(--dim); padding-bottom: 2px; border-bottom: 2px solid transparent; }
+.pages a[aria-current="page"] { color: var(--fg); border-color: var(--babe); }
+.pages a:hover { color: var(--fg); }
+
+/* The video page. */
+.sources { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
+.sources .drop { flex: 1 1 320px; }
+button.btn { font: inherit; font-weight: 600; border: 0; background: var(--fg); color: var(--bg); padding: 8px 16px; cursor: pointer; }
+button.btn:hover { background: var(--babe); }
+.size.one { grid-template-columns: auto 1fr auto; }
+.note.path { color: var(--fg); font-variant-numeric: tabular-nums; max-width: none; }
+.note.path .line { display: block; }
+.size.frame { grid-template-columns: auto auto auto auto auto 1fr; }
+.size.frame output { min-width: 0; color: var(--dim); }
+button.plain { font: inherit; color: inherit; background: var(--sheet); border: 1px solid var(--line); padding: 6px 12px; cursor: pointer; }
+button.plain[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.empty { color: #fff; margin: auto; padding: 64px 16px; text-align: center; max-width: 40ch; }
+canvas.spark { display: block; margin-left: auto; width: 150px; height: 28px; }
+@media (max-width: 640px) {
+  .size.frame { grid-template-columns: auto 1fr 1fr; }
+  .size.frame output { grid-column: 1 / -1; }
+}
+
 footer { padding-top: 12px; padding-bottom: 40px; color: var(--dim); font-size: 0.9rem; }

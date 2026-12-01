@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Babe video compared</title>
+<meta name="description" content="Babe's two video modes against the browser's H.264, VP8, VP9 and AV1, live, at the same quality, in your browser.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <nav class="pages" aria-label="Pages"><a href="./">Pictures</a><a href="video.html" aria-current="page">Video</a></nav>
+  <h1>Babe video compared</h1>
+  <p>A video call's picture through every codec at once, live, each held at the same quality to compare the traffic it takes. All of it runs in your browser; your camera and videos are not sent anywhere.</p>
+</header>
+
+<main>
+  <section class="pick" aria-label="Source and channel">
+    <div class="sources">
+      <button id="camera" class="btn">Use the camera</button>
+      <label class="drop" id="drop"><input type="file" id="file" accept="video/*"><span class="btn">Add your video</span><small>or drop it anywhere. It stays in your browser.</small></label>
+    </div>
+    <div id="samples" class="samples"></div>
+    <div class="size one">
+      <label for="aim" id="aimLabel">Quality</label>
+      <input type="range" id="aim" min="0" max="100" step="0.5" value="21.5">
+      <output id="aimOut" for="aim"></output>
+    </div>
+    <div class="size frame">
+      <label for="side">Frame</label>
+      <select id="side" aria-label="Frame size">
+        <option value="320">320 px</option>
+        <option value="352" selected>352 px</option>
+        <option value="480">480 px</option>
+        <option value="640">640 px</option>
+      </select>
+      <select id="fps" aria-label="Frames a second">
+        <option value="15">15 fps</option>
+        <option value="30" selected>30 fps</option>
+      </select>
+      <select id="net" aria-label="Network"></select>
+      <button id="pause" class="plain" aria-pressed="false">Pause</button>
+      <output id="frameOut"></output>
+    </div>
+  </section>
+
+  <section class="view" aria-label="Comparison">
+    <div class="bar">
+      <select id="left" aria-label="Left side"></select>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button data-zoom="fit" aria-pressed="true">Fit</button>
+        <button data-zoom="1" aria-pressed="false">1×</button>
+        <button data-zoom="2" aria-pressed="false">2×</button>
+        <button data-zoom="3" aria-pressed="false">3×</button>
+      </div>
+      <select id="right" aria-label="Right side"></select>
+    </div>
+    <div class="stage" id="stage">
+      <div class="paper" id="paper">
+        <canvas id="cl"></canvas>
+        <canvas id="cr"></canvas>
+        <div class="split" id="split" role="slider" tabindex="0" aria-label="Divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+      </div>
+      <p class="empty" id="empty">Pick a source above: the camera, your video or one of the clips.</p>
+    </div>
+    <p class="note" id="status" role="status"></p>
+    <p class="note path" id="path"></p>
+  </section>
+
+  <section aria-label="Numbers">
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Codec</th><th>Traffic</th><th>Frames sent</th><th>Setting</th><th>PSNR, dB</th><th>SSIM</th><th>Frozen</th><th>Encode, ms</th><th>Decode, ms</th><th>Traffic, last 30 s</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="note">Each codec gets every frame as it comes, as a call would; a codec still busy with the last one misses it, and the frames it sends a second say so. Each one's own setting is steered to the PSNR frame by frame: Babe's quality, the others' quantizer, or their bitrate where this browser sets no quantizer. The numbers are over the last 3 seconds; PSNR (over R, G and B) and SSIM (luma's 8×8 windows) compare what the other side shows with the frame just taken, so a frame not sent counts with the picture left from before. The least traffic is underlined.</p>
+    <p class="note">The network is BabeCam's: a link with its queue, packets lost in bursts, half the ping and up to 50 ms more each way, outages; each scenario goes round. Babe goes through it as BabeCam sends it: its own rate control from the receiver's reports, the frames acknowledged and coded against what arrived, a lost one recovered from what the receiver holds. The browser's codecs go as WebRTC would send them: a loss freezes the picture till a keyframe, asked for over the way back; their bitrate is kept under 85% of the link (a real call's congestion control has to find it). Frozen is the share of time the other side's picture stood for a loss.</p>
+    <p class="note">Encoders: Babe <span id="ver"></span> split and block video (as WebAssembly, its plain Go code in one thread, without the NEON and SSE2 assembly of its native build), and the browser's own H.264, VP8, VP9 and AV1 (WebCodecs, real-time mode, a keyframe every 300 frames; often in hardware: their times are not the same kind). Codecs this browser lacks say so. Clips: <a href="https://media.xiph.org/video/derf/">Xiph.org test media</a> (public domain), played on a loop.</p>
+  </section>
+</main>
+
+<footer><a href="https://github.com/svanichkin/Babe">Babe on GitHub</a> · AGPL-3.0 or commercial · <a href="vendor/LICENSES.txt">licences</a></footer>
+<video id="src" muted playsinline loop hidden></video>
+<script type="module" src="video.js"></script>
+</body>
+</html>

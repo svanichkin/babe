@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 out=dist/site
 cache=dist/site-cache
 mkdir -p "$out/vendor" "$out/samples" "$cache"
-cp site/index.html site/style.css site/app.js site/worker.js "$out/"
+cp site/index.html site/style.css site/app.js site/worker.js site/video.html site/video.js site/video-worker.js site/netpath.js "$out/"
 
 CGO_ENABLED=0 GOOS=js GOARCH=wasm go build -trimpath -ldflags "-s -w" -o "$out/babe.wasm" ./cmd/babewasm
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$out/vendor/"
@@ -62,6 +62,18 @@ done
 for n in graph gui windows95; do
 	get "gb82-sc/$n.png" "sc-png/$n.png" "$n"
 done
+# Video calls for the video page: Xiph's (public domain), their lossy WebM
+# and first frame.
+derf=https://media.xiph.org/video/derf
+mkdir -p "$out/videos"
+videos=
+for n in FourPeople_1280x720_60:FourPeople Johnny_1280x720_60:Johnny KristenAndSara_1280x720_60:KristenAndSara vidyo1_720p_60fps:vidyo1; do
+	f=${n%%:*} name=${n#*:}
+	[ -f "$cache/$f.webm" ] || curl -fsSL "$derf/webm/$f.webm" -o "$cache/$f.webm"
+	[ -f "$cache/$f.jpg" ] || curl -fsSL "$derf/thumbnails/$f-0001.jpg" -o "$cache/$f.jpg"
+	cp "$cache/$f.webm" "$cache/$f.jpg" "$out/videos/"
+	videos="$videos,{\"name\":\"$name\",\"file\":\"$f.webm\",\"poster\":\"$f.jpg\"}"
+done
 ver=${VERSION:-$(git rev-parse --short HEAD)}
-printf '{"version":"%s","samples":[%s]}\n' "$ver" "${list#,}" > "$out/site.json"
+printf '{"version":"%s","samples":[%s],"videos":[%s]}\n' "$ver" "${list#,}" "${videos#,}" > "$out/site.json"
 du -sh "$out"

@@ -1,7 +1,8 @@
 //go:build js && wasm
 
 // Command babewasm is Babe in a browser (site/worker.js):
-// babeEncode(rgba, w, h, mode, quality) and babeDecode(file).
+// babeEncode(rgba, w, h, mode, quality) and babeDecode(file); video:
+// babeVideoOpen, babeVideoFrame, babeVideoClose (video.go).
 package main
 
 import (
@@ -74,6 +75,7 @@ func main() {
 			return map[string]any{"data": toJS(im.Pix[:4*w*h]), "width": w, "height": h}, nil
 		})
 	}))
+	videoFuncs()
 	js.Global().Get("babeReady").Invoke()
 	select {}
 }
