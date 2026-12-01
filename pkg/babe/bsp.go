@@ -1328,7 +1328,11 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 		// not grow and copy them (most of the decoder's allocations).
 		est := 0
 		if cd.kind == bspSplit {
-			est = min(w*(min(h, r1*bspTile)-r0*bspTile), 4*len(streams[i]))
+			own := streams[0] // a single band: one stream for every layer
+			if single == nil {
+				own = streams[i]
+			}
+			est = min(w*(min(h, r1*bspTile)-r0*bspTile), 4*len(own))
 			cd.blocks = reserveBlocks(chans[c].bandBlocks[b], est)
 		}
 		if cd.kind == bspSplit && c == 0 {

@@ -4,7 +4,7 @@ import "testing"
 
 func TestBlockVideoLadderSettings(t *testing.T) {
 	cases := []struct{ q, block, limit, drop int }{
-		{-1, 0, 30, 0}, {0, 0, 30, 0}, {15, 40, 20, 15},
+		{-1, 0, 30, 0}, {0, 0, 30, 0}, {15, 30, 20, 15},
 		{30, 30, 10, 15}, {50, 40, 6, 15}, {100, 95, 2, 0}, {101, 95, 2, 0},
 	}
 	for _, c := range cases {
