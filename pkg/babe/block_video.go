@@ -1018,7 +1018,7 @@ var BlockVideoRefs = 1
 // from frame N copies tiles from N's picture when the coder still keeps it
 // (the receiver then does too: it decoded N and no more frames since than
 // were coded). 0: a resync codes every tile changed.
-var BlockVideoHistory = 16
+var BlockVideoHistory = 64
 
 // numberedPlanes is a frame shown and its number.
 type numberedPlanes struct {
