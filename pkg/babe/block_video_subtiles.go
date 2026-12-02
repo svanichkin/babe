@@ -22,6 +22,15 @@ type videoSubtiles [4]videoSubtile
 func (d *BlockVideoDecoder) subError(p *videoPlanes, f *image.YCbCr, x0, y0, dx, dy, off int) int {
 	sum := 0
 	for y := y0; y < y0+subTileSize; y++ {
+		if r, ok := rowAt(f, y); ok {
+			for x := x0; x < x0+subTileSize; x++ {
+				fy, fb, fr := r.at(x)
+				sum += absInt(int(fy) - int(videoClamp(subAt(p.y, d.w, x, y, dx, dy, true)+off)))
+				sum += absInt(int(fb) - subAt(p.cb, d.w, x, y, dx, dy, true))
+				sum += absInt(int(fr) - subAt(p.cr, d.w, x, y, dx, dy, true))
+			}
+			continue
+		}
 		for x := x0; x < x0+subTileSize; x++ {
 			ci := f.COffset(x, y)
 			sum += absInt(int(f.Y[f.YOffset(x, y)]) - int(videoClamp(subAt(p.y, d.w, x, y, dx, dy, true)+off)))
@@ -38,6 +47,14 @@ func (d *BlockVideoDecoder) subWorst(p *videoPlanes, f *image.YCbCr, x0, y0 int)
 		for sx := x0; sx < x0+8; sx += 4 {
 			sum := 0
 			for y := sy; y < sy+4; y++ {
+				if r, ok := rowAt(f, y); ok {
+					for x := sx; x < sx+4; x++ {
+						i := y*d.w + x
+						fy, fb, fr := r.at(x)
+						sum += absInt(int(fy)-int(p.y[i])) + absInt(int(fb)-int(p.cb[i])) + absInt(int(fr)-int(p.cr[i]))
+					}
+					continue
+				}
 				for x := sx; x < sx+4; x++ {
 					i, ci := y*d.w+x, f.COffset(x, y)
 					sum += absInt(int(f.Y[f.YOffset(x, y)])-int(p.y[i])) + absInt(int(f.Cb[ci])-int(p.cb[i])) + absInt(int(f.Cr[ci])-int(p.cr[i]))

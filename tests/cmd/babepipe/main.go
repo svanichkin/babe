@@ -111,10 +111,34 @@ func frames(path string, w, h int, f func(*image.YCbCr) error) error {
 				return err
 			}
 		}
+		if os.Getenv("BABEPIPE_444") == "1" { // the codec given 4:4:4 (as a camera may)
+			if err := f(to444(im)); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := f(im); err != nil {
 			return err
 		}
 	}
+}
+
+var full *image.YCbCr
+
+// to444 is im with its chroma repeated to every pixel (reused).
+func to444(im *image.YCbCr) *image.YCbCr {
+	w, h := im.Rect.Dx(), im.Rect.Dy()
+	if full == nil || full.Rect != im.Rect {
+		full = image.NewYCbCr(im.Rect, image.YCbCrSubsampleRatio444)
+	}
+	copy(full.Y, im.Y)
+	for y := range h {
+		for x := range w {
+			ci := im.COffset(x, y)
+			full.Cb[y*w+x], full.Cr[y*w+x] = im.Cb[ci], im.Cr[ci]
+		}
+	}
+	return full
 }
 
 func splitCoders() (*babe.Encoder, *babe.Decoder) {

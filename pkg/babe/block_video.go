@@ -1053,11 +1053,48 @@ func (v *BlockVideoEncoder) detection(f *image.YCbCr) *image.YCbCr {
 	return v.det
 }
 
+// frameRow is a frame's row: its luma and chroma from x = Rect.Min.X, the
+// chroma's horizontal shift (0: 4:4:4, 1: 4:2:2 and 4:2:0). at reads a
+// pixel as frame.YOffset and frame.COffset do, without their switch a pixel.
+type frameRow struct {
+	y, cb, cr []byte
+	x0, c0    int
+	sh        uint
+}
+
+// rowAt is frame's row y (false: another subsampling).
+func rowAt(f *image.YCbCr, y int) (r frameRow, ok bool) {
+	switch f.SubsampleRatio {
+	case image.YCbCrSubsampleRatio444:
+	case image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio422:
+		r.sh = 1
+	default:
+		return r, false
+	}
+	r.x0, r.c0 = f.Rect.Min.X, f.Rect.Min.X>>r.sh
+	r.y = f.Y[f.YOffset(f.Rect.Min.X, y):]
+	co := f.COffset(f.Rect.Min.X, y)
+	r.cb, r.cr = f.Cb[co:], f.Cr[co:]
+	return r, true
+}
+
+func (r *frameRow) at(x int) (y, cb, cr byte) {
+	c := x>>r.sh - r.c0
+	return r.y[x-r.x0], r.cb[c], r.cr[c]
+}
+
 // keepCamera keeps the camera's frame as the frame before for the next.
 func (v *BlockVideoEncoder) keepCamera(frame *image.YCbCr) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	v.camera.y, v.camera.cb, v.camera.cr = grow(v.camera.y, w*h), grow(v.camera.cb, w*h), grow(v.camera.cr, w*h)
 	for y := 0; y < h; y++ {
+		if r, ok := rowAt(frame, frame.Rect.Min.Y+y); ok {
+			for x := 0; x < w; x++ {
+				i := y*w + x
+				v.camera.y[i], v.camera.cb[i], v.camera.cr[i] = r.at(frame.Rect.Min.X + x)
+			}
+			continue
+		}
 		for x := 0; x < w; x++ {
 			i, ci := y*w+x, frame.COffset(frame.Rect.Min.X+x, frame.Rect.Min.Y+y)
 			v.camera.y[i], v.camera.cb[i], v.camera.cr[i] = frame.Y[frame.YOffset(frame.Rect.Min.X+x, frame.Rect.Min.Y+y)], frame.Cb[ci], frame.Cr[ci]
@@ -1068,6 +1105,13 @@ func (v *BlockVideoEncoder) keepCamera(frame *image.YCbCr) {
 func (v *BlockVideoEncoder) saveSource(frame *image.YCbCr, x0, y0, x1, y1 int) {
 	w := frame.Rect.Dx()
 	for y := y0; y < y1; y++ {
+		if r, ok := rowAt(frame, y); ok {
+			for x := x0; x < x1; x++ {
+				i := y*w + x
+				v.source.y[i], v.source.cb[i], v.source.cr[i] = r.at(x)
+			}
+			continue
+		}
 		for x := x0; x < x1; x++ {
 			i, ci := y*w+x, frame.COffset(x, y)
 			v.source.y[i], v.source.cb[i], v.source.cr[i] = frame.Y[frame.YOffset(x, y)], frame.Cb[ci], frame.Cr[ci]
@@ -1200,6 +1244,9 @@ type BlockVideoDecoder struct {
 	atlasBuf       [3][]byte   // an RGBA atlas's planes (decodeAtlas)
 	store          []storeTile // tiles shown before, the most recent first (BlockVideoStore)
 	storeKinds     [][16]byte  // their block sizes by 4x4 cell (BlockVideoSmooth)
+	storeNext      []storeTile // storeUpdate's lists, kept (no fresh memory a frame)
+	storeNextK     [][16]byte
+	storeTaken     []bool
 	w, h           int
 	tilesW, tilesH int
 	tiles          tileMap
@@ -1714,6 +1761,14 @@ func (d *BlockVideoDecoder) worstSquare(frame *image.YCbCr, ref *videoPlanes, tx
 		for sx := x0; sx+4 <= x1; sx += 4 {
 			s := 0
 			for y := sy; y < sy+4; y++ {
+				if r, ok := rowAt(frame, y); ok {
+					for x := sx; x < sx+4; x++ {
+						i := y*d.w + x
+						fy, fb, fr := r.at(x)
+						s += absInt(int(fy)-int(ref.y[i])) + absInt(int(fb)-int(ref.cb[i])) + absInt(int(fr)-int(ref.cr[i]))
+					}
+					continue
+				}
 				for x := sx; x < sx+4; x++ {
 					i, ci := y*d.w+x, frame.COffset(x, y)
 					s += absInt(int(frame.Y[frame.YOffset(x, y)])-int(ref.y[i])) + absInt(int(frame.Cb[ci])-int(ref.cb[i])) +
@@ -1748,6 +1803,15 @@ func (d *BlockVideoDecoder) tileMeanOff(p *videoPlanes, frame *image.YCbCr, tx, 
 		subRow(ry, p.y, d.w, x0, y, dx, dy)
 		subRow(rcb, p.cb, d.w, x0, y, dx, dy)
 		subRow(rcr, p.cr, d.w, x0, y, dx, dy)
+		if r, ok := rowAt(frame, y); ok {
+			for k := range ry {
+				fy, fb, fr := r.at(x0 + k)
+				s += absInt(int(fy) - int(videoClamp(int(ry[k])+off)))
+				s += absInt(int(fb) - int(rcb[k]))
+				s += absInt(int(fr) - int(rcr[k]))
+			}
+			continue
+		}
 		for k := range ry {
 			x := x0 + k
 			s += absInt(int(frame.Y[frame.YOffset(x, y)]) - int(videoClamp(int(ry[k])+off)))
@@ -2733,9 +2797,11 @@ func (d *BlockVideoDecoder) storePaste(i, x0, y0, x1, y1 int) error {
 // first (in the tiles' order, as shown now), then those it took from the
 // store, then the rest as they were; at most BlockVideoStore.
 func (d *BlockVideoDecoder) storeUpdate() {
-	var next []storeTile
-	var nextK [][16]byte
-	taken := map[int]bool{}
+	next, nextK := d.storeNext[:0], d.storeNextK[:0]
+	taken := d.storeTaken[:0]
+	for range d.store {
+		taken = append(taken, false)
+	}
 	tw := d.tilesW
 	for i, mode := range d.tiles.mode {
 		x0, y0 := (i%tw)*blockTile, (i/tw)*blockTile
@@ -2759,7 +2825,7 @@ func (d *BlockVideoDecoder) storeUpdate() {
 		nextK = append(nextK, k)
 	}
 	for i, mode := range d.tiles.mode {
-		if j := int(d.tiles.store[i]); mode == tileStore && !taken[j] && j < len(d.store) {
+		if j := int(d.tiles.store[i]); mode == tileStore && j < len(d.store) && !taken[j] {
 			taken[j] = true
 			next, nextK = append(next, d.store[j]), append(nextK, d.storeKinds[j])
 		}
@@ -2771,4 +2837,5 @@ func (d *BlockVideoDecoder) storeUpdate() {
 	}
 	n := min(len(next), BlockVideoStore)
 	d.store, d.storeKinds = append(d.store[:0], next[:n]...), append(d.storeKinds[:0], nextK[:n]...)
+	d.storeNext, d.storeNextK, d.storeTaken = next, nextK, taken
 }
