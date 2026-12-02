@@ -54,11 +54,11 @@ func eqRowsGo(y, co, cg, dst []byte, x0 int) {
 // eqRows converts the planes y, co, cg of space (equal luma) into RGBA dst.
 func eqRows(space byte, y, co, cg, dst []byte) { eqRowsSIMD(y, co, cg, dst) }
 
-// eqSource reports whether img is a picture the equal luma may code: RGB
-// in (not a camera's YCbCr).
+// eqSource reports whether img is a picture the equal luma may code (a
+// colour one).
 func eqSource(img image.Image) bool {
 	switch img.(type) {
-	case *image.YCbCr, *image.Gray, *image.Gray16:
+	case *image.Gray, *image.Gray16:
 		return false
 	}
 	return img != nil
@@ -69,6 +69,9 @@ func eqSource(img image.Image) bool {
 // Y, Cb, Cr: on photographs fewer cells are taken for text, Kodak and
 // GB82 q0 -6 to -7% bytes).
 func (e *Encoder) detLuma(p []byte) []byte {
+	if e.eqInput {
+		return p // the planes are equal luma already
+	}
 	if len(e.detY) == len(p) && len(p) > 0 && len(e.yPlane) > 0 && &p[0] == &e.yPlane[0] {
 		return e.detY
 	}
@@ -99,6 +102,10 @@ func eqRowPix(img image.Image, y, w int) []byte {
 
 // eqLumaOf writes img's equal luma into y (w x h).
 func eqLumaOf(img image.Image, y []byte, w, h int, parallel bool) {
+	if m, ok := img.(*image.YCbCr); ok {
+		yccEqPlanes(m, y, nil, nil, w, h, parallel)
+		return
+	}
 	if eqRowPix(img, 0, w) == nil {
 		rgb := rgbPlanes(img, w, h)
 		for i := range y {
@@ -119,6 +126,10 @@ func eqLumaOf(img image.Image, y []byte, w, h int, parallel bool) {
 
 // eqPlanesOf writes img's equal-luma planes into y, co, cg (w x h).
 func eqPlanesOf(img image.Image, y, co, cg []byte, w, h int, parallel bool) {
+	if m, ok := img.(*image.YCbCr); ok {
+		yccEqPlanes(m, y, co, cg, w, h, parallel)
+		return
+	}
 	if eqRowPix(img, 0, w) == nil {
 		rgb := rgbPlanes(img, w, h)
 		for i := range y {
@@ -136,4 +147,82 @@ func eqPlanesOf(img image.Image, y, co, cg []byte, w, h int, parallel bool) {
 			}
 		}
 	})
+}
+
+// Y, Cb, Cr and equal luma straight, without RGB (a camera's frames, JPEG
+// pictures; the decoder's planes handed out as Y, Cb, Cr): linear in 1/128
+// (lin3: out0 = in0 + (k0·u + k1·v + 64) >> 7, out1 and out2 = 128 + (k2·u
+// + k3·v + 64) >> 7 and (k4·u + k5·v + 64) >> 7, with u and v the inputs'
+// second and third less 128, each clamped).
+var (
+	yccToEq = [6]int16{61, 29, -113, 90, -79, -91} // Cb, Cr -> Y, Co, Cg
+	eqToYcc = [6]int16{24, 65, -86, -85, 74, -107} // Co, Cg -> Y, Cb, Cr
+)
+
+// lin3Go is lin3 from x0 on.
+func lin3Go(a, b, c, o0, o1, o2 []byte, k *[6]int16, x0 int) {
+	cl := func(v int) byte { return byte(max(0, min(255, v))) }
+	for x := x0; x < len(a); x++ {
+		u, v := int(b[x])-128, int(c[x])-128
+		o0[x] = cl(int(a[x]) + (int(k[0])*u+int(k[1])*v+64)>>7)
+		o1[x] = cl(128 + (int(k[2])*u+int(k[3])*v+64)>>7)
+		o2[x] = cl(128 + (int(k[4])*u+int(k[5])*v+64)>>7)
+	}
+}
+
+// yccEqPlanes writes img's (a YCbCr picture) equal-luma planes into y, co,
+// cg (w x h); y alone when co is nil.
+func yccEqPlanes(img *image.YCbCr, y, co, cg []byte, w, h int, parallel bool) {
+	parallelRows(parallel, w, h, func(y0, y1 int) {
+		var cb, cr, t1, t2 []byte
+		for r := y0; r < y1; r++ {
+			yo := img.YOffset(img.Rect.Min.X, img.Rect.Min.Y+r)
+			ys := img.Y[yo : yo+w]
+			cb, cr = chromaRow(img, r, w, cb, cr)
+			o0 := y[r*w : r*w+w]
+			if co == nil {
+				t1, t2 = grow(t1, w), grow(t2, w)
+				lin3(ys, cb, cr, o0, t1, t2, &yccToEq)
+				continue
+			}
+			lin3(ys, cb, cr, o0, co[r*w:r*w+w], cg[r*w:r*w+w], &yccToEq)
+		}
+	})
+}
+
+// chromaRow is row r of img's Cb and Cr at the luma's resolution (the
+// picture's own rows when 4:4:4, else repeated into cb, cr).
+func chromaRow(img *image.YCbCr, r, w int, cb, cr []byte) ([]byte, []byte) {
+	co := img.COffset(img.Rect.Min.X, img.Rect.Min.Y+r)
+	if img.SubsampleRatio == image.YCbCrSubsampleRatio444 {
+		return img.Cb[co : co+w], img.Cr[co : co+w]
+	}
+	cb, cr = grow(cb, w), grow(cr, w)
+	if (img.SubsampleRatio == image.YCbCrSubsampleRatio420 || img.SubsampleRatio == image.YCbCrSubsampleRatio422) && img.Rect.Min.X%2 == 0 {
+		// A column of two pixels a chroma sample: the row's samples each
+		// twice.
+		sb, sr := img.Cb[co:], img.Cr[co:]
+		for x := 0; x < w; x++ {
+			cb[x], cr[x] = sb[x>>1], sr[x>>1]
+		}
+		return cb, cr
+	}
+	for x := 0; x < w; x++ {
+		ci := img.COffset(img.Rect.Min.X+x, img.Rect.Min.Y+r)
+		cb[x], cr[x] = img.Cb[ci], img.Cr[ci]
+	}
+	return cb, cr
+}
+
+// eqAsYcc is equal-luma planes y, co, cg (the chroma rows cStride apart)
+// as Y, Cb, Cr (the decoder's buffers, chroma w a row).
+func (d *Decoder) eqAsYcc(y, co, cg []byte, cStride, w, h int) ([]byte, []byte, []byte) {
+	for k := range d.eqYcc {
+		d.eqYcc[k] = grow(d.eqYcc[k], w*h)
+	}
+	for r := 0; r < h; r++ {
+		lin3(y[r*w:r*w+w], co[r*cStride:r*cStride+w], cg[r*cStride:r*cStride+w],
+			d.eqYcc[0][r*w:r*w+w], d.eqYcc[1][r*w:r*w+w], d.eqYcc[2][r*w:r*w+w], &eqToYcc)
+	}
+	return d.eqYcc[0], d.eqYcc[1], d.eqYcc[2]
 }

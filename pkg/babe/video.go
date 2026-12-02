@@ -228,8 +228,10 @@ func newest(fs []videoFrame) (uint16, bool) {
 // error-split tree: LumaSplit; a quality under 100); Dec draws the planes
 // the reference is taken from and must be set as the decoder's.
 type SplitVideoEncoder struct {
-	Enc *Encoder
-	Dec *Decoder
+	eqFrame *image.YCbCr // the frame in equal luma (Encode)
+	out     [3][]byte    // the planes handed back as Y, Cb, Cr
+	Enc     *Encoder
+	Dec     *Decoder
 	// KeyEvery is the frames between keyframes (0: the first only).
 	KeyEvery int
 	// SkipUnchanged returns an empty payload for camera changes below the
@@ -407,9 +409,36 @@ func (v *SplitVideoEncoder) LastKey() bool { return v.lastKey }
 // Encode codes a frame at quality q (0-99) and returns it with the planes
 // the decoder will show. With SkipUnchanged, nil data means the previous
 // picture stays; no new video reference is created. The planes are the
-// coder's references: valid while it keeps the frame (videoKeep frames at
-// least), then their memory goes to the frames after.
+// coder's references as Y, Cb, Cr (it keeps them in equal luma), valid
+// until the next Encode.
 func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, cb, cr []byte, err error) {
+	// The frame in equal luma (colour_eq.go): every comparison below (the
+	// still picture, the refresh, the copies) and the coding on it; the
+	// planes handed back as Y, Cb, Cr.
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	if v.eqFrame == nil || v.eqFrame.Rect.Dx() != w || v.eqFrame.Rect.Dy() != h {
+		v.eqFrame = image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio444)
+	}
+	yccEqPlanes(frame, v.eqFrame.Y, v.eqFrame.Cb, v.eqFrame.Cr, w, h, false)
+	v.Enc.eqInput = true // its planes are equal luma already
+	data, y, cb, cr, err = v.encode(v.eqFrame, q)
+	v.Enc.eqInput = false
+	if y != nil && len(cb) == len(y) {
+		y, cb, cr = eqAsYccInto(&v.out, y, cb, cr)
+	}
+	return data, y, cb, cr, err
+}
+
+// eqAsYccInto is the equal-luma planes y, co, cg as Y, Cb, Cr in buf.
+func eqAsYccInto(buf *[3][]byte, y, co, cg []byte) ([]byte, []byte, []byte) {
+	for k := range buf {
+		buf[k] = grow(buf[k], len(y))
+	}
+	lin3(y, co, cg, buf[0], buf[1], buf[2], &eqToYcc)
+	return buf[0], buf[1], buf[2]
+}
+
+func (v *SplitVideoEncoder) encode(frame *image.YCbCr, q int) (data []byte, y, cb, cr []byte, err error) {
 	q = min(99, max(0, q))
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	refID := v.prev
@@ -712,6 +741,7 @@ func unpackDelta(data []byte, head func(uint16) ([videoHead]byte, []byte, bool))
 
 // SplitVideoDecoder decodes frames of video (SplitVideoEncoder's).
 type SplitVideoDecoder struct {
+	out  [3][]byte // the planes handed out as Y, Cb, Cr
 	Dec  *Decoder
 	ring videoRing
 }
@@ -749,7 +779,8 @@ func FrameID(data []byte) (uint16, bool) {
 }
 
 // Decode decodes a frame into its planes (as SplitVideoEncoder.Encode returned
-// them, and valid as long); ErrVideoNoRef when its reference is not here.
+// them, as Y, Cb, Cr: valid until the next Decode); ErrVideoNoRef when its
+// reference is not here.
 func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err error) {
 	id, ok := FrameID(data)
 	if !ok {
@@ -782,6 +813,9 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 	}
 	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, body)
 	cb, cr = shownChroma(v.Dec, y, cb, cr)
+	if v.Dec.bspChans[0] != nil && v.Dec.bspChans[0].eqLuma && len(cb) == len(y) {
+		y, cb, cr = eqAsYccInto(&v.out, y, cb, cr) // handed out as Y, Cb, Cr
+	}
 	return w, h, y, cb, cr, nil
 }
 

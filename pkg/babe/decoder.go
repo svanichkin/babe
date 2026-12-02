@@ -20,6 +20,7 @@ type decoderChannelScratch struct {
 // It is not safe for concurrent use. The returned *image.RGBA is reused and will
 // be overwritten on the next Decode call.
 type Decoder struct {
+	eqYcc [3][]byte // equal-luma planes handed out as Y, Cb, Cr (eqAsYcc)
 	// chatModels: block video's chat colours' models, carried from picture
 	// to picture (a keyframe starts them anew: BlockVideoDecoder).
 	chatModels *chatModels

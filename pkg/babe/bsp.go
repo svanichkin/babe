@@ -1586,11 +1586,7 @@ func (d *Decoder) DecodePlanes(data []byte) (w, h int, y, cb, cr []byte, err err
 	}
 	if err == nil && d.bspChans[0] != nil && d.bspChans[0].eqLuma && len(cb) == w*h {
 		// Equal luma: given as Y, Cb, Cr all the same.
-		for i := range y {
-			r, g, b := fromPlanes(d.bspChans[0].space, y[i], cb[i], cr[i])
-			v := rgbToYCbCr(r, g, b)
-			y[i], cb[i], cr[i] = byte(v.Y), byte(v.Cb), byte(v.Cr)
-		}
+		lin3(y, cb, cr, y, cb, cr, &eqToYcc)
 	}
 	return w, h, y, cb, cr, err
 }
@@ -1766,13 +1762,17 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 		if split {
 			d.addFilmGrainPlanes(d.bspChans[0], d.bspChans[1], d.bspChans[2], &d.bspChans[0].fg, color)
 		}
-		if d.yccWanted && !d.bspOverlays() && !eq {
-			// DecodeNative: the planes as they are.
+		if d.yccWanted && !d.bspOverlays() {
+			// DecodeNative: the planes as they are (equal luma as Y, Cb, Cr).
 			cb, cr := d.greyChroma(w*h), d.greyChroma(w*h)
 			if color {
 				cb, cr = d.chromaPlane(1)[:w*h], d.chromaPlane(2)[:w*h]
 			}
-			d.setYCCCells(d.bspChans[0].rec[:w*h], cb, cr, w, w, h)
+			ys := d.bspChans[0].rec[:w*h]
+			if eq && color {
+				ys, cb, cr = d.eqAsYcc(ys, cb, cr, w, w, h)
+			}
+			d.setYCCCells(ys, cb, cr, w, w, h)
 			return d.dst, nil
 		}
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
@@ -1829,9 +1829,14 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 				return d.bspChans[0].rec[y*w : (y+1)*w], out[2*y*w : 2*y*w+w], out[2*y*w+w : 2*y*w+2*w]
 			})
 		}
-		if d.yccWanted && !d.bspOverlays() && !eq {
+		if d.yccWanted && !d.bspOverlays() {
 			// DecodeNative: the luma plane and the filtered chroma (its rows
-			// Cb then Cr, 2w a row).
+			// Cb then Cr, 2w a row; equal luma as Y, Cb, Cr).
+			if eq {
+				ys, cb, cr := d.eqAsYcc(d.bspChans[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], 2*w, w, h)
+				d.setYCCCells(ys, cb, cr, w, w, h)
+				return d.dst, nil
+			}
 			d.setYCCCells(d.bspChans[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], 2*w, w, h)
 			return d.dst, nil
 		}
