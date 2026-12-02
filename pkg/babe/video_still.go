@@ -43,6 +43,17 @@ type splitStill struct {
 func splitDiff(frame *image.YCbCr, p *[3][]byte, w, x0, y0, x1, y1 int) int {
 	s := 0
 	n := x1 - x0
+	if len(p[1]) < len(p[0]) {
+		// Half resolution chroma (halfChromaAt): its pixel under each.
+		cw := (w + 1) / 2
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				ci, k := frame.COffset(x, y), (y>>1)*cw+x>>1
+				s += absInt(int(frame.Y[frame.YOffset(x, y)])-int(p[0][y*w+x])) + absInt(int(frame.Cb[ci])-int(p[1][k])) + absInt(int(frame.Cr[ci])-int(p[2][k]))
+			}
+		}
+		return s
+	}
 	for y := y0; y < y1; y++ {
 		i := y*w + x0
 		if frame.SubsampleRatio == image.YCbCrSubsampleRatio444 {

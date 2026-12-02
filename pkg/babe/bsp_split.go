@@ -329,6 +329,33 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 	return c.splitLeaf(x, y, cw, chh, depth, index, sib)
 }
 
+// halfCopyRow fills rec with the reference row at (sx, sy) moved by a
+// further half pixel where frac is 1 (the rounded mean of the two or four
+// pixels); inside: the row's pixels and the next column are within.
+func halfCopyRow(rec, ref []byte, w, h, sx, sy int, frac [2]int, inside bool) {
+	sy1 := sy + frac[1]
+	if inside && sy >= 0 && sy1 < h {
+		a := ref[sy*w+sx : sy*w+sx+len(rec)+frac[0]]
+		b := ref[sy1*w+sx : sy1*w+sx+len(rec)+frac[0]]
+		switch {
+		case frac[1] == 0:
+			avgRow(rec, a[:len(rec)], a[1:])
+		case frac[0] == 0:
+			avgRow(rec, a, b)
+		default:
+			for i := range rec {
+				rec[i] = byte((int(a[i]) + int(a[i+1]) + int(b[i]) + int(b[i+1]) + 2) >> 2)
+			}
+		}
+		return
+	}
+	for i := range rec {
+		x := sx + i
+		v := int(refAt(ref, w, h, x, sy)) + int(refAt(ref, w, h, x+frac[0], sy)) + int(refAt(ref, w, h, x, sy1)) + int(refAt(ref, w, h, x+frac[0], sy1))
+		rec[i] = byte((v + 2) >> 2)
+	}
+}
+
 // copyOK reports whether every channel of the tree has a reference.
 func (c *bspCoder) copyOK() bool {
 	for _, j := range c.joint {
@@ -351,6 +378,12 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 		sizes[i], ones[i] = s, 1
 	}
 	copyIn := func(ch *bspChannel, off int) {
+		x, y, w, h := x, y, w, h
+		if ch.sub != 0 {
+			if x, y, w, h = ch.own(x, y, w, h); w <= 0 || h <= 0 {
+				return
+			}
+		}
 		id := uint32(1 + y*ch.w + x)
 		for i := range tw {
 			ids[i] = id
@@ -364,9 +397,14 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 			}
 			made = c.quarter.block(ch.ref, ch.w, ch.h, x, y, w, h, mv)
 		}
-		if made {
+		var frac [2]int // half resolution: a half pixel's shift each way
+		switch {
+		case made:
 			mv = [2]int{mv[0] >> 2, mv[1] >> 2}
-		} else {
+		case ch.sub != 0:
+			m := ch.subMV(mv)
+			mv, frac = [2]int{m[0] >> 1, m[1] >> 1}, [2]int{m[0] & 1, m[1] & 1}
+		default:
 			ref, mv = ch.shifted(mv)
 		}
 		ch.sourceMV[id-1] = [3]int16{int16(mv[0]), int16(mv[1]), int16(off)}
@@ -379,6 +417,8 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 			rec := ch.rec[o : o+w]
 			if made {
 				copy(rec, c.quarter.out[(py-y)*64:])
+			} else if frac != [2]int{} {
+				halfCopyRow(rec, ref, ch.w, ch.h, x+mv[0], py+mv[1], frac, inside && sx+w+frac[0] <= ch.w)
 			} else if sy := py + mv[1]; inside && sy >= 0 && sy < ch.h {
 				copy(rec, ref[sy*ch.w+sx:sy*ch.w+sx+w])
 			} else {
@@ -620,6 +660,14 @@ type bspJoint struct {
 	blocks      []bspBlock // decoded leaves, in band order
 }
 
+// addBlock keeps the decoded leaf (x, y, w, h) of the luma with level v as
+// the channel holds it (none at half resolution where it holds no pixel).
+func (j *bspJoint) addBlock(x, y, w, h int, v byte) {
+	if x, y, w, h = j.ch.own(x, y, w, h); w > 0 && h > 0 {
+		j.blocks = append(j.blocks, bspBlock{x: int32(x), y: int32(y), w: uint8(w), h: uint8(h), v: v})
+	}
+}
+
 // leafPredict predicts a leaf's level index in ch from the decoded pixels
 // along its top and left edges: with both, the median of the top mean, the
 // left mean and their planar extrapolation through the corner pixel (as in
@@ -629,6 +677,30 @@ func (c *bspCoder) leafPredict(ch *bspChannel, x, y, w, h, last int) int {
 	near := func(v int) int { return int(lv.near[max(0, min(255, v))]) }
 	top, left := c.avail(x, y-1), c.avail(x-1, y)
 	ts, ls := 0, 0
+	if ch.sub != 0 {
+		// Half resolution: the pixels under the luma's neighbours.
+		if top {
+			for px := x; px < x+w; px++ {
+				ts += int(ch.rec[ch.at(px, y-1)])
+			}
+		}
+		if left {
+			for py := y; py < y+h; py++ {
+				ls += int(ch.rec[ch.at(x-1, py)])
+			}
+		}
+		switch {
+		case top && left:
+			t, l := (ts+w/2)/w, (ls+h/2)/h
+			g := t + l - int(ch.rec[ch.at(x-1, y-1)])
+			return near(max(0, min(255, max(min(t, l), min(max(t, l), g)))))
+		case top:
+			return near((ts + w/2) / w)
+		case left:
+			return near((ls + h/2) / h)
+		}
+		return last
+	}
 	if top {
 		for _, v := range ch.rec[(y-1)*ch.w+x : (y-1)*ch.w+x+w] {
 			ts += int(v)
@@ -658,6 +730,22 @@ func (c *bspCoder) leafPredict(ch *bspChannel, x, y, w, h, last int) int {
 // -46.8% with the neighbours' alone (luma only: -48.3%); the reference's
 // alone -46.8%, a quarter of it -47.9%, three quarters -47.3%.
 func temporalPredict(ch *bspChannel, x, y, w, h, pred int) int {
+	if ch.sub != 0 {
+		// Half resolution: the reference's pixels the block holds (the
+		// one under its corner when none).
+		bx, by, bw, bh := ch.own(x, y, w, h)
+		if bw <= 0 || bh <= 0 {
+			bx, by, bw, bh = x>>1, y>>1, 1, 1
+		}
+		var s int64
+		for py := by; py < by+bh; py++ {
+			for _, v := range ch.ref[py*ch.w+bx : py*ch.w+bx+bw] {
+				s += int64(v)
+			}
+		}
+		m := int(ch.lv.near[(s+int64(bw*bh)/2)/int64(bw*bh)])
+		return (pred + m + 1) / 2
+	}
 	return (pred + leafMean(ch, ch.ref, x, y, w, h) + 1) / 2
 }
 
@@ -665,8 +753,12 @@ func temporalPredict(ch *bspChannel, x, y, w, h, pred int) int {
 func leafMean(ch *bspChannel, src []byte, x, y, w, h int) int {
 	lv := &ch.lv
 	var s int64
+	W := ch.w
+	if ch.sub != 0 {
+		W = ch.lw // the source at the luma's resolution
+	}
 	for py := y; py < y+h; py++ {
-		for _, v := range src[py*ch.w+x : py*ch.w+x+w] {
+		for _, v := range src[py*W+x : py*W+x+w] {
 			s += int64(v)
 		}
 	}
@@ -676,6 +768,9 @@ func leafMean(ch *bspChannel, src []byte, x, y, w, h int) int {
 // fillLeaf draws a decoded leaf into ch.
 func fillLeaf(ch *bspChannel, x, y, w, h, depth int, v byte) {
 	s := uint8(depth + 1)
+	if ch.sub != 0 {
+		x, y, w, h = ch.own(x, y, w, h)
+	}
 	for py := y; py < y+h; py++ {
 		row := ch.rec[py*ch.w+x : py*ch.w+x+w]
 		size := ch.size[py*ch.w+x : py*ch.w+x+w]
@@ -810,7 +905,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 			ji := c.inh[n]
 			got[n+1] = ji
 			if c.sc.d != nil {
-				j.blocks = append(j.blocks, bspBlock{x: int32(x), y: int32(y), w: uint8(w), h: uint8(h), v: jl.lvl[ji]})
+				j.addBlock(x, y, w, h, jl.lvl[ji])
 			}
 			fillLeaf(j.ch, x, y, w, h, depth, jl.lvl[ji])
 			continue
@@ -863,7 +958,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 		got[n+1] = ji
 		j.lastIdx = ji
 		if c.sc.d != nil {
-			j.blocks = append(j.blocks, bspBlock{x: int32(x), y: int32(y), w: uint8(w), h: uint8(h), v: jl.lvl[ji]})
+			j.addBlock(x, y, w, h, jl.lvl[ji])
 		}
 		fillLeaf(j.ch, x, y, w, h, depth, jl.lvl[ji])
 	}
@@ -1688,7 +1783,11 @@ func (c *bspCoder) cflPredict(cc *bspChannel, x, y, w, h, base, dy int) int {
 	ch := c.ch
 	var n, sy, sc, syy, syc float64
 	add := func(i int) {
-		yv, cv := float64(ch.rec[i]), float64(cc.rec[i])
+		ci := i
+		if cc.sub != 0 {
+			ci = cc.at(i%ch.w, i/ch.w)
+		}
+		yv, cv := float64(ch.rec[i]), float64(cc.rec[ci])
 		n++
 		sy += yv
 		sc += cv

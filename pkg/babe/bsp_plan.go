@@ -640,6 +640,9 @@ func (c *bspCoder) buildCopyStats(tx, ty int) {
 		src, ref := c.src, c.ch.ref
 		if p > 0 {
 			src, ref = c.joint[p-1].src, c.joint[p-1].ch.ref
+			if j := c.joint[p-1].ch; j.sub != 0 {
+				ref = j.refUp
+			}
 		}
 		copyTable(&c.copySat[p], src, ref, c.ch.w, c.ch.h, tx, ty, [2]int{})
 	}
@@ -916,6 +919,12 @@ func (c *bspCoder) buildCopyStatsMV(m, tx, ty int, mv [2]int) {
 			src, ch = c.joint[p-1].src, c.joint[p-1].ch
 		}
 		ref, whole := ch.shifted(mv)
+		if ch.sub != 0 {
+			// The copy moves the half resolution chroma by half the
+			// luma's whole pixels (in half pixels): at the luma's size
+			// as those.
+			ref, whole = ch.refUp, ch.subMV(mv)
+		}
 		copyTable(&c.copySatMV[m][p], src, ref, c.ch.w, c.ch.h, tx, ty, whole)
 	}
 }

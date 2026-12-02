@@ -488,7 +488,11 @@ func (d *Decoder) addFilmGrainPlanes(ch, cb, cr *bspChannel, fg *filmGrain, colo
 	d.addFilmGrainRows(ch, fg, color, 1, func(y int) (yr, cbr, crr []byte) {
 		yr = ch.rec[y*w : y*w+w]
 		if color {
-			cbr, crr = cb.rec[y*w:y*w+w], cr.rec[y*w:y*w+w]
+			cp, rp := cb.rec, cr.rec
+			if cb.sub != 0 {
+				cp, rp = cb.out, cr.out // drawn at the luma's resolution
+			}
+			cbr, crr = cp[y*w:y*w+w], rp[y*w:y*w+w]
 		}
 		return
 	})

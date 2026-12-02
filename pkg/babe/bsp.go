@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
+	"math/bits"
 	"sync"
 )
 
@@ -137,6 +138,108 @@ type bspChannel struct {
 	copyID   []uint32    // the copy each pixel is of (its corner, 1+y*w+x; 0: none)
 	copyMV   [][3]int8   // CopyLog: a copy's shift and offset, at its corner
 	sourceMV [][3]int16  // copied pixels' source displacement and luma offset
+	// Joint chroma at half resolution (sub 1): the channel holds a pixel
+	// for each 2x2 of the luma, at its even corner (own, at); full is the
+	// plane at the luma's resolution (the block layer's cells, then the
+	// drawn picture: out), refUp the reference repeated to it (encoder).
+	sub       uint
+	lw, lh    int // the luma's size
+	full, out []byte
+	refUp     []byte
+}
+
+// own is the part of the luma's block (x, y, w, h) the channel holds:
+// all of it, or at half resolution the pixels whose luma's even corner is
+// inside (none for a block of a side of 1 at an odd place).
+func (ch *bspChannel) own(x, y, w, h int) (int, int, int, int) {
+	if ch.sub == 0 {
+		return x, y, w, h
+	}
+	x0, y0 := (x+1)>>1, (y+1)>>1
+	return x0, y0, (x+w+1)>>1 - x0, (y+h+1)>>1 - y0
+}
+
+// at is the index of the channel's pixel under the luma's pixel (x, y).
+func (ch *bspChannel) at(x, y int) int {
+	return (y>>ch.sub)*ch.w + x>>ch.sub
+}
+
+// subMV is a copy's shift in whole pixels of the luma (from quarter pixels
+// with half): a half resolution channel moves by its half, in half pixels.
+func (ch *bspChannel) subMV(mv [2]int) [2]int {
+	if ch.half != nil {
+		return [2]int{(mv[0] + 2) >> 2, (mv[1] + 2) >> 2}
+	}
+	return mv
+}
+
+// setSub sizes ch for joint chroma at half resolution of a w x h luma (or
+// not, sub false: as newBSPChannel left it).
+func (ch *bspChannel) setSub(sub bool, w, h int) {
+	ch.sub, ch.lw, ch.lh = 0, w, h
+	if sub {
+		ch.sub = 1
+	}
+}
+
+// chromaDims is the size of a joint chroma plane of a w x h image, at
+// half resolution or not.
+func chromaDims(w, h int, half bool) (int, int) {
+	if half {
+		return (w + 1) / 2, (h + 1) / 2
+	}
+	return w, h
+}
+
+// halfChromaAt reports whether the joint chroma of an image whose Cb level
+// step is gstep is coded at half resolution: coarse chroma only
+// (bspHalfChromaStep, q25 and below), finer chroma's detail (high
+// qualities, screens' coloured lines) does not fit it.
+func halfChromaAt(gstep int) bool { return gstep >= bspHalfChromaStep }
+
+// bspHalfChromaStep is the least Cb level step coded at half resolution.
+const bspHalfChromaStep = 2
+
+// halfChromaFor is halfChromaAt for an image coded against the
+// reference refCb (Cb; nil: none) of a w x h frame: a video frame keeps its
+// reference's resolution (a refresh's raised quality would otherwise turn
+// it to full and back, blurring the chroma each time), a key frame takes
+// its step's.
+func halfChromaFor(gstep int, refCb []byte, w, h int) bool {
+	switch cw, ch := chromaDims(w, h, true); len(refCb) {
+	case w * h:
+		return false
+	case cw * ch:
+		return true
+	}
+	return halfChromaAt(gstep) // none (or of another frame's size)
+}
+
+// downCells puts the block cells' chroma of full (the luma's size, w x h)
+// into the half resolution rec (cw wide): each 2x2's mean.
+func downCells(rec, full []byte, cells []uint64, w, h, cw int) {
+	tilesX := (w + bspTile - 1) / bspTile
+	const n = bspTile / bspHybridSide
+	for t, m := range cells {
+		tx, ty := (t%tilesX)*bspTile, (t/tilesX)*bspTile
+		for ; m != 0; m &= m - 1 {
+			c := bits.TrailingZeros64(m)
+			x, y := tx+(c%n)*bspHybridSide, ty+(c/n)*bspHybridSide
+			x1, y1 := min(w, x+bspHybridSide), min(h, y+bspHybridSide)
+			for yy := y; yy < y1; yy += 2 {
+				for xx := x; xx < x1; xx += 2 {
+					s, k := 0, 0
+					for dy := 0; dy < 2 && yy+dy < y1; dy++ {
+						for dx := 0; dx < 2 && xx+dx < x1; dx++ {
+							s += int(full[(yy+dy)*w+xx+dx])
+							k++
+						}
+					}
+					rec[(yy>>1)*cw+xx>>1] = byte((s + k/2) / k)
+				}
+			}
+		}
+	}
 }
 
 // startFrame sets the channel's reference for the frame (nil: a picture
@@ -1235,6 +1338,7 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 			step = gstep // filled blocks use the finer step
 		}
 		chans[c] = newBSPChannel(w, h, step, gstep, chans[c])
+		chans[c].setSub(false, w, h)
 		if c < 3 && pals[c] != nil {
 			chans[c].lv = *pals[c]
 		}
@@ -1245,7 +1349,14 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 			if gstep < 1 || gstep > 128 {
 				return 0, 0, false, fmt.Errorf("bsp: invalid step")
 			}
-			chans[k] = newBSPChannel(w, h, gstep, gstep, chans[k])
+			var refCb []byte
+			if len(refs) > 1 {
+				refCb = refs[1]
+			}
+			half := halfChromaFor(int(data[17]), refCb, w, h)
+			cw, chh := chromaDims(w, h, half)
+			chans[k] = newBSPChannel(cw, chh, gstep, gstep, chans[k])
+			chans[k].setSub(half, w, h)
 			if pals[k] != nil {
 				chans[k].lv = *pals[k]
 			}
@@ -1265,10 +1376,19 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 		}
 		for k := range recs {
 			recs[k] = chans[k].rec
+			if chans[k].sub != 0 {
+				chans[k].full = grow(chans[k].full, w*h)
+				recs[k] = chans[k].full
+			}
 		}
 		chans[0].ccRGB = [3][]byte{}
 		if masks, err = decodeHybridLayerRGB(hybData, recs, w, h, parallel, &chans[0].ccRGB, nil); err != nil {
 			return 0, 0, false, err
+		}
+		for k := 1; k < len(recs); k++ {
+			if ch := chans[k]; ch.sub != 0 {
+				downCells(ch.rec, ch.full, masks, w, h, ch.w)
+			}
 		}
 		chans[0].hybData, chans[0].hybPlanes = hybData, len(recs)
 	}
@@ -1293,13 +1413,14 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 			continue
 		}
 		var ref []byte
+		n := chans[c].w * chans[c].h
 		if c < len(refs) && refs[c] != nil {
-			if len(refs[c]) < w*h {
-				return 0, 0, false, fmt.Errorf("bsp: the reference is %d pixels, the frame %d", len(refs[c]), w*h)
+			if len(refs[c]) < n {
+				return 0, 0, false, fmt.Errorf("bsp: the reference is %d pixels, the plane %d", len(refs[c]), n)
 			}
 			ref = refs[c]
 		}
-		chans[c].startFrame(ref, w*h, half, c == 1 || c == 2)
+		chans[c].startFrame(ref, n, half, c == 1 || c == 2)
 	}
 	errs := make([]error, nstreams)
 	coders := make([]*bspCoder, nstreams)
@@ -1453,7 +1574,11 @@ func (d *Decoder) decodeBSP(data []byte) (*image.RGBA, error) {
 // film grain, curves): what a video coder keeps as its reference
 // (cmd/babecam). Without colour Cb and Cr are 128.
 func (d *Decoder) DecodePlanes(data []byte) (w, h int, y, cb, cr []byte, err error) {
-	return d.decodePlanes(data, func(n int) []byte { return make([]byte, n) })
+	w, h, y, cb, cr, err = d.decodePlanes(data, func(n int) []byte { return make([]byte, n) })
+	if err == nil && len(cb) != w*h {
+		cb, cr = append([]byte(nil), d.chromaPlane(1)[:w*h]...), append([]byte(nil), d.chromaPlane(2)[:w*h]...)
+	}
+	return w, h, y, cb, cr, err
 }
 
 // decodePlanes is DecodePlanes, the planes in buf's slices (of n bytes).
@@ -1469,10 +1594,16 @@ func (d *Decoder) decodePlanes(data []byte, buf func(n int) []byte) (w, h int, y
 	d.drawn = drawnPlanes{data: data, w: w, h: h, color: color, crv: crvRef, ok: true}
 	y = buf(w * h)
 	copy(y, d.bspChans[0].rec[:w*h])
-	cb, cr = buf(w*h), buf(w*h)
+	// The chroma as the channels hold it (a video's references): at half
+	// resolution, joint (DecodePlanes draws it up).
+	n := w * h
 	if color {
-		copy(cb, d.bspChans[1].rec[:w*h])
-		copy(cr, d.bspChans[2].rec[:w*h])
+		n = d.bspChans[1].w * d.bspChans[1].h
+	}
+	cb, cr = buf(n), buf(n)
+	if color {
+		copy(cb, d.bspChans[1].rec[:n])
+		copy(cr, d.bspChans[2].rec[:n])
 	} else {
 		for i := range cb {
 			cb[i], cr[i] = 128, 128
@@ -1515,8 +1646,13 @@ func (d *Decoder) bspDraw(data []byte) (w, h int, color bool, crvRef *crvPlanes,
 	if c := d.bspChans[0].curves; c != nil && !d.GlyphsOnly {
 		crvRef = &crvPlanes{}
 		for k, dst := range []*[]byte{&crvRef.y, &crvRef.cb, &crvRef.cr} {
-			if k == 0 || color {
-				d.crvRef[k] = append(d.crvRef[k][:0], d.bspChans[k].rec[:w*h]...)
+			if ch := d.bspChans[k]; k == 0 || color {
+				if ch.sub != 0 {
+					d.crvRef[k] = grow(d.crvRef[k], w*h)
+					upChroma(d.crvRef[k], ch.rec, w, h, ch.w, ch.h, d.Parallel)
+				} else {
+					d.crvRef[k] = append(d.crvRef[k][:0], ch.rec[:w*h]...)
+				}
 				*dst = d.crvRef[k]
 			}
 		}
@@ -1534,10 +1670,13 @@ func (d *Decoder) bspDraw(data []byte) (w, h int, color bool, crvRef *crvPlanes,
 				if d.ChromaBlur > 0 {
 					r = d.ChromaBlur
 				}
+				ch := d.bspChans[c]
+				if ch.sub != 0 {
+					r = (r + 1) / 2 // its pixels twice as large
+				}
 				if r > 0 {
-					ch := d.bspChans[c]
 					var keep []byte
-					if ch.ccCells && d.bspChans[0].cells != nil {
+					if ch.ccCells && d.bspChans[0].cells != nil && ch.sub == 0 {
 						// Our coder's cells are exact: their chroma stays.
 						keep = append([]byte(nil), ch.rec[:ch.w*ch.h]...)
 					}
@@ -1563,8 +1702,8 @@ func (d *Decoder) bspDraw(data []byte) (w, h int, color bool, crvRef *crvPlanes,
 	// blur above must not move them, or a still picture would blur frame
 	// after frame.
 	for c := 0; c < 3; c++ {
-		if ch := d.bspChans[c]; ch != nil && ch.ref != nil && len(ch.copied) >= w*h && (c == 0 || color) {
-			for i, m := range ch.copied[:w*h] {
+		if ch := d.bspChans[c]; ch != nil && ch.ref != nil && len(ch.copied) >= ch.w*ch.h && (c == 0 || color) {
+			for i, m := range ch.copied[:ch.w*ch.h] {
 				if m != 0 {
 					ch.rec[i] = ch.copyVal[i]
 				}
@@ -1574,7 +1713,26 @@ func (d *Decoder) bspDraw(data []byte) (w, h int, color bool, crvRef *crvPlanes,
 			}
 		}
 	}
+	// Joint chroma at half resolution: drawn up to the picture's, the
+	// block cells' own chroma pasted back.
+	for c := 1; c <= 2 && color; c++ {
+		if ch := d.bspChans[c]; ch != nil && ch.sub != 0 {
+			ch.out = grow(ch.out, w*h)
+			upChroma(ch.out, ch.rec, w, h, ch.w, ch.h, d.Parallel)
+			if cells := d.bspChans[0].cells; cells != nil && len(ch.full) >= w*h {
+				keepCells(ch.out, ch.full, cells, w, h)
+			}
+		}
+	}
 	return w, h, color, crvRef, nil
+}
+
+// chromaPlane is chroma plane k as drawn, at the picture's resolution.
+func (d *Decoder) chromaPlane(k int) []byte {
+	if ch := d.bspChans[k]; ch.sub != 0 {
+		return ch.out
+	}
+	return d.bspChans[k].rec
 }
 
 // bspRGB is the RGB stages of decoding a drawn BSP1 image.
@@ -1597,7 +1755,7 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 			// DecodeNative: the planes as they are.
 			cb, cr := d.greyChroma(w*h), d.greyChroma(w*h)
 			if color {
-				cb, cr = d.bspChans[1].rec[:w*h], d.bspChans[2].rec[:w*h]
+				cb, cr = d.chromaPlane(1)[:w*h], d.chromaPlane(2)[:w*h]
 			}
 			d.setYCCCells(d.bspChans[0].rec[:w*h], cb, cr, w, w, h)
 			return d.dst, nil
@@ -1613,7 +1771,7 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 					}
 					continue
 				}
-				ycc2rgba(ys, d.bspChans[1].rec[y*w:(y+1)*w], d.bspChans[2].rec[y*w:(y+1)*w], row)
+				ycc2rgba(ys, d.chromaPlane(1)[y*w:(y+1)*w], d.chromaPlane(2)[y*w:(y+1)*w], row)
 			}
 		})
 		if c := d.bspChans[0].curves; c != nil && !d.GlyphsOnly {
@@ -1633,7 +1791,7 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			// Guided chroma implies colour.
-			planes2rgba(d.bspChans[0].rec[y*w:(y+1)*w], d.bspChans[1].rec[y*w:(y+1)*w], d.bspChans[2].rec[y*w:(y+1)*w], pix[y*stride:y*stride+w*4])
+			planes2rgba(d.bspChans[0].rec[y*w:(y+1)*w], d.chromaPlane(1)[y*w:(y+1)*w], d.chromaPlane(2)[y*w:(y+1)*w], pix[y*stride:y*stride+w*4])
 		}
 	})
 	if d.GlyphsOnly {
@@ -1642,7 +1800,7 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 	out := d.guidedChromaOut(pix, stride, w, h)
 	if out != nil && d.bspChans[0].cells != nil {
 		// The block cells' chroma is coded per pixel: as decoded.
-		keepCellChroma(out, d.bspChans[1].rec, d.bspChans[2].rec, d.bspChans[0].cells, w, h)
+		keepCellChroma(out, d.chromaPlane(1), d.chromaPlane(2), d.bspChans[0].cells, w, h)
 	}
 	grain := split && d.bspChans[0].fg.on && bspFilmGrain > 0 && !d.NoGrain
 	if out != nil && (!grain || color) {

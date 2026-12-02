@@ -430,6 +430,7 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 		k := c % 3
 		p := params(c)
 		chans[c] = newBSPChannel(w, h, p.step, p.gstep, e.bspChans[c])
+		chans[c].setSub(false, w, h)
 		e.bspChans[c] = chans[c]
 		e.setRef(chans[c], c, w, h)
 		if c < 3 && pals[c] != nil {
@@ -453,7 +454,10 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 			// Joint chroma: Cb and Cr are coded in the luma tree.
 			for k := 1; k <= 2; k++ {
 				pk := params(k)
-				chans[k] = newBSPChannel(w, h, pk.step, pk.gstep, e.bspChans[k])
+				half := halfChromaFor(params(1).gstep, e.Ref[1], w, h)
+				cw, chh := chromaDims(w, h, half)
+				chans[k] = newBSPChannel(cw, chh, pk.step, pk.gstep, e.bspChans[k])
+				chans[k].setSub(half, w, h)
 				e.bspChans[k] = chans[k]
 				e.setRef(chans[k], k, w, h)
 				if pals[k] != nil {
@@ -554,7 +558,17 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 		pl := &crvPlanes{y: e.bspRec[0].rec[:w*h]}
 		if color {
 			cb, cr = e.cbPlane[:w*h], e.crPlane[:w*h]
-			pl.cb, pl.cr = e.bspRec[1].rec[:w*h], e.bspRec[2].rec[:w*h]
+			if ch := e.bspRec[1]; ch.sub == 0 {
+				pl.cb, pl.cr = ch.rec[:w*h], e.bspRec[2].rec[:w*h]
+			} else {
+				// Half resolution chroma: drawn up as the decoder does.
+				up := func(c *bspChannel) []byte {
+					b := make([]byte, w*h)
+					upChroma(b, c.rec, w, h, c.w, c.h, e.Parallel)
+					return b
+				}
+				pl.cb, pl.cr = up(ch), up(e.bspRec[2])
+			}
 		}
 		var pix []byte
 		stride := 0
@@ -747,6 +761,10 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			}
 			for k, c := range chs {
 				recs[k] = c.rec
+				if c.sub != 0 {
+					c.full = grow(c.full, w*h)
+					recs[k] = c.full
+				}
 			}
 			if screenCC {
 				if len(recs) == 3 && e.srcImg != nil {
@@ -764,6 +782,11 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			}
 			if e.PalTest {
 				reportPalTest(masks, recs, planes, w, h, len(e.bspHyb))
+			}
+			for _, c := range chs[1:] {
+				if c.sub != 0 {
+					downCells(c.rec, c.full, masks, w, h, c.w)
+				}
 			}
 		}
 	}
@@ -1025,10 +1048,21 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 // (Encoder.Ref; the detail layer, slot 3, has none).
 func (e *Encoder) setRef(ch *bspChannel, c, w, h int) {
 	var ref []byte
-	if c < 3 && len(e.Ref[c]) >= w*h {
+	n := ch.w * ch.h
+	if c < 3 && len(e.Ref[c]) >= n {
 		ref = e.Ref[c]
 	}
-	ch.startFrame(ref, w*h, e.refHalf, c == 1 || c == 2)
+	ch.startFrame(ref, n, e.refHalf, c == 1 || c == 2)
+	if ref != nil && ch.sub != 0 {
+		// The planning compares the source with it at the luma's size.
+		ch.refUp = grow(ch.refUp, w*h)
+		for y := 0; y < h; y++ {
+			r, row := ref[(y>>1)*ch.w:], ch.refUp[y*w:y*w+w]
+			for x := range row {
+				row[x] = r[x>>1]
+			}
+		}
+	}
 	ch.copyOnly = nil
 	if ref != nil {
 		ch.copyOnly = e.CopyOnly

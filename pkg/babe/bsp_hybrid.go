@@ -1055,19 +1055,19 @@ func (c *bspCoder) blockCell(x, y, depth int) error {
 // block layer, as a leaf at depth and returns the level nearest its mean;
 // the decoder also keeps it as a block drawn as decoded.
 func pasteCell(ch *bspChannel, x, y, depth int, blocks *[]bspBlock, dec bool) int {
-	const s = bspHybridSide
+	x, y, sw, sh := ch.own(x, y, bspHybridSide, bspHybridSide)
 	sz := uint8(depth + 1)
 	sum := 0
-	for py := y; py < y+s; py++ {
+	for py := y; py < y+sh; py++ {
 		o := py*ch.w + x
-		for i, v := range ch.rec[o : o+s] {
+		for i, v := range ch.rec[o : o+sw] {
 			sum += int(v)
 			ch.size[o+i] = sz
 		}
 	}
-	mean := byte((sum + s*s/2) / (s * s))
+	mean := byte((sum + sw*sh/2) / (sw * sh))
 	if dec {
-		*blocks = append(*blocks, bspBlock{x: int32(x), y: int32(y), w: s, h: s, v: mean, btc: true})
+		*blocks = append(*blocks, bspBlock{x: int32(x), y: int32(y), w: uint8(sw), h: uint8(sh), v: mean, btc: true})
 	}
 	return int(ch.lv.near[mean])
 }
