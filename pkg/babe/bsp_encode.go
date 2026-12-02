@@ -284,6 +284,8 @@ func (s *bspSearch) emit(x, y, lev, ix, iy int, out []bspToken) []bspToken {
 
 // encodeBSP encodes the extracted planes as BSP1.
 func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
+	// A photograph's planes are equal luma (encode; colour_eq.go).
+	e.eqLuma = e.eqPre && color
 	if e.Blend {
 		defer e.applyBlend(quality)()
 		if quality >= 100 {
@@ -312,7 +314,7 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 			denoisePlane(p, w, h, e.Denoise*noiseSigma(p, sm), e.Parallel)
 		}
 	}
-	if (e.blendCurves || e.blendGrain) && e.isScreen(e.yPlane[:w*h], w, h) {
+	if (e.blendCurves || e.blendGrain) && e.isScreen(e.detLuma(e.yPlane[:w*h]), w, h) {
 		// The blend's curves and grain: none on screen content.
 		if e.blendCurves {
 			e.Curves = 0
@@ -517,9 +519,10 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 		out := append([]byte(nil), head...)
 		statSection("header", bspHeaderSize)
 		statSection("palettes", len(palBytes))
-		// The low bit of the block layer's length: edge curves follow it.
+		// The block layer's length, then two bits: the planes are equal
+		// luma (colour_eq.go), edge curves follow it.
 		n0 := len(out)
-		out = binary.AppendUvarint(out, uint64(len(e.bspHyb))<<1|uint64(b2i(crv != nil)))
+		out = binary.AppendUvarint(out, uint64(len(e.bspHyb))<<2|uint64(e.spaceOf())<<1|uint64(b2i(crv != nil)))
 		statSection("lengths", len(out)-n0)
 		out = append(out, e.bspHyb...)
 		if len(e.bspHyb) > 0 {
@@ -632,7 +635,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 		if lvl <= 0 || lvl > 4 {
 			lvl = 4
 		}
-		curveMasks = curveCellMasks(lvl, e.CurveOuter, plane, w, h)
+		curveMasks = curveCellMasks(lvl, e.CurveOuter, e.detLuma(plane), w, h)
 	}
 	// Hybrid: the noisy cells are coded first, by the block mode itself;
 	// the tree pastes them.
@@ -667,7 +670,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			// Labelling: no cells.
 		} else if useNN {
 			var err error
-			m, err = e.neuralTextCells(plane, w, h)
+			m, err = e.neuralTextCells(e.detLuma(plane), w, h)
 			if err != nil {
 				return nil, bands, err
 			}
@@ -693,7 +696,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 				hq = e.hybridQ
 			}
 			hf := e.hybridHF
-			if e.blendScreen && hq >= blendScreenQS && e.isScreen(plane, w, h) {
+			if e.blendScreen && hq >= blendScreenQS && e.isScreen(e.detLuma(plane), w, h) {
 				// The blend's cells start at blendTop, on screen content at
 				// blendScreenQS.
 				hf[3] = blendScreenQS
@@ -701,11 +704,11 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			// Our cell colour coder over all cells: -screen, or the blend's
 			// screen content from blendScreenCC on.
 			screenTol = e.ScreenTol - 1
-			if screenTol < 0 && e.blendScreen && hq >= blendScreenCC && e.isScreen(plane, w, h) {
+			if screenTol < 0 && e.blendScreen && hq >= blendScreenCC && e.isScreen(e.detLuma(plane), w, h) {
 				t := blendScreenTol(hq)
 				screenTol = t | t<<8
 			}
-			screenCC = screenTol >= 0 && e.isScreen(plane, w, h)
+			screenCC = screenTol >= 0 && e.isScreen(e.detLuma(plane), w, h)
 			if screenCC {
 				// The screen-like tiles; photo-like ones stay with the tree.
 				if screenTol == 0 {
@@ -713,9 +716,9 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 					m = allCells(w, h)
 				} else {
 					if e.Segment {
-						m = e.cells(plane, w, h).segment()
+						m = e.cells(e.detLuma(plane), w, h).segment()
 					} else {
-						m = e.cells(plane, w, h).tiles(screenTileFlat, screenTileFew)
+						m = e.cells(e.detLuma(plane), w, h).tiles(screenTileFlat, screenTileFew)
 					}
 				}
 			} else if qs, sp := hf[3], e.HybridShare; sp != 0 && hf[2] > 0 {
@@ -730,7 +733,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 		}
 		if e.CurveCells > 0 {
 			// The cells the edge curves pass through.
-			cm := curveCellMasks(min(4, e.CurveCells), e.CurveOuter, plane, w, h)
+			cm := curveCellMasks(min(4, e.CurveCells), e.CurveOuter, e.detLuma(plane), w, h)
 			if m == nil {
 				m = cm
 			} else {
@@ -746,7 +749,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			}
 		}
 		if e.CellMapOut != "" && e.srcImg != nil {
-			if err := writeCellMapPNG(e.CellMapOut, e.srcImg, e.cells(plane, w, h), masks); err != nil {
+			if err := writeCellMapPNG(e.CellMapOut, e.srcImg, e.cells(e.detLuma(plane), w, h), masks); err != nil {
 				return nil, bands, err
 			}
 		}
@@ -773,7 +776,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 					rgb := rgbPlanes(e.srcImg, w, h)
 					out := [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}
 					e.bspHyb = encodeCellColours(masks, rgb[:], out, w, h, screenTol&255, screenTol>>8&255, true, e.lossless, e.Parallel)
-					cellsRGBToYCC(out, recs, masks, w, h)
+					cellsRGBToYCC(out, recs, masks, w, h, e.spaceOf())
 				} else {
 					e.bspHyb = encodeCellColours(masks, planes, recs, w, h, screenTol&255, screenTol>>8&255, false, e.lossless, e.Parallel)
 				}

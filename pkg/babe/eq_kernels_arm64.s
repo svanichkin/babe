@@ -1,0 +1,47 @@
+//go:build arm64 && !purego
+
+#include "textflag.h"
+
+// func eqRowsNEON(y, co, cg, dst *byte, n8 int)
+// eqRGB on 8 pixels at a time into RGBA (alpha 255).
+TEXT ·eqRowsNEON(SB), NOSPLIT, $0-40
+	MOVD	y+0(FP), R1
+	MOVD	co+8(FP), R2
+	MOVD	cg+16(FP), R3
+	MOVD	dst+24(FP), R0
+	MOVD	n8+32(FP), R4
+	MOVD	$128, R5
+	VDUP	R5, V20.H8
+	MOVD	$255, R5
+	VDUP	R5, V3.B8
+eqloop:
+	VLD1.P	8(R1), [V0.B8]
+	VLD1.P	8(R2), [V1.B8]
+	VLD1.P	8(R3), [V2.B8]
+	VUXTL	V0.B8, V4.H8 // Y
+	VUXTL	V1.B8, V5.H8
+	VSUB	V20.H8, V5.H8, V5.H8 // c
+	VUXTL	V2.B8, V6.H8
+	VSUB	V20.H8, V6.H8, V6.H8 // d
+	VSHL	$6, V6.H8, V7.H8
+	VSHL	$4, V6.H8, V8.H8
+	VADD	V8.H8, V7.H8, V7.H8
+	VSHL	$2, V6.H8, V8.H8
+	VADD	V8.H8, V7.H8, V7.H8
+	VADD	V6.H8, V7.H8, V7.H8 // 85d
+	WORD	$0x4F1A24E7 // SRSHR V7.8H, V7.8H, #6
+	VADD	V7.H8, V4.H8, V9.H8 // G
+	VSHL	$1, V4.H8, V10.H8
+	VADD	V4.H8, V10.H8, V10.H8
+	VSUB	V9.H8, V10.H8, V10.H8 // R + B = 3Y - G
+	VSHL	$1, V5.H8, V11.H8
+	VADD	V10.H8, V11.H8, V11.H8
+	WORD	$0x4F1F256B // SRSHR V11.8H, V11.8H, #1: R
+	VSUB	V11.H8, V10.H8, V12.H8 // B
+	WORD	$0x2E212960 // SQXTUN V0.8B, V11.8H
+	WORD	$0x2E212921 // SQXTUN V1.8B, V9.8H
+	WORD	$0x2E212982 // SQXTUN V2.8B, V12.8H
+	VST4.P	[V0.B8, V1.B8, V2.B8, V3.B8], 32(R0)
+	SUBS	$1, R4, R4
+	BNE	eqloop
+	RET

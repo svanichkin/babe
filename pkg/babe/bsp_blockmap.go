@@ -80,7 +80,7 @@ func (d *Decoder) blockMap(pix []byte, stride, w, h int) *image.RGBA {
 			recs[k] = make([]byte, w*h)
 		}
 		var blocks []hybBlock
-		if _, err := decodeHybridLayerRGB(l.hybData, recs, w, h, false, nil, &blocks); err == nil {
+		if _, err := decodeHybridLayerRGB(l.hybData, recs, w, h, false, nil, &blocks, l.space); err == nil {
 			for _, b := range blocks {
 				c := bmGlyphB
 				if b.two {
