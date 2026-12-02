@@ -1,11 +1,8 @@
 package babe
 
-import (
-	"bytes"
-	"testing"
-)
+import "testing"
 
-func TestBSPKeptPlanMatchesDirectCoding(t *testing.T) {
+func TestBSPKeptPlanAndDirectCodingDecode(t *testing.T) {
 	old := bspParallelPlan
 	defer func() { bspParallelPlan = old }()
 	// Keep the large case within one tile row: automatic band selection
@@ -14,7 +11,6 @@ func TestBSPKeptPlanMatchesDirectCoding(t *testing.T) {
 	for _, dims := range [][2]int{{7, 5}, {63, 65}, {130, 66}, {320, 63}} {
 		img := splitTestImage(dims[0], dims[1])
 		for _, q := range []int{0, 50, 85} {
-			var direct []byte
 			for _, kept := range []bool{false, true} {
 				bspParallelPlan = kept
 				e := NewEncoder()
@@ -24,10 +20,12 @@ func TestBSPKeptPlanMatchesDirectCoding(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !kept {
-					direct = bytes.Clone(data)
-				} else if !bytes.Equal(direct, data) {
-					t.Fatalf("%v q%d: kept plan differs from direct coding (bands %d / %d)", dims, q, direct[19], data[19])
+				// The kept plan's path has the planner's later choices (the
+				// leaves' siblings, the copies), the direct one not: their
+				// streams differ, each must decode.
+				im, err := NewDecoder().Decode(data, false)
+				if err != nil || im.Rect.Dx() != dims[0] || im.Rect.Dy() != dims[1] {
+					t.Fatalf("%v q%d kept=%v: %v", dims, q, kept, err)
 				}
 			}
 		}

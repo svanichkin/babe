@@ -29,7 +29,7 @@ func TestLosslessRGBRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		packed = bytes.Clone(packed)
-		if len(packed) < 14 || packed[13]&channelFlagLossless == 0 {
+		if len(packed) < 6 || packed[5]&channelFlagLossless == 0 { // the compact header's mask
 			t.Fatal("missing lossless flag")
 		}
 		for _, filter := range []bool{false, true} {

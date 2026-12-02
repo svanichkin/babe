@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	_ "image/jpeg"
 	"math/rand"
 	"os"
@@ -134,7 +135,13 @@ func TestQuadPlanesMatchOriginalDecoder(t *testing.T) {
 				}
 				raw := e.raw.Bytes()
 				pos := payloadHeaderSize
-				want := image.NewRGBA(img.Bounds())
+				// Sides not multiples of 4: the padded picture is coded
+				// (block_pad.go), the decoder cuts it.
+				pw, ph := dims.X, dims.Y
+				if string(encoded[:len(padMagic)]) == padMagic {
+					pw, ph = (dims.X+3)&^3, (dims.Y+3)&^3
+				}
+				want := image.NewRGBA(image.Rect(0, 0, pw, ph))
 				channels := 3
 				if bw {
 					channels = 1
@@ -144,13 +151,15 @@ func TestQuadPlanesMatchOriginalDecoder(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err = decodeChannelToPix(segment, dims.X, dims.Y, want.Pix, want.Stride, c); err != nil {
+					if err = decodeChannelToPix(segment, pw, ph, want.Pix, want.Stride, c); err != nil {
 						t.Fatal(err)
 					}
 				}
-				ycbcrToRGB(want.Pix, want.Stride, dims.X, 0, dims.Y, !bw, !bw)
+				ycbcrToRGB(want.Pix, want.Stride, pw, 0, ph, !bw, !bw)
+				cut := image.NewRGBA(image.Rect(0, 0, dims.X, dims.Y))
+				draw.Draw(cut, cut.Bounds(), want, image.Point{}, draw.Src)
 				got, err := d.Decode(encoded, false)
-				if err != nil || !bytes.Equal(want.Pix, got.Pix) {
+				if err != nil || !bytes.Equal(cut.Pix, got.Pix) {
 					t.Fatalf("%v q%d bw%v: pixels differ, %v", dims, q, bw, err)
 				}
 			}

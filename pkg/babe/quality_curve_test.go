@@ -16,6 +16,9 @@ import (
 // that arbitrary images have monotonic sizes or perceptually linear quality.
 func TestQualityCurveOnExample(t *testing.T) {
 	f, err := os.Open("../samples/source.jpg")
+	if os.IsNotExist(err) {
+		t.Skip("the example photograph is not in the repository")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

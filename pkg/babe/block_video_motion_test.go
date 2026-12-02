@@ -1,7 +1,6 @@
 package babe
 
 import (
-	"bytes"
 	"image"
 	"testing"
 )
@@ -37,7 +36,7 @@ func TestBlockVideoLowQualityDetectsChange(t *testing.T) {
 	if err = dec.Decode(b); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(enc.Shown().Pix, dec.Picture().Pix) {
+	if !blockPlanesEqual(enc, dec) {
 		t.Fatal("encoder and decoder differ")
 	}
 }
@@ -46,6 +45,7 @@ func TestBlockVideoStaticCameraDoesNotRetransmit(t *testing.T) {
 	for _, ratio := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio420} {
 		enc := NewBlockVideoEncoder(NewEncoder())
 		enc.UseAdaptivePalette()
+		enc.NoRefresh = true // the refresh after a keyframe recodes what stands: not this test's
 		frame := image.NewYCbCr(image.Rect(0, 0, 65, 49), ratio)
 		for i := range frame.Y {
 			frame.Y[i] = byte(i*37 + i/65*19)
@@ -74,7 +74,10 @@ func TestBlockVideoAccumulatesCameraChanges(t *testing.T) {
 	if _, err := enc.EncodeLadder(frame, 0); err != nil {
 		t.Fatal(err)
 	}
-	for step := 1; step <= 6; step++ {
+	// q0's change limit is 30 a pixel (the ladder of 2026-11): +28 stands,
+	// the change is sent by +40.
+	sent := false
+	for step := 1; step <= 10 && !sent; step++ {
 		for i := range frame.Y {
 			frame.Y[i] = byte(32 + step*4)
 		}
@@ -82,12 +85,13 @@ func TestBlockVideoAccumulatesCameraChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if step < 6 && len(b) != 0 {
+		if step <= 7 && len(b) != 0 {
 			t.Fatalf("step %d updated too early", step)
 		}
-		if step == 6 && len(b) == 0 {
-			t.Fatal("accumulated change was not sent")
-		}
+		sent = len(b) > 0
+	}
+	if !sent {
+		t.Fatal("accumulated change was not sent")
 	}
 }
 
@@ -145,7 +149,7 @@ func TestBlockVideoMatchesCameraReference(t *testing.T) {
 	if err = dec.Decode(b); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(enc.Shown().Pix, dec.Picture().Pix) {
+	if !blockPlanesEqual(enc, dec) {
 		t.Fatal("encoder and decoder differ")
 	}
 }
@@ -234,7 +238,7 @@ func TestBlockVideoCameraReferenceBrightnessCopy(t *testing.T) {
 	if err = dec.Decode(b); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(enc.Shown().Pix, dec.Picture().Pix) {
+	if !blockPlanesEqual(enc, dec) {
 		t.Fatal("decoder differs")
 	}
 }

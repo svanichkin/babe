@@ -19,6 +19,13 @@ func paletteFrame(n, w, h int) *image.YCbCr {
 	return f
 }
 
+// blockPlanesEqual says whether the coder's picture and the decoder's are
+// the same planes (what the next frames are predicted from): the decoder
+// smooths the picture it shows (BlockVideoSmooth), the coder not.
+func blockPlanesEqual(enc *BlockVideoEncoder, dec *BlockVideoDecoder) bool {
+	return bytes.Equal(enc.dec.y, dec.y) && bytes.Equal(enc.dec.cb, dec.cb) && bytes.Equal(enc.dec.cr, dec.cr)
+}
+
 func TestBlockAdaptivePaletteRecovery(t *testing.T) {
 	enc := NewBlockVideoEncoder(NewEncoder())
 	enc.UseAdaptivePalette()
@@ -38,7 +45,7 @@ func TestBlockAdaptivePaletteRecovery(t *testing.T) {
 		if err = dec.Decode(b); err != nil {
 			t.Fatalf("decode %d: %v", i, err)
 		}
-		if !bytes.Equal(enc.Shown().Pix, dec.Picture().Pix) {
+		if !blockPlanesEqual(enc, dec) {
 			t.Fatalf("different frame %d", i)
 		}
 	}

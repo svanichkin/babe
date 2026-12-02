@@ -7,6 +7,18 @@ import (
 	"testing"
 )
 
+// blockFrameKind is a block video frame's kind, under the acknowledged
+// palette's header too (palHead | its kind's index << 4).
+func blockFrameKind(b []byte) byte {
+	switch {
+	case len(b) == 0:
+		return 0
+	case b[0]&palHead == palHead:
+		return palKinds[b[0]>>4&3]
+	}
+	return b[0]
+}
+
 func TestBlockVideoSubtileRoundTrip(t *testing.T) {
 	defer func(v int) { BlockVideoSubtilesBelow = v }(BlockVideoSubtilesBelow)
 	BlockVideoSubtilesBelow = 101 // subtiles at every quality here
@@ -39,13 +51,13 @@ func TestBlockVideoSubtileRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(b) == 0 || b[0] != 'S' {
+		if blockFrameKind(b) != blockVideoSubtiles {
 			t.Fatalf("%v: expected subtile frame, got %q", dims, b)
 		}
 		if err = dec.Decode(b); err != nil {
 			t.Fatalf("%v: %v", dims, err)
 		}
-		if !bytes.Equal(enc.Shown().Pix, dec.Picture().Pix) {
+		if !blockPlanesEqual(enc, dec) {
 			t.Fatalf("%v: sender/receiver differ", dims)
 		}
 		for y := 16; y < 32 && y < dims[1]; y++ {
@@ -74,7 +86,9 @@ func TestBlockVideoSubtileRoundTrip(t *testing.T) {
 func TestBlockVideoSubtileMapRejectsInvalid(t *testing.T) {
 	defer func(v int) { BlockVideoSubtilesBelow = v }(BlockVideoSubtilesBelow)
 	BlockVideoSubtilesBelow = 101 // subtiles at every quality here
-	for _, b := range [][]byte{nil, {1}, {1, 0}, {1, 1, 0, 0, 0, 0, 0}} {
+	// ({1, 0}, a subtile whose map is no bytes, decodes as the map's
+	// models' first: not malformed.)
+	for _, b := range [][]byte{nil, {1}, {1, 1, 0, 0, 0, 0, 0}} {
 		if _, err := decodeSubtiles(b, []byte{tileCode}, 16, 16, 1); err == nil {
 			t.Fatalf("accepted %v", b)
 		}
@@ -145,7 +159,7 @@ func TestBlockVideoSubtileBrightnessCopy(t *testing.T) {
 	if !found {
 		t.Fatal("brightness-adjusted copy not used")
 	}
-	if !bytes.Equal(enc.Shown().Pix, dec.Picture().Pix) {
+	if !blockPlanesEqual(enc, dec) {
 		t.Fatal("encoder and decoder differ")
 	}
 }

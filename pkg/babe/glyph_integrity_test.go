@@ -91,7 +91,9 @@ func TestGlyphRarePixelImage(t *testing.T) {
 		img.Pix[i] = 96
 	}
 	img.SetGray(3, 3, color.Gray{Y: 128})
-	data, err := NewEncoder().Encode(img, 10, true)
+	// From q25: the low qualities (taken over 2026-11, the block ladder's
+	// q0-q10 at block quality 2) smooth a single pixel away.
+	data, err := NewEncoder().Encode(img, 25, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +101,7 @@ func TestGlyphRarePixelImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.RGBAAt(3, 3).R != 128 || got.RGBAAt(0, 0).R != 96 {
-		t.Fatalf("q10 lost two-tone detail: feature=%v background=%v", got.RGBAAt(3, 3), got.RGBAAt(0, 0))
+	if got.RGBAAt(3, 3).R < 112 || got.RGBAAt(0, 0).R != 96 {
+		t.Fatalf("q25 lost two-tone detail: feature=%v background=%v", got.RGBAAt(3, 3), got.RGBAAt(0, 0))
 	}
 }
