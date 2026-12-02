@@ -5018,3 +5018,13 @@ Carried equal luma to every split colour picture and to split video, with no exc
 - PNG pictures, block and text bit for bit as before.
 - Also checked: the user's run of the CLI on a JPEG showed the same size before and after the first commit (d0cb528): JPEG came in as YCbCr and was left on YCbCr; fixed here.
 - Kept (the user).
+
+## Equal luma rolled back: skin turns olive (rolled back)
+
+Seen in BabeCam: split video greenish. Rolled back d0cb528 and 9ac8902; split is back on Y, Cb, Cr everywhere, its code as at 19b53a0 byte for byte.
+- The cause: Cg = (2G - R - B)/4 is small on skin (about -7 at (200, 150, 130); Cr about +27), so the chroma's steps and split limits round its pinkness away and skin turns olive. How much of the source's colour the decoded picture keeps along 2G - R - B (sum(dec·src)/sum(src²), 30 frames), call1 1280x720: YCbCr q10 0.961, q20 0.974, q40 0.973; equal luma 0.821, 0.741, 0.920. R - B kept as well or better (0.97-0.99). Mean colour unchanged (Johnny within one level), so a loss of tint, not a cast of the decoder.
+- Finer Cg (its step halved, its limits ×0.5): call1 q20 0.844, skin pink again by eye, but bytes +2.5% (q20) and +5.7% (q40) on video and +8 to +16% on 4.jpg (q10-q50): the equal luma's gain came from spending little on green-magenta, which RGB PSNR counts like the rest and the eye does not.
+- YCoCg (Y = (R + 2G + B)/4, the same Co and Cg; lin3 Y rows 35, -1 and 24, 22) in its place: call1 kept 0.683, 0.744, 0.936, sizes as YCbCr; skin less olive than equal luma, still pale yellow by eye.
+- A post filter against green rejected: the tint is lost in coding, a filter would shift greys too.
+- Also: at the same q the user saw no size change on 4.jpg (old 783, new 779 bytes at q15): the gains were at the same RGB PSNR.
+- Rolled back (the user). The video format is back as before 9ac8902: Say's protocol must go up again (another repository).

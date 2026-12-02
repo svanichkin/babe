@@ -138,8 +138,6 @@ type bspChannel struct {
 	copyID   []uint32    // the copy each pixel is of (its corner, 1+y*w+x; 0: none)
 	copyMV   [][3]int8   // CopyLog: a copy's shift and offset, at its corner
 	sourceMV [][3]int16  // copied pixels' source displacement and luma offset
-	eqLuma   bool        // luma: the planes are equal luma (colour_eq.go)
-	space    byte        // luma: the planes' space
 	// Joint chroma at half resolution (sub 1): the channel holds a pixel
 	// for each 2x2 of the luma, at its even corner (own, at); full is the
 	// plane at the luma's resolution (the block layer's cells, then the
@@ -1293,10 +1291,7 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 	// BSP1: the block layer of the hybrid (its length, 0: none).
 	var hybData, crvData []byte
 	v, k := binary.Uvarint(data[base:])
-	n := v >> 2
-	// Bit 1: the planes are equal luma (colour_eq.go); bit 0: curves.
-	space := byte(v >> 1 & 1)
-	eqLuma := space != bspSpaceYCbCr
+	n := v >> 1
 	if k <= 0 || n > uint64(len(data)-base-k) {
 		return 0, 0, false, fmt.Errorf("bsp: truncated")
 	}
@@ -1369,7 +1364,6 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 	}
 	if chans[0] != nil {
 		chans[0].curves = crvData
-		chans[0].eqLuma, chans[0].space = eqLuma, space
 	}
 	var masks []uint64
 	if len(hybData) > 0 {
@@ -1388,7 +1382,7 @@ func unpackBSP(data []byte, chans *[4]*bspChannel, parallel, half bool, refs ...
 			}
 		}
 		chans[0].ccRGB = [3][]byte{}
-		if masks, err = decodeHybridLayerRGB(hybData, recs, w, h, parallel, &chans[0].ccRGB, nil, space); err != nil {
+		if masks, err = decodeHybridLayerRGB(hybData, recs, w, h, parallel, &chans[0].ccRGB, nil); err != nil {
 			return 0, 0, false, err
 		}
 		for k := 1; k < len(recs); k++ {
@@ -1584,10 +1578,6 @@ func (d *Decoder) DecodePlanes(data []byte) (w, h int, y, cb, cr []byte, err err
 	if err == nil && len(cb) != w*h {
 		cb, cr = append([]byte(nil), d.chromaPlane(1)[:w*h]...), append([]byte(nil), d.chromaPlane(2)[:w*h]...)
 	}
-	if err == nil && d.bspChans[0] != nil && d.bspChans[0].eqLuma && len(cb) == w*h {
-		// Equal luma: given as Y, Cb, Cr all the same.
-		lin3(y, cb, cr, y, cb, cr, &eqToYcc)
-	}
 	return w, h, y, cb, cr, err
 }
 
@@ -1751,7 +1741,6 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 		d.dst = image.NewRGBA(image.Rect(0, 0, w, h))
 	}
 	pix, stride := d.dst.Pix, d.dst.Stride
-	eq := d.bspChans[0] != nil && d.bspChans[0].eqLuma
 	split := bspKind(data[12], 0) == bspSplit
 	guided := color && !d.GlyphsOnly && guideSplit(d.bspChans[0])
 	if !guided {
@@ -1763,16 +1752,12 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 			d.addFilmGrainPlanes(d.bspChans[0], d.bspChans[1], d.bspChans[2], &d.bspChans[0].fg, color)
 		}
 		if d.yccWanted && !d.bspOverlays() {
-			// DecodeNative: the planes as they are (equal luma as Y, Cb, Cr).
+			// DecodeNative: the planes as they are.
 			cb, cr := d.greyChroma(w*h), d.greyChroma(w*h)
 			if color {
 				cb, cr = d.chromaPlane(1)[:w*h], d.chromaPlane(2)[:w*h]
 			}
-			ys := d.bspChans[0].rec[:w*h]
-			if eq && color {
-				ys, cb, cr = d.eqAsYcc(ys, cb, cr, w, w, h)
-			}
-			d.setYCCCells(ys, cb, cr, w, w, h)
+			d.setYCCCells(d.bspChans[0].rec[:w*h], cb, cr, w, w, h)
 			return d.dst, nil
 		}
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
@@ -1784,10 +1769,6 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 						p := row[x*4 : x*4+4 : x*4+4]
 						p[0], p[1], p[2], p[3] = v, v, v, 255
 					}
-					continue
-				}
-				if eq {
-					eqRows(d.bspChans[0].space, ys, d.chromaPlane(1)[y*w:(y+1)*w], d.chromaPlane(2)[y*w:(y+1)*w], row)
 					continue
 				}
 				ycc2rgba(ys, d.chromaPlane(1)[y*w:(y+1)*w], d.chromaPlane(2)[y*w:(y+1)*w], row)
@@ -1831,22 +1812,13 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 		}
 		if d.yccWanted && !d.bspOverlays() {
 			// DecodeNative: the luma plane and the filtered chroma (its rows
-			// Cb then Cr, 2w a row; equal luma as Y, Cb, Cr).
-			if eq {
-				ys, cb, cr := d.eqAsYcc(d.bspChans[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], 2*w, w, h)
-				d.setYCCCells(ys, cb, cr, w, w, h)
-				return d.dst, nil
-			}
+			// Cb then Cr, 2w a row).
 			d.setYCCCells(d.bspChans[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], 2*w, w, h)
 			return d.dst, nil
 		}
 		// RGB straight from the luma plane and the filtered chroma.
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
 			for y := y0; y < y1; y++ {
-				if eq {
-					eqRows(d.bspChans[0].space, d.bspChans[0].rec[y*w:(y+1)*w], out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w], pix[y*stride:y*stride+w*4])
-					continue
-				}
 				ycc2rgba(d.bspChans[0].rec[y*w:(y+1)*w], out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w], pix[y*stride:y*stride+w*4])
 			}
 		})
@@ -1866,16 +1838,6 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool, crvRef *crvPlanes) (
 			d.addFilmGrain(pix, stride, d.bspChans[0], &d.bspChans[0].fg, color)
 		}
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
-			if eq && color {
-				for y := y0; y < y1; y++ {
-					row := pix[y*stride : y*stride+w*4]
-					for x := 0; x < w; x++ {
-						p := row[4*x : 4*x+3 : 4*x+3]
-						p[0], p[1], p[2] = fromPlanes(d.bspChans[0].space, p[0], p[1], p[2])
-					}
-				}
-				return
-			}
 			ycbcrToRGB(pix, stride, w, y0, y1, color, color)
 		})
 	}

@@ -823,14 +823,14 @@ func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solid
 // decodeHybridLayer decodes the block layer data of a w x h image with
 // the given number of planes into recs and returns the tiles' cells.
 func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]uint64, error) {
-	return decodeHybridLayerRGB(data, recs, w, h, parallel, nil, nil, bspSpaceYCbCr)
+	return decodeHybridLayerRGB(data, recs, w, h, parallel, nil, nil)
 }
 
 // decodeHybridLayerRGB is decodeHybridLayer; a layer of our cell colour
 // coder in RGB also leaves its exact colours in rgb.
-func decodeHybridLayerRGB(data []byte, recs [][]byte, w, h int, parallel bool, rgb *[3][]byte, blocks *[]hybBlock, space byte) ([]uint64, error) {
+func decodeHybridLayerRGB(data []byte, recs [][]byte, w, h int, parallel bool, rgb *[3][]byte, blocks *[]hybBlock) ([]uint64, error) {
 	if len(data) >= 3 && data[2] == 64 {
-		return decodeCellColours(data, recs, w, h, parallel, rgb, space)
+		return decodeCellColours(data, recs, w, h, parallel, rgb)
 	}
 	if len(data) < 3 || data[2] > 63 || data[2]&12 != 0 && data[2]&2 == 0 || data[2]&32 != 0 && data[2]&24 != 24 {
 		return nil, fmt.Errorf("bsp: truncated block layer")

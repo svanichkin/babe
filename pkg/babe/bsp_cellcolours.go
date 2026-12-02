@@ -985,7 +985,7 @@ func appendUvarintBytes(out, b []byte) []byte {
 
 // decodeCellColours decodes a block layer with flag 64 into recs and
 // returns the cells.
-func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbOut *[3][]byte, space byte) ([]uint64, error) {
+func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbOut *[3][]byte) ([]uint64, error) {
 	if len(data) < 4 {
 		return nil, errCellColours
 	}
@@ -1063,22 +1063,22 @@ func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbO
 		}
 	}
 	if rgb {
-		cellsRGBToYCC(rgbOut[:], recs, masks, w, h, space)
+		cellsRGBToYCC(rgbOut[:], recs, masks, w, h)
 	}
 	return masks, nil
 }
 
 // cellsRGBToYCC writes the cells' colours of the planes rgb (R, G, B) into
 // ycc (Y, Cb, Cr) as the encoder converts its source.
-func cellsRGBToYCC(rgb, ycc [][]byte, masks []uint64, w, h int, space byte) {
+func cellsRGBToYCC(rgb, ycc [][]byte, masks []uint64, w, h int) {
 	tilesX := (w + bspTile - 1) / bspTile
 	const n = bspTile / bspHybridSide
 	runParallel((len(masks)+tilesX-1)/tilesX, true, func(tr int) {
-		cellsRGBToYCCRow(rgb, ycc, masks, w, h, tr, space)
+		cellsRGBToYCCRow(rgb, ycc, masks, w, h, tr)
 	})
 }
 
-func cellsRGBToYCCRow(rgb, ycc [][]byte, masks []uint64, w, h, tr int, space byte) {
+func cellsRGBToYCCRow(rgb, ycc [][]byte, masks []uint64, w, h, tr int) {
 	tilesX := (w + bspTile - 1) / bspTile
 	const n = bspTile / bspHybridSide
 	var buf []byte
@@ -1110,13 +1110,7 @@ func cellsRGBToYCCRow(rgb, ycc [][]byte, masks []uint64, w, h, tr int, space byt
 			for i, o := 0, o0; o < o1; i, o = i+4, o+1 {
 				b[i], b[i+1], b[i+2], b[i+3] = rgb[0][o], rgb[1][o], rgb[2][o], 255
 			}
-			if space != bspSpaceYCbCr {
-				for i, o := 0, o0; o < o1; i, o = i+4, o+1 {
-					ycc[0][o], ycc[1][o], ycc[2][o] = toPlanes(space, b[i], b[i+1], b[i+2])
-				}
-			} else {
-				rgba2ycc(b, ycc[0][o0:o1], ycc[1][o0:o1], ycc[2][o0:o1])
-			}
+			rgba2ycc(b, ycc[0][o0:o1], ycc[1][o0:o1], ycc[2][o0:o1])
 			x = x1
 		}
 	}

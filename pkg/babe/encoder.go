@@ -271,10 +271,6 @@ type Encoder struct {
 	bspDetail    []byte
 	bspHyb       []byte    // the hybrid's block layer of the current encode
 	fgOrig       [3][]byte // Denoise: the planes before the filter, for the grain
-	eqLuma       bool      // this picture's planes are equal luma (colour_eq.go)
-	eqPre        bool      // the planes were made in equal luma (encode)
-	eqInput      bool      // the pictures given hold equal-luma planes already (split video)
-	detY         []byte    // a picture's equal luma, the detectors' (detLuma)
 }
 
 func NewEncoder() *Encoder {
@@ -862,26 +858,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	splitLossless := encQuality == 100 && e.Blend && e.Mode == ModeSplit && !bwmode
 
 	e.ensurePlanes(w, h)
-	// A split picture (RGB in, not video): the equal luma, the detectors',
-	// says whether it is a screen; a photograph's planes are made in equal
-	// luma at once, without Y, Cb, Cr (colour_eq.go).
-	e.eqPre = false
-	e.detY = e.detY[:0]
-	split := e.Mode == ModeSplit && !bwmode && (encQuality != 100 || splitLossless)
-	switch {
-	case split && e.eqInput:
-		// A video frame, its planes equal luma already (SplitVideoEncoder).
-		e.eqPre = true
-	case split && eqSource(img):
-		e.detY = grow(e.detY, w*h)
-		eqLumaOf(img, e.detY, w, h, e.Parallel)
-		e.eqPre = !e.cells(e.detY, w, h).screen()
-	}
-	if e.eqPre && !e.eqInput {
-		e.srcImg = img
-		defer func() { e.srcImg = nil }()
-		eqPlanesOf(img, e.yPlane[:w*h], e.cbPlane[:w*h], e.crPlane[:w*h], w, h, e.Parallel)
-	} else if encQuality == 100 && !splitLossless {
+	if encQuality == 100 && !splitLossless {
 		if err := e.extractLosslessPlanes(img, bwmode); err != nil {
 			return nil, err
 		}
