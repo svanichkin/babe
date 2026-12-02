@@ -1,7 +1,7 @@
 #!/bin/bash
 # speed.sh PNG...: head (A) against new (B) timed in the order ORDER,
-# default ABAB BABA AABB BBAA (16 rounds, 8 a variant, each as often in
-# every place of a four, so that load rising or falling favours neither).
+# default AABB ABAB AABB (12 rounds, 6 a variant, so that load rising or
+# falling favours neither).
 # A round: tests/bin/*/speed, per quality (QS) the sum over the PNGs of the
 # best of RUNS (default 5); DEC=1 times decoding; TOOL: another tool of
 # tests/bin printing "q<Q> <ms> ms" lines (as tests/tmp's). Prints per
@@ -10,7 +10,7 @@
 cd "$(dirname "$0")/.."
 bin=tests/bin
 export QS="${QS:-20 60 90 95}" RUNS="${RUNS:-5}"
-ORDER="${ORDER:-ABABBABAAABBBBAA}"
+ORDER="${ORDER:-AABBABABAABB}"
 out=$(mktemp)
 uptime
 for ((k = 0; k < ${#ORDER}; k++)); do

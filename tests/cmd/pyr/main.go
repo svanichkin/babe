@@ -294,7 +294,7 @@ func main() {
 	for _, flat := range []bool{true, false} {
 		round(fs, flat)
 	} // warm-up
-	for _, v := range "ABABBABAAABBBBAA" {
+	for _, v := range "AABBABABAABB" {
 		i := int(v - 'A')
 		var best result
 		for k := range 5 {
