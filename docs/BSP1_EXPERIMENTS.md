@@ -4985,3 +4985,23 @@ Then:
   - The first step (the planner's chroma statistics on 2x2 cells) was rolled back earlier (see above).
   - A new video format (the references' chroma at half resolution, copies): Say's protocol version must go up (Say is another repository).
   - Kept (the user).
+
+## Split's photographs on equal luma (kept)
+
+- Split's colour planes tried, for size at the same RGB PSNR (code commit d0cb528). Sizes at HEAD's same RGB PSNR, interpolated on HEAD's q0-99 curves; Kodak, GB82, GB82-SC.
+  - YCoCg (8-bit: Y=(R+2G+B)/4, Co=(R-B)/2, Cg=(2G-R-B)/4): Kodak q0 -6.7%, q20 -3.4%, q50 -1.7%, q70 -1.4%, q90 -0.1%; GB82 q0 -6.5%, q20 -5.4%, q50 -4.5%, q70 -3.2%, q90 +0.3%; screens q10 -2.9%, q50 +1.0%, q70 +2.5%, q90 +9.3%.
+  - Oklab, Lab, XYB (each channel stretched to 0-255 over the RGB cube): mostly worse than YCbCr (XYB +5 to +9.5% on photos from q20; Oklab +3.1% Kodak q70, +9.5% q90; Lab +2 to +4%).
+  - Luma of BT.601 with YCoCg's chroma: the gain gone (Kodak q50 +0.4%, q90 +3.1%): it is the luma's.
+  - Equal luma (Y=(R+G+B)/3, Co, Cg as YCoCg): Kodak q0 -9.7%, q20 -4.9%, q50 -2.7%, q70 -2.5%, q90 -1.1%; GB82 q0 -9.4%, q20 -6.6%, q50 -5.5%, q70 -4.4%, q90 -0.5%.
+  - Per-picture KLT: q0-20 -5 to -8%, q50 up +8 to +22% (its chroma stretched).
+- Why: RGB PSNR counts R, G, B alike; BT.601's luma holds 11% of blue. The round trip alone (no coding) costs about the same in each: screens YCbCr 54.16, YCoCg 53.66, equal 53.45 dB; Kodak 52.84 / 52.11 / 52.41 dB.
+- The detectors on the luma: with the planes on equal luma first, the detectors (screen, text network, cells, curves) read the equal luma. On the YCbCr luma instead, photos at q0 gained less (Kodak -3.1%, GB82 -3.3%) and windows95 (GB82-SC) at q50 fell from 81.9 to 55.0 dB (the screen test missed it). Four combinations: YCbCr planes with detectors on equal luma alone: Kodak q0 -7.0%, GB82 q0 -6.2% (fewer text cells taken on photos), little elsewhere; equal planes with detectors on YCbCr luma: q0 -3.1% / -3.3%; both: -9.7% / -9.4%.
+- Screens on equal luma or YCoCg: q50 +1.1%, q70 +2.7%, q90 +10.0% (the trees' chroma steps and weights are tuned for Cb, Cr; the round trip is not the cause); so screens keep YCbCr.
+- Kept: photographs (RGB in, not video, not a screen by the screen detector on the equal luma) coded on equal luma, made straight from the RGB picture; screens YCbCr; detectors on the equal luma for every split picture; the flag in the block layer's length uvarint (len<<2 | equal<<1 | curves). Decoding back by NEON, SSE2 and Go kernels (integers: G = Y + (85d+32)>>6, R+B = 3Y-G, R = (R+B+2c+1)>>1), the three alike bit for bit (amd64 differs from arm64 at q50 on two pictures as at HEAD). Video, block and text bit for bit as HEAD (video streams without a block layer the same bytes).
+- Final, at HEAD's same quality: Kodak q0 -9.7%, q20 -4.8%, q50 -2.8%, q90 -1.3%; GB82 q0 -9.5%, q20 -6.5%, q50 -5.6%, q90 -1.0%; screens q0 -0.1%, q20 +0.3%, q50 0.0%, q90 +0.9%; q100 exact, the same size.
+- Timed (tests: GB82, ABAB BABA AABB BBAA, load 5-11), medians: coding q0 +4.3%, q20 -0.1%, q50 +2.8%, q90 +1.8%; decoding q0 -6.1%, q20 -3.0%, q50 -1.5%, q90 +4.4% (best -0.5%). Earlier versions were slower: float conversions and idle DPCM experiment code (+37% coding) before they were cleaned.
+- Also tried in this session, not kept:
+  - DPCM tiles 64x64 in the tree: YCbCr Kodak q90 +6% at best; with YCoCg, the decoder's guided chroma kept off them and an exact two-pass choice: Kodak q80 -8.0%, q85 -11.4%, q90 +1.0%, GB82 q80-85 -11 to -12%, but coding 3.5 times as long.
+  - DPCM in noisy 8x8 cells chosen by noise: worse at every threshold and step tried (Kodak q70 +2 to +28%).
+  - q100 lossless, RCT and YCoCg-R against G, R-G, B-G for the lossless photo coder: G differences best (Kodak +7.20% vs split, RCT +7.68%, YCoCg-R +8.29%).
+- Kept (the user).
