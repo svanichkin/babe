@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600">
 <rect width="960" height="600" fill="#ffffff"/>
 <text x="84" y="36" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#1f2328">Quality by bitrate: PSNR (higher and further left is better)</text>
-<text x="84" y="60" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">A recorded call, 300 frames of 352×288 (4:2:0); luma of the frames shown against the camera's, mean of the frames.</text>
+<text x="84" y="60" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">Xiph's Johnny, 300 frames of 352×198 (4:2:0); luma of the frames shown against the camera's, mean of the frames.</text>
 <line x1="84" y1="88" x2="108" y2="88" stroke="#1baf7a" stroke-width="2"/>
 <circle cx="96.0" cy="88.0" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
 <text x="116" y="92" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">Babe split video</text>
@@ -24,129 +24,125 @@
 <circle cx="826.0" cy="88.0" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
 <text x="846" y="92" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">AV1</text>
 <line x1="84" y1="528.0" x2="790" y2="528.0" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="532.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">15</text>
-<line x1="84" y1="482.2" x2="790" y2="482.2" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="486.2" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">20</text>
-<line x1="84" y1="436.4" x2="790" y2="436.4" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="440.4" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">25</text>
-<line x1="84" y1="390.7" x2="790" y2="390.7" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="394.7" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">30</text>
-<line x1="84" y1="344.9" x2="790" y2="344.9" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="348.9" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">35</text>
-<line x1="84" y1="299.1" x2="790" y2="299.1" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="303.1" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">40</text>
-<line x1="84" y1="253.3" x2="790" y2="253.3" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="257.3" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">45</text>
-<line x1="84" y1="207.6" x2="790" y2="207.6" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="211.6" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">50</text>
-<line x1="84" y1="161.8" x2="790" y2="161.8" stroke="#e5e7eb" stroke-width="1"/>
-<text x="74" y="165.8" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">55</text>
+<text x="74" y="532.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">20</text>
+<line x1="84" y1="476.5" x2="790" y2="476.5" stroke="#e5e7eb" stroke-width="1"/>
+<text x="74" y="480.5" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">25</text>
+<line x1="84" y1="425.0" x2="790" y2="425.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="74" y="429.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">30</text>
+<line x1="84" y1="373.5" x2="790" y2="373.5" stroke="#e5e7eb" stroke-width="1"/>
+<text x="74" y="377.5" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">35</text>
+<line x1="84" y1="322.0" x2="790" y2="322.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="74" y="326.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">40</text>
+<line x1="84" y1="270.5" x2="790" y2="270.5" stroke="#e5e7eb" stroke-width="1"/>
+<text x="74" y="274.5" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">45</text>
+<line x1="84" y1="219.0" x2="790" y2="219.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="74" y="223.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">50</text>
+<line x1="84" y1="167.5" x2="790" y2="167.5" stroke="#e5e7eb" stroke-width="1"/>
+<text x="74" y="171.5" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">55</text>
 <line x1="84" y1="116.0" x2="790" y2="116.0" stroke="#e5e7eb" stroke-width="1"/>
 <text x="74" y="120.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="end">60</text>
-<line x1="129.2" y1="116" x2="129.2" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="129.2" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">5</text>
-<line x1="193.6" y1="116" x2="193.6" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="193.6" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">10</text>
-<line x1="258.0" y1="116" x2="258.0" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="258.0" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">20</text>
-<line x1="343.1" y1="116" x2="343.1" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="343.1" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">50</text>
-<line x1="407.5" y1="116" x2="407.5" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="407.5" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">100</text>
-<line x1="471.9" y1="116" x2="471.9" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="471.9" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">200</text>
-<line x1="557.0" y1="116" x2="557.0" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="557.0" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">500</text>
-<line x1="621.4" y1="116" x2="621.4" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="621.4" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">1000</text>
-<line x1="685.8" y1="116" x2="685.8" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="685.8" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">2000</text>
-<line x1="770.9" y1="116" x2="770.9" y2="528" stroke="#e5e7eb" stroke-width="1"/>
-<text x="770.9" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">5000</text>
+<line x1="106.1" y1="116" x2="106.1" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="106.1" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">5</text>
+<line x1="177.3" y1="116" x2="177.3" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="177.3" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">10</text>
+<line x1="248.6" y1="116" x2="248.6" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="248.6" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">20</text>
+<line x1="342.7" y1="116" x2="342.7" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="342.7" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">50</text>
+<line x1="414.0" y1="116" x2="414.0" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="414.0" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">100</text>
+<line x1="485.2" y1="116" x2="485.2" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="485.2" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">200</text>
+<line x1="579.4" y1="116" x2="579.4" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="579.4" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">500</text>
+<line x1="650.6" y1="116" x2="650.6" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="650.6" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">1000</text>
+<line x1="721.8" y1="116" x2="721.8" y2="528" stroke="#e5e7eb" stroke-width="1"/>
+<text x="721.8" y="548" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#6b7280" text-anchor="middle">2000</text>
 <text x="437.0" y="578" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563" text-anchor="middle">kbit/s at 30 frames a second (log scale)</text>
 <text x="20" y="322.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563" text-anchor="middle" transform="rotate(-90 20 322.0)">PSNR, dB</text>
-<polyline points="212.4,414.6 264.1,376.4 287.9,371.7 328.5,356.7 383.9,338.8 443.5,319.3 545.6,283.0 629.4,242.6 690.0,206.6 746.2,175.9" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round"/>
-<circle cx="212.4" cy="414.6" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="264.1" cy="376.4" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="287.9" cy="371.7" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="328.5" cy="356.7" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="383.9" cy="338.8" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="443.5" cy="319.3" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="545.6" cy="283.0" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="629.4" cy="242.6" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="690.0" cy="206.6" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<circle cx="746.2" cy="175.9" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
-<polyline points="104.7,490.8 217.7,460.0 278.6,416.7 323.7,397.0 382.4,373.5 461.3,353.2 545.5,337.2 619.7,312.8 694.9,290.4 769.3,248.8" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round"/>
-<polygon points="104.7,485.3 109.7,495.3 99.7,495.3" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="217.7,454.5 222.7,464.5 212.7,464.5" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="278.6,411.2 283.6,421.2 273.6,421.2" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="323.7,391.5 328.7,401.5 318.7,401.5" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="382.4,368.0 387.4,378.0 377.4,378.0" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="461.3,347.7 466.3,357.7 456.3,357.7" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="545.5,331.7 550.5,341.7 540.5,341.7" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="619.7,307.3 624.7,317.3 614.7,317.3" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="694.9,284.9 699.9,294.9 689.9,294.9" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="769.3,243.3 774.3,253.3 764.3,253.3" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
-<polyline points="259.9,424.8 267.2,430.2 280.4,424.0 301.5,419.6 316.3,417.7 335.6,404.7 354.7,410.0 375.1,407.1 395.2,412.5 425.2,405.7" fill="none" stroke="#6250d6" stroke-width="2" stroke-linejoin="round"/>
-<polygon points="259.9,419.3 265.4,424.8 259.9,430.3 254.4,424.8" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="267.2,424.7 272.7,430.2 267.2,435.7 261.7,430.2" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="280.4,418.5 285.9,424.0 280.4,429.5 274.9,424.0" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="301.5,414.1 307.0,419.6 301.5,425.1 296.0,419.6" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="316.3,412.2 321.8,417.7 316.3,423.2 310.8,417.7" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="335.6,399.2 341.1,404.7 335.6,410.2 330.1,404.7" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="354.7,404.5 360.2,410.0 354.7,415.5 349.2,410.0" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="375.1,401.6 380.6,407.1 375.1,412.6 369.6,407.1" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="395.2,407.0 400.7,412.5 395.2,418.0 389.7,412.5" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="425.2,400.2 430.7,405.7 425.2,411.2 419.7,405.7" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
-<polyline points="212.4,425.2 234.9,410.0 267.2,382.5 315.7,355.3 372.6,327.3 447.4,297.9 543.1,260.3 616.4,228.0 682.3,194.7 735.7,159.0" fill="none" stroke="#eda100" stroke-width="2" stroke-linejoin="round"/>
-<rect x="208.4" y="421.2" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="230.9" y="406.0" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="263.2" y="378.5" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="311.7" y="351.3" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="368.6" y="323.3" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="443.4" y="293.9" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="539.1" y="256.3" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="612.4" y="224.0" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="678.3" y="190.7" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<rect x="731.7" y="155.0" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
-<polyline points="221.1,410.2 249.5,386.3 284.7,360.7 331.6,334.6 396.5,307.2 478.0,277.9 571.1,240.9 636.8,210.0 697.0,177.6 749.7,138.4" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round"/>
-<polygon points="221.1,415.7 226.1,405.7 216.1,405.7" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="249.5,391.8 254.5,381.8 244.5,381.8" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="284.7,366.2 289.7,356.2 279.7,356.2" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="331.6,340.1 336.6,330.1 326.6,330.1" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="396.5,312.7 401.5,302.7 391.5,302.7" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="478.0,283.4 483.0,273.4 473.0,273.4" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="571.1,246.4 576.1,236.4 566.1,236.4" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="636.8,215.5 641.8,205.5 631.8,205.5" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="697.0,183.1 702.0,173.1 692.0,173.1" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polygon points="749.7,143.9 754.7,133.9 744.7,133.9" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
-<polyline points="241.8,369.5 290.3,347.9 338.4,328.5 379.5,312.3 431.1,295.5 484.3,278.0 539.8,257.4 573.4,243.0 608.5,226.5 673.1,193.6" fill="none" stroke="#e87ba4" stroke-width="2" stroke-linejoin="round"/>
-<path d="M237.3,365.0L246.3,374.0M246.3,365.0L237.3,374.0" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M285.8,343.4L294.8,352.4M294.8,343.4L285.8,352.4" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M333.9,324.0L342.9,333.0M342.9,324.0L333.9,333.0" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M375.0,307.8L384.0,316.8M384.0,307.8L375.0,316.8" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M426.6,291.0L435.6,300.0M435.6,291.0L426.6,300.0" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M479.8,273.5L488.8,282.5M488.8,273.5L479.8,282.5" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M535.3,252.9L544.3,261.9M544.3,252.9L535.3,261.9" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M568.9,238.5L577.9,247.5M577.9,238.5L568.9,247.5" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M604.0,222.0L613.0,231.0M613.0,222.0L604.0,231.0" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<path d="M668.6,189.1L677.6,198.1M677.6,189.1L668.6,198.1" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
-<polyline points="233.5,368.7 278.6,349.2 323.7,331.9 385.9,311.2 441.9,293.8 494.6,277.0 546.2,258.8 585.8,242.4 627.9,222.2 692.8,210.9" fill="none" stroke="#e34948" stroke-width="2" stroke-linejoin="round"/>
-<circle cx="233.5" cy="368.7" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="278.6" cy="349.2" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="323.7" cy="331.9" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="385.9" cy="311.2" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="441.9" cy="293.8" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="494.6" cy="277.0" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="546.2" cy="258.8" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="585.8" cy="242.4" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="627.9" cy="222.2" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<circle cx="692.8" cy="210.9" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
-<text x="802" y="142.4" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">x265</text>
-<text x="802" y="163.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">x264</text>
-<text x="802" y="179.9" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">Babe split video</text>
-<text x="802" y="197.6" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">VP9</text>
-<text x="802" y="214.9" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">AV1</text>
-<text x="802" y="252.8" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">Babe block video</text>
-<text x="802" y="409.7" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">Babe text video</text>
+<polyline points="106.9,473.1 178.2,438.7 218.2,428.9 274.3,407.8 323.0,387.3 376.0,362.3 469.0,317.6 574.6,273.6 666.4,241.4 767.1,212.6" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="106.9" cy="473.1" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="178.2" cy="438.7" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="218.2" cy="428.9" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="274.3" cy="407.8" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="323.0" cy="387.3" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="376.0" cy="362.3" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="469.0" cy="317.6" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="574.6" cy="273.6" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="666.4" cy="241.4" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="767.1" cy="212.6" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="1.5"/>
+<polyline points="189.7,468.2 209.5,463.2 311.0,425.0 347.9,420.0 377.1,415.5 413.1,409.5 489.9,373.6 545.8,365.6 598.3,350.1 683.7,292.5" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="189.7,462.7 194.7,472.7 184.7,472.7" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="209.5,457.7 214.5,467.7 204.5,467.7" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="311.0,419.5 316.0,429.5 306.0,429.5" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="347.9,414.5 352.9,424.5 342.9,424.5" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="377.1,410.0 382.1,420.0 372.1,420.0" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="413.1,404.0 418.1,414.0 408.1,414.0" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="489.9,368.1 494.9,378.1 484.9,378.1" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="545.8,360.1 550.8,370.1 540.8,370.1" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="598.3,344.6 603.3,354.6 593.3,354.6" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="683.7,287.0 688.7,297.0 678.7,297.0" fill="#2a78d6" stroke="#ffffff" stroke-width="1.5"/>
+<polyline points="132.8,520.9 140.1,519.8 153.4,514.6 167.9,511.9 189.7,510.1 207.7,492.9 224.6,504.0 249.4,500.5 277.1,502.3 308.3,503.0" fill="none" stroke="#6250d6" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="132.8,515.4 138.3,520.9 132.8,526.4 127.3,520.9" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="140.1,514.3 145.6,519.8 140.1,525.3 134.6,519.8" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="153.4,509.1 158.9,514.6 153.4,520.1 147.9,514.6" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="167.9,506.4 173.4,511.9 167.9,517.4 162.4,511.9" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="189.7,504.6 195.2,510.1 189.7,515.6 184.2,510.1" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="207.7,487.4 213.2,492.9 207.7,498.4 202.2,492.9" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="224.6,498.5 230.1,504.0 224.6,509.5 219.1,504.0" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="249.4,495.0 254.9,500.5 249.4,506.0 243.9,500.5" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="277.1,496.8 282.6,502.3 277.1,507.8 271.6,502.3" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="308.3,497.5 313.8,503.0 308.3,508.5 302.8,503.0" fill="#6250d6" stroke="#ffffff" stroke-width="1.5"/>
+<polyline points="111.7,486.3 136.5,472.3 187.5,442.4 249.4,408.9 318.2,374.1 397.2,336.6 503.4,291.0 598.1,253.0 690.6,216.7 752.0,180.9" fill="none" stroke="#eda100" stroke-width="2" stroke-linejoin="round"/>
+<rect x="107.7" y="482.3" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="132.5" y="468.3" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="183.5" y="438.4" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="245.4" y="404.9" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="314.2" y="370.1" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="393.2" y="332.6" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="499.4" y="287.0" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="594.1" y="249.0" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="686.6" y="212.7" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="748.0" y="176.9" width="8.0" height="8.0" fill="#eda100" stroke="#ffffff" stroke-width="1.5"/>
+<polyline points="178.2,480.0 202.1,454.0 240.5,422.6 291.1,389.1 350.2,353.0 421.0,316.1 507.5,273.5 584.4,239.4 674.3,204.6 755.5,161.8" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="178.2,485.5 183.2,475.5 173.2,475.5" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="202.1,459.5 207.1,449.5 197.1,449.5" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="240.5,428.1 245.5,418.1 235.5,418.1" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="291.1,394.6 296.1,384.6 286.1,384.6" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="350.2,358.5 355.2,348.5 345.2,348.5" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="421.0,321.6 426.0,311.6 416.0,311.6" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="507.5,279.0 512.5,269.0 502.5,269.0" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="584.4,244.9 589.4,234.9 579.4,234.9" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="674.3,210.1 679.3,200.1 669.3,200.1" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polygon points="755.5,167.3 760.5,157.3 750.5,157.3" fill="#eb6834" stroke="#ffffff" stroke-width="1.5"/>
+<polyline points="209.5,427.2 263.1,400.2 312.4,373.5 350.7,349.5 395.2,325.7 439.3,302.6 489.2,278.1 522.8,263.9 562.2,247.9 647.2,215.9" fill="none" stroke="#e87ba4" stroke-width="2" stroke-linejoin="round"/>
+<path d="M205.0,422.7L214.0,431.7M214.0,422.7L205.0,431.7" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M258.6,395.7L267.6,404.7M267.6,395.7L258.6,404.7" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M307.9,369.0L316.9,378.0M316.9,369.0L307.9,378.0" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M346.2,345.0L355.2,354.0M355.2,345.0L346.2,354.0" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M390.7,321.2L399.7,330.2M399.7,321.2L390.7,330.2" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M434.8,298.1L443.8,307.1M443.8,298.1L434.8,307.1" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M484.7,273.6L493.7,282.6M493.7,273.6L484.7,282.6" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M518.3,259.4L527.3,268.4M527.3,259.4L518.3,268.4" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M557.7,243.4L566.7,252.4M566.7,243.4L557.7,252.4" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<path d="M642.7,211.4L651.7,220.4M651.7,211.4L642.7,220.4" stroke="#e87ba4" stroke-width="3" stroke-linecap="round"/>
+<polyline points="205.9,426.1 253.0,398.6 298.2,373.5 356.0,345.3 405.6,321.1 452.6,300.6 499.0,280.7 538.5,264.1 586.3,245.8 681.9,250.7" fill="none" stroke="#e34948" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="205.9" cy="426.1" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="253.0" cy="398.6" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="298.2" cy="373.5" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="356.0" cy="345.3" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="405.6" cy="321.1" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="452.6" cy="300.6" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="499.0" cy="280.7" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="538.5" cy="264.1" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="586.3" cy="245.8" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<circle cx="681.9" cy="250.7" r="4.0" fill="#ffffff" stroke="#e34948" stroke-width="2.5"/>
+<text x="802" y="165.8" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">x265</text>
+<text x="802" y="184.9" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">x264</text>
+<text x="802" y="216.6" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">Babe split video</text>
+<text x="802" y="232.6" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">VP9</text>
+<text x="802" y="254.7" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">AV1</text>
+<text x="802" y="296.5" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">Babe block video</text>
+<text x="802" y="507.0" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#4b5563">Babe text video</text>
 </svg>

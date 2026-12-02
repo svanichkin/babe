@@ -222,16 +222,17 @@ converts to RGBA in one pass. Where four blocks meet, the luma is drawn
 toward their mean in a rhombus fading out (radius 3 among 8×8 blocks, 1
 beside 4×4; an edge left; drawn as the luma is decoded): the staircase of
 flat blocks rounds off, +0.56 dB luma at q0 on camera frames, +0.2–0.5 dB
-at q5–q30, Kodak +0.45 at q0, the files the same. A 352×288 camera frame
-decodes in about 0.19–0.36 ms and codes in 0.21–0.43 ms at q0–q70
-(0.9–9.9 KB), against 0.57–0.65 and 0.70–0.77 ms for Go's JPEG; from q80
-(macroblocks of 2) 0.6–0.66 ms. At 3.2 KB block is level with JPEG; from 4
-to 12 KB JPEG keeps 1.6–4 dB more luma PSNR. Text goes below block's q0: 0.23–1.7 KB on the
-same frames (26.9–33.7 dB), coded in 0.10–0.36 ms and decoded in
-0.04–0.18 ms.
-Below, block, text, split and JPEG each on its own scale on four camera
-frames (`tests/ladder.sh`; Kodak and video under
-[Benchmark comparison](#benchmark-comparison)).
+at q5–q30, Kodak +0.45 at q0, the files the same. A 352×198 frame of a
+video call decodes in about 0.20–0.49 ms and codes in 0.24–0.53 ms at
+q0–q70 (1.9–23 KB), against 0.42–0.59 and 0.73–0.92 ms for Go's JPEG. At
+2.8 KB block is about level with JPEG (0.4 dB under); from 4 to 13 KB JPEG
+keeps 1.6–3.5 dB more luma PSNR. Text goes below block's q0: 0.6–3.9 KB on
+the same frames (19.5–24.3 dB), coded in 0.13–0.50 ms and decoded in
+0.06–0.30 ms.
+Below, block, text, split and JPEG each on its own scale on four frames of
+Xiph's video calls (public domain; `tests/xiphstills.sh`, then
+`tests/ladder.sh`, best of 5 runs; the load 3–4 on 8 cores, 2026-12-01).
+Kodak and video are under [Benchmark comparison](#benchmark-comparison).
 
 <img src="docs/charts/encode-q.svg" alt="Encoding time by quality" width="49%"> <img src="docs/charts/decode-q.svg" alt="Decoding time by quality" width="49%">
 <img src="docs/charts/rd-psnr.svg" alt="Quality by size: PSNR" width="49%"> <img src="docs/charts/rd-ssim.svg" alt="Quality by size: SSIM" width="49%">
@@ -265,41 +266,101 @@ The experiments and their numbers are in
 
 ## Benchmark comparison
 
+Measured 2026-12-01 on an Apple M3 (8 cores) with a load of 3–7 from other
+work: sizes and PSNR do not depend on it, the times may be some tens of per
+cent high.
+
 ### Curves: photos and a call
 
-The same curves as the camera frames' above on the 24 Kodak photos
+The same curves as the video calls' frames above on the 24 Kodak photos
 (768×512, each as a 4:2:0 frame; `tests/ladder.sh`, `cmd/laddercurves`,
-best of 5 runs, the codecs' own threads). Split keeps 2.5–4.2 dB more luma
+best of 5 runs, the codecs' own threads). Split keeps 2.2–4.2 dB more luma
 PSNR than block from 0.25 to 3 bits a pixel, and 0.5–2.2 dB more than Go's
-JPEG up to 1.5 bits a pixel (some 75 KB; even at 2, JPEG ahead at 3);
-block is 0.5–5 dB under JPEG but codes its 8.5–139 KB (q0–q70) in
-0.9–2.6 ms and decodes them in 0.7–2.6 ms, against JPEG's 4.1–6.4 and
-2.3–4.2 ms for 8.5–115 KB. Text spans 0.6–17 KB (20.4–25.1 dB) in 0.2–1 ms
-to code and 0.1–0.5 ms to decode.
+JPEG up to 1.5 bits a pixel (some 74 KB; even at 2, JPEG ahead at 3);
+block is 0.2–5 dB under JPEG but codes its 6–140 KB (q0–q70) in 0.8–2.7 ms
+and decodes them in 0.5–2.6 ms, against JPEG's 4.2–5.4 and 2.3–3.3 ms for
+8.5–61 KB. Text spans 0.6–17 KB (20.4–25.1 dB) in 0.2–1 ms to code and
+0.1–0.5 ms to decode.
 
 <img src="docs/charts/kodak/rd-psnr.svg" alt="Kodak: quality by size, PSNR" width="49%"> <img src="docs/charts/kodak/rd-ssim.svg" alt="Kodak: quality by size, SSIM" width="49%">
 <img src="docs/charts/kodak/encode-q.svg" alt="Kodak: encoding time by quality" width="49%"> <img src="docs/charts/kodak/decode-q.svg" alt="Kodak: decoding time by quality" width="49%">
 <img src="docs/charts/kodak/size-q.svg" alt="Kodak: size by quality" width="49%">
 
-Video: 300 frames of a recorded call (352×288, 4:2:0) through Babe split
-video, Babe block video and Babe text video (text cells sent as a call sends
-them), and x264, x265, VP9 and SVT-AV1 through ffmpeg (no B-frames, no lookahead, a
+Video: 300 frames of Xiph's Johnny (a video call, public domain; 352×198,
+4:2:0, 30 frames a second; `tests/xiphframes.sh`) through Babe split video,
+Babe block video and Babe text video (all three as BabeCam runs them), and
+x264, x265, VP9 and SVT-AV1 through ffmpeg (no B-frames, no lookahead, a
 keyframe every 300 frames, crf from the quality), all in one thread
 (`cmd/videocurves`; ffmpeg's CPU time less that of copying the raw frames
-through it). Split video is ahead of x264 at the lowest rates (12 kbit/s:
-27.4 dB against 26.2) and even with it near 28 kbit/s; above that x264 keeps
-1–2.5 dB more, and VP9 and AV1 are ahead of all below some 100 kbit/s
-(16 kbit/s: 32.3 dB). Block video is 3–5 dB under x264. Text video spans 20–121 kbit/s at
-26–28.5 dB (its cells hold through the camera's noise, unchanged frames are
-not sent), coded in 0.18–0.49 ms a frame and decoded in 0.01–0.06 ms. Split video codes
-in 4–25 ms a frame (x264 0.2–1.2, VP9 and AV1 0.4–1.2, x265 1.2–10) and
-decodes in 0.8–5.6 ms (x264 0.02–0.9); block video codes in 0.04–5.8 ms and
-decodes in 0.01–1 ms.
+through it). Split video is ahead of x264 at the lowest rates (5 kbit/s:
+25.3 dB against 24.0; 10 kbit/s: 28.7 against about 27.6) and level with it
+near 15 kbit/s; above that x264 keeps 1–3 dB more. VP9 and AV1 go no lower
+than some 14 kbit/s; from there they and x265 lead, 0.3–3.3 dB over split.
+Block video is 2.5–8 dB under x264. Text video spans 6.5–36 kbit/s at 20.7–23.4 dB (its
+cells hold through the camera's noise, unchanged frames are not sent),
+coded in 0.12–0.35 ms a frame and decoded in under 0.03 ms. Split video
+codes in 1.3–25 ms a frame (x264 0.12–1.1, VP9 and AV1 0.3–0.9, x265
+0.8–7.8) and decodes in 0.3–5.4 ms (x264 0.02–0.7); block video codes in
+0.3–2.4 ms and decodes in 0.02–0.7 ms. The same against the browser's own
+codecs, live and through a simulated network, is on the
+[video page](https://svanichkin.github.io/Babe/video.html).
 
 <img src="docs/charts/video/rd-psnr.svg" alt="Video: quality by bitrate, PSNR" width="49%"> <img src="docs/charts/video/rd-ssim.svg" alt="Video: quality by bitrate, SSIM" width="49%">
 <img src="docs/charts/video/encode.svg" alt="Video: encoding time by bitrate" width="49%"> <img src="docs/charts/video/decode.svg" alt="Video: decoding time by bitrate" width="49%">
 
+### Pictures at the same size
+
+GB82's girl (576×576, CC0) through Babe's three modes, Go's JPEG, WebP
+(cwebp 1.6, method 4) and AVIF (avifenc 1.4, libaom, speed 6, 4:2:0), each
+at its highest quality whose file fits the size (`cmd/compareimages`; RGB
+PSNR against the picture). On photos WebP and AVIF are ahead of Babe at the
+same size; split is ahead of Go's JPEG and of block. The
+[pictures page](https://svanichkin.github.io/Babe/) does the same with any
+picture in the browser.
+
+| 6 KB |  Setting | Bytes | RGB PSNR |
+|---|---:|---:|---:|
+| Babe split | q21 | 5574 | 27.42 dB |
+| Babe block | q0 | 5862 | 25.15 dB |
+| Babe text | q77 | 5871 | 23.14 dB |
+| JPEG (Go) | q1 | 7137 (its smallest) | 22.71 dB |
+| WebP (cwebp, method 4) | q2 | 5858 | 28.52 dB |
+| AVIF (avifenc, speed 6) | q21 | 5775 | 29.99 dB |
+
+| 20 KB |  Setting | Bytes | RGB PSNR |
+|---|---:|---:|---:|
+| Babe split | q47 | 19041 | 31.62 dB |
+| Babe block | q21 | 19437 | 29.32 dB |
+| Babe text | q100 | 13984 | 26.07 dB |
+| JPEG (Go) | q28 | 19999 | 30.71 dB |
+| WebP (cwebp, method 4) | q58 | 19728 | 34.04 dB |
+| AVIF (avifenc, speed 6) | q55 | 19959 | 35.28 dB |
+
+Click a picture for it at full size; Babe's, WebP's and AVIF's are what
+they decode to, saved as PNG (the sizes are those of their files beside
+them in `samples/`).
+
+**6 KB:** Babe split, block and text; JPEG, WebP and AVIF.
+
+<a href="samples/girl-6k/split.png"><img src="samples/girl-6k/split.png" alt="Babe split, 6 KB" width="32%"></a> <a href="samples/girl-6k/block.png"><img src="samples/girl-6k/block.png" alt="Babe block, 6 KB" width="32%"></a> <a href="samples/girl-6k/text.png"><img src="samples/girl-6k/text.png" alt="Babe text, 6 KB" width="32%"></a>
+<a href="samples/girl-6k/jpeg.jpg"><img src="samples/girl-6k/jpeg.jpg" alt="JPEG, 7 KB" width="32%"></a> <a href="samples/girl-6k/webp.png"><img src="samples/girl-6k/webp.png" alt="WebP, 6 KB" width="32%"></a> <a href="samples/girl-6k/avif.png"><img src="samples/girl-6k/avif.png" alt="AVIF, 6 KB" width="32%"></a>
+
+**20 KB:** the same.
+
+<a href="samples/girl-20k/split.png"><img src="samples/girl-20k/split.png" alt="Babe split, 20 KB" width="32%"></a> <a href="samples/girl-20k/block.png"><img src="samples/girl-20k/block.png" alt="Babe block, 20 KB" width="32%"></a> <a href="samples/girl-20k/text.png"><img src="samples/girl-20k/text.png" alt="Babe text, 14 KB" width="32%"></a>
+<a href="samples/girl-20k/jpeg.jpg"><img src="samples/girl-20k/jpeg.jpg" alt="JPEG, 20 KB" width="32%"></a> <a href="samples/girl-20k/webp.png"><img src="samples/girl-20k/webp.png" alt="WebP, 20 KB" width="32%"></a> <a href="samples/girl-20k/avif.png"><img src="samples/girl-20k/avif.png" alt="AVIF, 20 KB" width="32%"></a>
+
+Again with:
+
+```sh
+go run ./cmd/compareimages -input dataset/gb82/girl-lossless.png -out samples/girl-6k -bytes 6000
+go run ./cmd/compareimages -input dataset/gb82/girl-lossless.png -out samples/girl-20k -bytes 20000
+```
+
 ### Lossless: complete encode/decode cycle
+
+Measured 2026-11 by block q100, before the modes had their names; not
+measured again since.
 
 All codecs and JPEG XL settings received the same decoded 5152×7728 opaque 8-bit RGB image.
 Each measurement is a complete encode followed by a decode, with separate
@@ -323,57 +384,6 @@ method 4; PNG used Go's PNG encoder followed by OxiPNG `-o2`. These settings
 affect both size and speed. Times include process startup and PPM input/output;
 the image and settings differ from the JPEG comparison below. See
 [methodology and per-round results](docs/performance.md#lossless-cli-comparison).
-
-### JPEG and BABE at comparable sizes
-
-The same 800×572 [source image](samples/source.jpg) was decoded to opaque RGB
-and encoded by Go's JPEG encoder and BABE. Quality settings were selected for
-similar encoded sizes **on this image**; equal quality numbers do not imply
-equal size or visual quality. PSNR compares decoded RGB against the decoded
-source (which is itself a JPEG); higher PSNR does not always mean a better
-perceptual result.
-
-Each time is a median of three complete encode/decode cycles after warm-up,
-with process startup and disk I/O included. CPU is user plus system time across
-threads; peak RSS is the highest individual process peak in the cycle. The
-image is small, so process and file overhead account for a substantial portion
-of these timings. The machine was heavily loaded during the latest run and
-individual cycle times varied; see [per-round data and methodology](docs/performance.md#jpeg-at-comparable-sizes).
-
-| Size target | Format and setting | Encoded size | RGB PSNR | Encode | Decode | Full cycle | CPU / cycle | Peak RSS |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| Small | JPEG q1 | 9,256 B | 21.73 dB | 0.0134 s | 0.0127 s | 0.0258 s | 0.0227 s | 7.3 MiB |
-| Small | BABE q0 | 8,843 B | 23.91 dB | 0.0106 s | 0.0106 s | 0.0213 s | 0.0244 s | 9.5 MiB |
-| Medium | JPEG q80 | 71,042 B | 35.40 dB | 0.0163 s | 0.0138 s | 0.0297 s | 0.0257 s | 7.3 MiB |
-| Medium | BABE q17 | 71,960 B | 30.47 dB | 0.0112 s | 0.0110 s | 0.0225 s | 0.0265 s | 9.8 MiB |
-
-### Visual comparison
-
-Click an image to inspect it at full resolution. JPEG previews are the encoded
-JPEG files. BABE previews are decoded pixels saved losslessly as PNG; the
-sizes above refer to the `.babe` bitstreams, not these PNG previews.
-
-**Small:** JPEG q1 (9,256 B) on the left; BABE q0 (8,843 B) on the right.
-BABE is 4.5% smaller.
-
-<a href="samples/jpeg-q1.jpg"><img src="samples/jpeg-q1.jpg" alt="JPEG q1" width="49%"></a>
-<a href="samples/babe-q0.png"><img src="samples/babe-q0.png" alt="BABE q0" width="49%"></a>
-
-**Medium:** JPEG q80 (71,042 B) on the left; BABE q17 (71,960 B) on the right.
-BABE is 1.3% larger. JPEG has higher PSNR on this image at these sizes.
-
-<a href="samples/jpeg-q80.jpg"><img src="samples/jpeg-q80.jpg" alt="JPEG q80" width="49%"></a>
-<a href="samples/babe-q17.png"><img src="samples/babe-q17.png" alt="BABE q17" width="49%"></a>
-
-Recreate the images and size/PSNR figures with:
-
-```sh
-go run ./cmd/compareimages -input samples/source.jpg -out samples -jpeg-quality 1 -babe-quality 0
-go run ./cmd/compareimages -input samples/source.jpg -out samples -jpeg-quality 80 -babe-quality 17
-```
-
-The tables above were measured with the block mode before the modes had
-their names (`BABE` there is block).
 
 ## License
 
