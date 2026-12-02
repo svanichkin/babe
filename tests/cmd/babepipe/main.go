@@ -32,6 +32,13 @@ func main() {
 	runtime.GOMAXPROCS(1)
 	a := os.Args[1:]
 	var err error
+	if mb, e := strconv.Atoi(os.Getenv("BABEPIPE_BALLAST")); e == nil && mb > 0 {
+		// A heap held but never touched (no memory used): the heap's goal
+		// above the frames' churn, the scavenger leaves its pages (an
+		// experiment).
+		ballast = make([]byte, mb<<20)
+		defer runtime.KeepAlive(ballast)
+	}
 	if p := os.Getenv("BABEPIPE_PROF"); p != "" { // a CPU profile of the run
 		f, err := os.Create(p)
 		if err != nil {
@@ -66,6 +73,8 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+var ballast []byte
 
 func size(s string) (int, int, error) {
 	p := strings.Split(s, "x")
@@ -178,10 +187,10 @@ func enc(kind, qs, wh, inPath, outPath string) error {
 }
 
 // put420 writes 4:4:4 planes as 4:2:0 (the chroma a 2x2 mean).
-func put420(w io.Writer, y, cb, cr []byte, width, height int, buf []byte) {
+func put420(w io.Writer, y, cb, cr []byte, width, height int, buf *[]byte) {
 	w.Write(y[:width*height])
 	for _, p := range [][]byte{cb, cr} {
-		buf = buf[:0]
+		b := (*buf)[:0]
 		for yy := 0; yy < height; yy += 2 {
 			for x := 0; x < width; x += 2 {
 				s, k := 0, 0
@@ -193,10 +202,11 @@ func put420(w io.Writer, y, cb, cr []byte, width, height int, buf []byte) {
 						}
 					}
 				}
-				buf = append(buf, byte((s+k/2)/k))
+				b = append(b, byte((s+k/2)/k))
 			}
 		}
-		w.Write(buf)
+		w.Write(b)
+		*buf = b
 	}
 }
 
@@ -247,7 +257,7 @@ func dec(kind, inPath, outPath string) error {
 		}
 		data = data[n:]
 		if y != nil { // a frame not sent: the picture before again
-			put420(bw, y, cb, cr, w, h, buf)
+			put420(bw, y, cb, cr, w, h, &buf)
 		}
 	}
 	if err := bw.Flush(); err != nil {

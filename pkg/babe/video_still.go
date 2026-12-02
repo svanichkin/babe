@@ -74,6 +74,28 @@ func splitDiff(frame *image.YCbCr, p *[3][]byte, w, x0, y0, x1, y1 int) int {
 	return s
 }
 
+// splitDiffY2 is splitDiff by the luma of every other pixel each way, times
+// 4 (as many pixels).
+func splitDiffY2(frame *image.YCbCr, p *[3][]byte, w, x0, y0, x1, y1 int) int {
+	s := 0
+	for y := y0; y < y1; y += 2 {
+		yo := frame.YOffset(x0, y)
+		fy, py := frame.Y[yo:yo+x1-x0], p[0][y*w+x0:y*w+x1]
+		for x := 0; x < len(fy); x += 2 {
+			s += absInt(int(fy[x]) - int(py[x]))
+		}
+	}
+	return 4 * s
+}
+
+// diff is the still picture's measure of a rectangle's change: the luma of
+// every other pixel each way (splitDiffY2), not Y, Cb and Cr everywhere
+// (2026-12-02: 10-15% fewer frames sent, 2-12% fewer bytes, the luma within
+// 0.1 dB but q0's 0.2-0.4; crops as before by eye).
+func (s *splitStill) diff(frame *image.YCbCr, p *[3][]byte, w, x0, y0, x1, y1 int) int {
+	return splitDiffY2(frame, p, w, x0, y0, x1, y1)
+}
+
 // rects calls f for each 16 x 16 of a w x h frame.
 func (*splitStill) rects(w, h int, f func(i, x0, y0, x1, y1 int)) {
 	i := 0
@@ -109,13 +131,13 @@ func (s *splitStill) look(frame *image.YCbCr, source, shown *[3][]byte, q int, o
 	s.moving = false
 	s.rects(w, h, func(i, x0, y0, x1, y1 int) {
 		limit := floor * (x1 - x0) * (y1 - y0)
-		moving := !hasCam || splitDiff(frame, &s.cam, w, x0, y0, x1, y1)*10 > limit*BlockVideoMoving
+		moving := !hasCam || s.diff(frame, &s.cam, w, x0, y0, x1, y1)*10 > limit*BlockVideoMoving
 		s.moving = s.moving || moving
 		if !moving && s.age[i] >= splitStillAge {
 			limit /= 2
 		}
-		s.changed[i] = splitDiff(frame, source, w, x0, y0, x1, y1) > limit
-		if s.changed[i] && !moving && !old && splitDiff(frame, shown, w, x0, y0, x1, y1)*10 < s.after[i]*splitStillGain {
+		s.changed[i] = s.diff(frame, source, w, x0, y0, x1, y1) > limit
+		if s.changed[i] && !moving && !old && s.diff(frame, shown, w, x0, y0, x1, y1)*10 < s.after[i]*splitStillGain {
 			s.changed[i] = false
 		}
 	})
@@ -125,7 +147,7 @@ func (s *splitStill) look(frame *image.YCbCr, source, shown *[3][]byte, q int, o
 		if !s.near[i] && (x > 0 && s.near[i-1] || x+1 < tw && s.near[i+1] || y > 0 && s.near[i-tw] || y+1 < th && s.near[i+tw]) {
 			for sy := y0; sy+4 <= y1 && !s.changed[i]; sy += 4 {
 				for sx := x0; sx+4 <= x1 && !s.changed[i]; sx += 4 {
-					s.changed[i] = splitDiff(frame, source, w, sx, sy, sx+4, sy+4) > floor*16
+					s.changed[i] = s.diff(frame, source, w, sx, sy, sx+4, sy+4) > floor*16
 				}
 			}
 		}
@@ -163,31 +185,10 @@ func (s *splitStill) still(w, h int) []bool {
 // keep keeps the camera's frame.
 func (s *splitStill) keep(frame *image.YCbCr) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
-	for c := range s.cam {
-		s.cam[c] = grow(s.cam[c], w*h)
-	}
+	// The luma alone: the still picture reads no more (diff).
+	s.cam[0] = grow(s.cam[0], w*h)
 	for y := range h {
-		if frame.SubsampleRatio == image.YCbCrSubsampleRatio444 {
-			yo, co := frame.YOffset(0, y), frame.COffset(0, y)
-			copy(s.cam[0][y*w:(y+1)*w], frame.Y[yo:])
-			copy(s.cam[1][y*w:(y+1)*w], frame.Cb[co:])
-			copy(s.cam[2][y*w:(y+1)*w], frame.Cr[co:])
-			continue
-		}
-		if r := frame.SubsampleRatio; r == image.YCbCrSubsampleRatio420 || r == image.YCbCrSubsampleRatio422 {
-			yo, co := frame.YOffset(0, y), frame.COffset(0, y)
-			copy(s.cam[0][y*w:(y+1)*w], frame.Y[yo:])
-			fb, fr := frame.Cb[co:], frame.Cr[co:]
-			db, dr := s.cam[1][y*w:(y+1)*w], s.cam[2][y*w:(y+1)*w]
-			for x := range db {
-				db[x], dr[x] = fb[x>>1], fr[x>>1]
-			}
-			continue
-		}
-		for x := range w {
-			ci := frame.COffset(x, y)
-			s.cam[0][y*w+x], s.cam[1][y*w+x], s.cam[2][y*w+x] = frame.Y[frame.YOffset(x, y)], frame.Cb[ci], frame.Cr[ci]
-		}
+		copy(s.cam[0][y*w:(y+1)*w], frame.Y[frame.YOffset(0, y):])
 	}
 }
 
@@ -202,7 +203,7 @@ func (s *splitStill) sent(frame *image.YCbCr, shown *[3][]byte, copied []bool) {
 	}
 	s.rects(w, h, func(i, x0, y0, x1, y1 int) {
 		if copied == nil || !copied[y0/bspTile*((w+bspTile-1)/bspTile)+x0/bspTile] {
-			s.age[i], s.after[i] = 0, splitDiff(frame, shown, w, x0, y0, x1, y1)
+			s.age[i], s.after[i] = 0, s.diff(frame, shown, w, x0, y0, x1, y1)
 		}
 	})
 }
