@@ -120,6 +120,12 @@ func FuzzByteRangeDecode(f *testing.F) {
 
 func TestQuadPlanesMatchOriginalDecoder(t *testing.T) {
 	e, d := NewEncoder(), NewDecoder()
+	compared := 0
+	defer func() {
+		if compared == 0 && !t.Failed() {
+			t.Skip("every stream here uses what the original decoder does not")
+		}
+	}()
 	// Sides of 4: others go padded (block_pad.go; the compression test).
 	for _, dims := range []image.Point{{4, 4}, {16, 20}, {256, 128}} {
 		img := image.NewRGBA(image.Rect(0, 0, dims.X, dims.Y))
@@ -135,6 +141,12 @@ func TestQuadPlanesMatchOriginalDecoder(t *testing.T) {
 					t.Fatal(err)
 				}
 				raw := e.raw.Bytes()
+				// The original decoder knows the plain channels only: not the
+				// prediction, the merged macroblocks, the palette or glyphs.
+				if raw[9]&(channelFlagPredict|channelFlagMerge|channelFlagPalette|channelFlagGlyph) != 0 {
+					continue
+				}
+				compared++
 				pos := payloadHeaderSize
 				// Sides not multiples of 4: the padded picture is coded
 				// (block_pad.go), the decoder cuts it.
