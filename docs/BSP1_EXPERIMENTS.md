@@ -5028,3 +5028,12 @@ Seen in BabeCam: split video greenish. Rolled back d0cb528 and 9ac8902; split is
 - A post filter against green rejected: the tint is lost in coding, a filter would shift greys too.
 - Also: at the same q the user saw no size change on 4.jpg (old 783, new 779 bytes at q15): the gains were at the same RGB PSNR.
 - Rolled back (the user). The video format is back as before 9ac8902: Say's protocol must go up again (another repository).
+
+## The predictive photo layer at low q and on equal luma (dropped)
+
+The other session's predictive photo layer (uncommitted; each pixel's Co = R - B, Y, Cg = G - (R + B)/2 quantized by steps (99 - q)/2 and 98 - q, predicted from its neighbours, residuals by FSE; the coder tries it only from q88 on pictures of 512x512 and up) forced at lower q through a temporary hook, against split on the same picture.
+- call1's frame 30 (352x288): split q20 685 bytes, 31.49 dB RGB PSNR; the photo layer q0 2850 bytes, 27.04 dB, q60 6137 bytes, 31.03 dB: posterized flat patches. q50: split 2588 bytes, 37.02 dB; photo 5231 bytes, 32.02 dB. q80: split 12261 bytes, 43.87 dB; photo q85 12053 bytes, 44.49 dB, by eye alike.
+- Kodak q50: kodim04 split 21482 bytes, 32.13 dB, photo 58863 bytes, 29.14 dB; kodim23 split 17643 bytes, 33.92 dB, photo 45336 bytes, 28.31 dB.
+- Its luma (R + 2G + B)/4 replaced by (R + G + B)/3 (G = Y + 2Cg/3 back): within +-0.6% bytes and +-0.2 dB at q80 and q90 (call1, kodim04, kodim23), +-2% and +0.1 dB at q50, by eye the same.
+- Also seen: the photo layer's PSNR at q75 and q80 below its q70 (call1 35.68, 36.64 against 38.23 dB).
+- Dropped (the user): the photo layer stays where it is, split stays on Y, Cb, Cr.
