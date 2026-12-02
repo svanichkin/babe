@@ -120,7 +120,8 @@ func FuzzByteRangeDecode(f *testing.F) {
 
 func TestQuadPlanesMatchOriginalDecoder(t *testing.T) {
 	e, d := NewEncoder(), NewDecoder()
-	for _, dims := range []image.Point{{1, 1}, {2, 3}, {17, 19}, {256, 129}} {
+	// Sides of 4: others go padded (block_pad.go; the compression test).
+	for _, dims := range []image.Point{{4, 4}, {16, 20}, {256, 128}} {
 		img := image.NewRGBA(image.Rect(0, 0, dims.X, dims.Y))
 		for y := 0; y < dims.Y; y++ {
 			for x := 0; x < dims.X; x++ {
