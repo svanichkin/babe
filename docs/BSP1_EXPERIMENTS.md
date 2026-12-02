@@ -5005,3 +5005,16 @@ Then:
   - DPCM in noisy 8x8 cells chosen by noise: worse at every threshold and step tried (Kodak q70 +2 to +28%).
   - q100 lossless, RCT and YCoCg-R against G, R-G, B-G for the lossless photo coder: G differences best (Kodak +7.20% vs split, RCT +7.68%, YCoCg-R +8.29%).
 - Kept (the user).
+
+## Equal luma for every split colour picture and for split video (kept)
+
+Carried equal luma to every split colour picture and to split video, with no exceptions by the picture's kind (the user). Code commit 9ac8902.
+- First a check without changing the codec: Johnny's frames to RGB, coded as the codec codes YCbCr frames but with equal-luma planes in them. At the same RGB PSNR, bytes a frame: q0 -4.8%, q10 -18.7%, q20 -6.5%, q30 -12.1%, q40 -8.4%, q50 -10.0%, q60 -11.7%.
+- Done: YCbCr pictures (JPEG; Go reads JPEG as YCbCr) go to equal luma too, straight by a linear map in 1/128 (lin3: Y + (61u + 29v)/128, 128 + (-113u + 90v)/128, 128 + (-79u - 91v)/128, with u, v = Cb, Cr - 128; back: Y + (24c + 65d)/128, 128 + (-86c - 85d)/128, 128 + (74c - 107d)/128), NEON, SSE2 and Go alike bit for bit. Split video converts each camera frame into equal luma first, so its still picture, refresh and copies compare in one space; the planes it hands back and the decoder hands out are Y, Cb, Cr (valid until the next call); DecodeNative and PictureNative give Y, Cb, Cr.
+- Video format changed: Say's protocol must go up (another repository).
+- Johnny 352x198 (4:4:4 in) at HEAD's same RGB PSNR: q0 +0.7%, q10 -13.2%, q20 -7.4%, q30 -12.6%, q40 -5.9%, q50 -10.7%, q60 -3.0%.
+- Timed (babepipe, ABAB BABA AABB BBAA, least of 5 a round, load 3-5), medians, ms a frame: coding q20 1.630 -> 1.663 (+2.0%), q50 6.921 -> 7.091 (+2.5%); decoding q20 0.410 -> 0.414 (+1.1%), q50 0.925 -> 0.932 (+0.7%).
+- JPEG in (Kodak 01, 05, 08, 23, GB82 girl and sunset as JPEG q95, read back as YCbCr), at the same q: q10 29504 -> 28415 bytes (-3.7%), RGB PSNR 24.83 -> 24.88; q30 -1.0%, 27.97 -> 28.04; q50 -0.6%, 31.85 -> 31.89; q70 +0.1%, 38.14 -> 38.14.
+- PNG pictures, block and text bit for bit as before.
+- Also checked: the user's run of the CLI on a JPEG showed the same size before and after the first commit (d0cb528): JPEG came in as YCbCr and was left on YCbCr; fixed here.
+- Kept (the user).
