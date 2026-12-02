@@ -1453,6 +1453,11 @@ func (d *Decoder) decodeBSP(data []byte) (*image.RGBA, error) {
 // film grain, curves): what a video coder keeps as its reference
 // (cmd/babecam). Without colour Cb and Cr are 128.
 func (d *Decoder) DecodePlanes(data []byte) (w, h int, y, cb, cr []byte, err error) {
+	return d.decodePlanes(data, func(n int) []byte { return make([]byte, n) })
+}
+
+// decodePlanes is DecodePlanes, the planes in buf's slices (of n bytes).
+func (d *Decoder) decodePlanes(data []byte, buf func(n int) []byte) (w, h int, y, cb, cr []byte, err error) {
 	if len(data) < 4 || string(data[:4]) != splitMagic {
 		return 0, 0, nil, nil, nil, fmt.Errorf("not a BSP1 image")
 	}
@@ -1462,12 +1467,13 @@ func (d *Decoder) DecodePlanes(data []byte) (w, h int, y, cb, cr []byte, err err
 		return 0, 0, nil, nil, nil, err
 	}
 	d.drawn = drawnPlanes{data: data, w: w, h: h, color: color, crv: crvRef, ok: true}
-	y = append([]byte(nil), d.bspChans[0].rec[:w*h]...)
+	y = buf(w * h)
+	copy(y, d.bspChans[0].rec[:w*h])
+	cb, cr = buf(w*h), buf(w*h)
 	if color {
-		cb = append([]byte(nil), d.bspChans[1].rec[:w*h]...)
-		cr = append([]byte(nil), d.bspChans[2].rec[:w*h]...)
+		copy(cb, d.bspChans[1].rec[:w*h])
+		copy(cr, d.bspChans[2].rec[:w*h])
 	} else {
-		cb, cr = make([]byte, w*h), make([]byte, w*h)
 		for i := range cb {
 			cb[i], cr[i] = 128, 128
 		}

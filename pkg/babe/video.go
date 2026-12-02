@@ -94,7 +94,50 @@ func videoPals(img []byte) int {
 // videoRing is the frames kept: the last videoKeep, and the marks.
 type videoRing struct {
 	f, marks []videoFrame
+	spare    [][]byte // planes of frames no longer kept, for the next ones
 }
+
+// buf is a plane of n bytes: a spare one, or new.
+func (r *videoRing) buf(n int) []byte {
+	for k := len(r.spare) - 1; k >= 0; k-- {
+		if b := r.spare[k]; cap(b) >= n {
+			r.spare = append(r.spare[:k], r.spare[k+1:]...)
+			return b[:n]
+		}
+	}
+	return make([]byte, n)
+}
+
+// release makes the planes of the frames in old no longer kept spare (a
+// frame in both lists counted once).
+func (r *videoRing) release(old []videoFrame) {
+	seen := map[uint16]bool{}
+	for _, o := range old {
+		if seen[o.id] {
+			continue
+		}
+		seen[o.id] = true
+		kept := false
+		for _, fs := range [][]videoFrame{r.f, r.marks} {
+			for _, f := range fs {
+				if f.id == o.id && len(f.planes[0]) > 0 && len(o.planes[0]) > 0 && &f.planes[0][0] == &o.planes[0][0] {
+					kept = true
+				}
+			}
+		}
+		if kept {
+			continue
+		}
+		for _, p := range append(o.planes[:], o.source[:]...) {
+			if cap(p) > 0 && len(r.spare) < 2*videoSpare {
+				r.spare = append(r.spare, p[:cap(p)])
+			}
+		}
+	}
+}
+
+// videoSpare is the most planes kept spare.
+const videoSpare = 12
 
 // keep puts frame id at the end of fs, at most n (a frame of the same
 // number before goes).
@@ -116,10 +159,25 @@ func (r *videoRing) put(id uint16, w, h int, p [3][]byte, img []byte) {
 	f := videoFrame{id: id, w: w, h: h, planes: p}
 	copy(f.head[:], img[:videoHead])
 	f.pal = append([]byte(nil), img[bspHeaderSize:bspHeaderSize+videoPals(img)]...)
+	var old []videoFrame
+	if len(r.f) >= videoKeep {
+		old = append(old, r.f[0])
+	}
+	if id%videoMarkEvery == 0 && len(r.marks) >= videoMarks {
+		old = append(old, r.marks[0])
+	}
+	for _, fs := range [][]videoFrame{r.f, r.marks} {
+		for _, g := range fs {
+			if g.id == id {
+				old = append(old, g) // replaced
+			}
+		}
+	}
 	r.f = keep(r.f, videoKeep, f)
 	if id%videoMarkEvery == 0 {
 		r.marks = keep(r.marks, videoMarks, f)
 	}
+	r.release(old)
 }
 
 // head is frame id's image header but the checksum, and its palettes
@@ -342,7 +400,9 @@ func (v *SplitVideoEncoder) LastKey() bool { return v.lastKey }
 
 // Encode codes a frame at quality q (0-99) and returns it with the planes
 // the decoder will show. With SkipUnchanged, nil data means the previous
-// picture stays; no new video reference is created.
+// picture stays; no new video reference is created. The planes are the
+// coder's references: valid while it keeps the frame (videoKeep frames at
+// least), then their memory goes to the frames after.
 func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, cb, cr []byte, err error) {
 	q = min(99, max(0, q))
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
@@ -445,7 +505,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 		return nil, nil, nil, nil, err
 	}
-	dw, dh, y, cb, cr, err := v.Dec.DecodePlanes(b)
+	dw, dh, y, cb, cr, err := v.Dec.decodePlanes(b, v.ring.buf)
 	v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -457,6 +517,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	// a skipped frame; no new reference).
 	if v.SkipUnchanged && !key && !refresh && !recovering && refID == v.prev && q == v.lastQ &&
 		bytes.Equal(y, ref[0]) && bytes.Equal(cb, ref[1]) && bytes.Equal(cr, ref[2]) {
+		v.ring.spare = append(v.ring.spare, y, cb, cr) // not kept
 		return nil, ref[0], ref[1], ref[2], nil
 	}
 	id := v.id
@@ -469,17 +530,29 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	var source [3][]byte
 	if v.SkipUnchanged {
 		for c := range source {
-			source[c] = make([]byte, w*h)
+			source[c] = v.ring.buf(w * h)
 		}
-		if frame.SubsampleRatio == image.YCbCrSubsampleRatio444 {
-			// 4:4:4: the rows copied whole.
+		switch frame.SubsampleRatio {
+		case image.YCbCrSubsampleRatio444:
+			// The rows copied whole.
 			for py := 0; py < h; py++ {
 				yo, co := frame.YOffset(0, py), frame.COffset(0, py)
 				copy(source[0][py*w:(py+1)*w], frame.Y[yo:yo+w])
 				copy(source[1][py*w:(py+1)*w], frame.Cb[co:co+w])
 				copy(source[2][py*w:(py+1)*w], frame.Cr[co:co+w])
 			}
-		} else {
+		case image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio422:
+			// The chroma a column of two pixels (and 4:2:0 a row of two).
+			for py := 0; py < h; py++ {
+				yo, co := frame.YOffset(0, py), frame.COffset(0, py)
+				copy(source[0][py*w:(py+1)*w], frame.Y[yo:yo+w])
+				cbr, crr := frame.Cb[co:], frame.Cr[co:]
+				dcb, dcr := source[1][py*w:(py+1)*w], source[2][py*w:(py+1)*w]
+				for px := range dcb {
+					dcb[px], dcr[px] = cbr[px>>1], crr[px>>1]
+				}
+			}
+		default:
 			for py := 0; py < h; py++ {
 				for px := 0; px < w; px++ {
 					i, ci := py*w+px, frame.COffset(px, py)
@@ -662,7 +735,7 @@ func FrameID(data []byte) (uint16, bool) {
 }
 
 // Decode decodes a frame into its planes (as SplitVideoEncoder.Encode returned
-// them); ErrVideoNoRef when its reference is not here.
+// them, and valid as long); ErrVideoNoRef when its reference is not here.
 func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err error) {
 	id, ok := FrameID(data)
 	if !ok {
@@ -688,7 +761,7 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 		v.Dec.Ref, body = ref, img
 	}
 	v.Dec.refHalf = data[0] != videoKey && data[0]&videoHalf != 0
-	w, h, y, cb, cr, err = v.Dec.DecodePlanes(body)
+	w, h, y, cb, cr, err = v.Dec.decodePlanes(body, v.ring.buf)
 	v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 	if err != nil {
 		return 0, 0, nil, nil, nil, err

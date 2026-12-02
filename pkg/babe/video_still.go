@@ -54,6 +54,17 @@ func splitDiff(frame *image.YCbCr, p *[3][]byte, w, x0, y0, x1, y1 int) int {
 			}
 			continue
 		}
+		if r := frame.SubsampleRatio; r == image.YCbCrSubsampleRatio420 || r == image.YCbCrSubsampleRatio422 {
+			// The chroma a column of two pixels (and 4:2:0 a row of two).
+			yo, co := frame.YOffset(x0, y), frame.COffset(0, y)
+			fy, fb, fr := frame.Y[yo:yo+n], frame.Cb[co:], frame.Cr[co:]
+			py, pb, pr := p[0][i:i+n], p[1][i:i+n], p[2][i:i+n]
+			for k := range fy {
+				c := (x0 + k) >> 1
+				s += absInt(int(fy[k])-int(py[k])) + absInt(int(fb[c])-int(pb[k])) + absInt(int(fr[c])-int(pr[k]))
+			}
+			continue
+		}
 		for x := x0; x < x1; x++ {
 			ci := frame.COffset(x, y)
 			s += absInt(int(frame.Y[frame.YOffset(x, y)])-int(p[0][i])) + absInt(int(frame.Cb[ci])-int(p[1][i])) + absInt(int(frame.Cr[ci])-int(p[2][i]))
@@ -161,6 +172,16 @@ func (s *splitStill) keep(frame *image.YCbCr) {
 			copy(s.cam[0][y*w:(y+1)*w], frame.Y[yo:])
 			copy(s.cam[1][y*w:(y+1)*w], frame.Cb[co:])
 			copy(s.cam[2][y*w:(y+1)*w], frame.Cr[co:])
+			continue
+		}
+		if r := frame.SubsampleRatio; r == image.YCbCrSubsampleRatio420 || r == image.YCbCrSubsampleRatio422 {
+			yo, co := frame.YOffset(0, y), frame.COffset(0, y)
+			copy(s.cam[0][y*w:(y+1)*w], frame.Y[yo:])
+			fb, fr := frame.Cb[co:], frame.Cr[co:]
+			db, dr := s.cam[1][y*w:(y+1)*w], s.cam[2][y*w:(y+1)*w]
+			for x := range db {
+				db[x], dr[x] = fb[x>>1], fr[x>>1]
+			}
 			continue
 		}
 		for x := range w {
