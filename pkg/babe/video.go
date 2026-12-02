@@ -371,7 +371,13 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 var SplitVideoHalfFrom = 30
 
 // NewSplitVideoEncoder codes with enc, the reference drawn by dec.
+//
+// Video draws its chroma unblurred (Decoder.ChromaBlur -1, on dec here and
+// on NewSplitVideoDecoder's): the blur works below q30 only, and there gave
+// nothing to the eye (Johnny q10 / q15 / q20 42 -> 43, 49, 62 -> 63 B a
+// frame, the luma within 0.04 dB, the chroma within 0.03; 2026-12-02).
 func NewSplitVideoEncoder(enc *Encoder, dec *Decoder) *SplitVideoEncoder {
+	dec.ChromaBlur = -1
 	return &SplitVideoEncoder{Enc: enc, Dec: dec}
 }
 
@@ -708,7 +714,12 @@ type SplitVideoDecoder struct {
 }
 
 // NewSplitVideoDecoder decodes with dec (its split settings as the encoder's).
-func NewSplitVideoDecoder(dec *Decoder) *SplitVideoDecoder { return &SplitVideoDecoder{Dec: dec} }
+// NewSplitVideoDecoder is split video's decoder (its chroma unblurred, as
+// NewSplitVideoEncoder's).
+func NewSplitVideoDecoder(dec *Decoder) *SplitVideoDecoder {
+	dec.ChromaBlur = -1
+	return &SplitVideoDecoder{Dec: dec}
+}
 
 // Picture is the frame Decode returned last as it is shown: through the
 // split RGB stages (babe.Decoder.Picture); its planes stay the

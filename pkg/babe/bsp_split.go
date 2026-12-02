@@ -1087,6 +1087,20 @@ func inHybridCell(cells []uint64, tilesX, x, y int) bool {
 // in integers (a sum times a reciprocal, rounded): rows by their windows'
 // sums (the kernels, 16 pixels a step; Go at the edges), then columns by
 // running sums of whole rows in uint16 lanes, both in parallel bands.
+// blurPool holds boxBlurPlane's buffers: a video blurs every frame (fresh
+// memory a frame cost runtime.madvise and its clearing a third of split
+// video's coding).
+var blurPool sync.Pool
+
+// blurTmp is a buffer of n bytes from blurPool (its content any: every byte
+// is written before read).
+func blurTmp(n int) []byte {
+	if b, ok := blurPool.Get().(*[]byte); ok && cap(*b) >= n {
+		return (*b)[:n]
+	}
+	return make([]byte, n)
+}
+
 func boxBlurPlane(p []byte, w, h, r int, parallel bool) {
 	if r > 127 {
 		// Sums of more than 255 bytes do not fit the kernels' uint16 lanes.
@@ -1095,7 +1109,8 @@ func boxBlurPlane(p []byte, w, h, r int, parallel bool) {
 	}
 	n := 2*r + 1
 	inv := (1<<16 + n/2) / n // 1/n in 1/65536
-	tmp := make([]byte, w*h)
+	tmp := blurTmp(w * h)
+	defer blurPool.Put(&tmp)
 	parallelRows(parallel, w, h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			row, out := p[y*w:(y+1)*w], tmp[y*w:(y+1)*w]
