@@ -5133,3 +5133,16 @@ In searchMVs each 32x32 quarter searched only around the tile's whole-tile shift
   - call3 q50: best 3.29 -> 3.28, median 3.68 -> 4.08 (+11%); CPU 2.33 -> 2.41.
 - No gain: the wide search still runs often, and the search is not what the frame waits for.
 - Rolled back (the user).
+
+## Split video: no texture searched where a copy wins (rolled back)
+
+In planSplit (pkg/babe/bsp_plan.go), before btcBest on a video tile (copyTile, rel cellNone), the unshifted copy's cost (luma SSE*wt + lam*bspCopyBits + the chroma's weighed, copyChroma at half chroma) was compared with lam*(bspLeafBits+bspBTCFlagBits)+chromaLeaf, the least any textured leaf costs. Below it, the BTC search was skipped.
+- Checked: the same bytes (video hashes call1/call3 q30/q50 as without it); tests/same.sh 354 files IDENTICAL.
+- Timing (2026-12-03, against HEAD with the tile order (cdba1d2), load average 5.6-6.6, AABB ABAB AABB, 6 rounds each; ms a frame best / median, CPU seconds median, before -> after):
+  - call1 q20: best 1.60 -> 1.63 (+2%), median 2.19 -> 2.00 (-8%); CPU 1.38 -> 1.21 (-12%).
+  - call1 q50: best 4.28 -> 4.31 (+1%), median 4.46 -> 4.69 (+5%); CPU 3.58 -> 3.67 (+3%).
+  - call3 q20: best 1.11 -> 1.09 (-2%), median 1.13 -> 1.11 (-2%); CPU 0.59 -> 0.57 (-3%).
+  - call3 q50: best 2.99 -> 3.19 (+7%), median 3.51 -> 3.58 (+2%); CPU 2.26 -> 2.31 (+2%).
+- An earlier run under load rising to 16 was as mixed.
+- No steady gain: the check seldom fires and costs about what it saves.
+- Rolled back (the user).
