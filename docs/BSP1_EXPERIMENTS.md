@@ -5059,3 +5059,14 @@ On the branch dpcm-tiles (split's planner, the coder and the decoder; equal luma
 - A coder used for one picture coded or read the next wrong with DPCM on ("DPCM residuals run out"; not found; fresh coders each picture worked).
 - One picture (kodim01, q50, once each, cold): all 8x8 cells DPCM 113239 bytes 27.20 dB, coding 29.3 ms, decoding 27.9 ms; all 64x64 tiles DPCM (step 16) 139791 bytes 30.66 dB, 31.1 ms, 16.6 ms; Babe block 117741 bytes 32.49 dB, 2.7 ms, 2.3 ms. 16 pictures (load 4-5): all cells DPCM against the tree, coding q30 133 -> 334 ms, q50 335 -> 337, q70 750 -> 357; decoding 86 -> 341 ms (q30), 110 -> 344 (q50); about 58 ns a pixel either way, the block mode 8-15 times faster.
 - Dropped (the user): DPCM is out of split; where the tree cuts cells into pixels the block mode's blocks are to take them.
+
+## The block mode's tones by a cache, its mask palette (rolled back)
+
+What made split's cell colour coder small on screens (recent colours, a cache), tried in the block mode, on a branch (block-tones).
+- The tone streams (fg and bg, each channel, now differences range coded): their tones among the last 8 of the stream 92-96% on GB82-SC, 69-83% on Kodak. Order-0 as places in a move-to-front list instead of differences: GB82-SC -22 to -24%, Kodak +0.3 to +4.5%.
+- Snapping a tone to one of the last 8 within 4, 8 or 16 levels (a channel at a time): no gain at the same PSNR (GB82-SC q50 -13.4%, -4.4%, +53% against -12.6% exact; Kodak +3 to +389%): a channel's tone moved alone spoils the colour.
+- As a compression method of the container (methodToneCache: the places range coded, the packer taking it per stream where smaller; the decoder turning it back into differences; stills only): same PSNR everywhere; GB82-SC q10 -3.7%, q20 -5.4%, q30 -6.3%, q50 -9.1%, q70 -9.3%, q90 -8.1%; Kodak and GB82 photos -0.1 to -0.3% (q10 -2.6 to -2.9%).
+- The mask palette (BlockPalette, off in the command line): GB82-SC q20 -7.1%, q50 -2.2%; Kodak q20 -3.0%, q50 -4.1%; with the tone cache GB82-SC -9.0 to -12.5% (q10-70); nothing from q90 (blocks of 1 and 2).
+- The block mode's bytes on GB82-SC by stream (tone cache, palette): q20 masks 40%, fg tones 32%, bg 16%; q50 tones 68%; q90 tones 87% (1x1 and 2x2 blocks: a screen coded pixel by pixel, a channel at a time); Cb and Cr 10-30%.
+- Speed (warm, one process, AABB ABAB AABB, medians; load 4-11): the palette alone coding +30% (GB82-SC) to +76% (Kodak), decoding +55 to +85% for -2 to -7%. The tone cache gated by a probe of the stream's first 4096 tones (an estimate against the coded size): q20-50 coding +3 to +13%, decoding 0 to +10% for GB82-SC -5 to -8%; q90 coding +56% (GB82-SC) and +118% (Kodak, the cache almost never taken: the probe passes, the stream coded twice).
+- Rolled back (the user).
