@@ -5107,3 +5107,29 @@ preparePlanStats (pkg/babe/bsp_plan.go) now returns right after buildCopyStats w
   - call3 q50: best 3.34 -> 3.30, median 3.45 -> 3.38; CPU 2.33 -> 2.18 (-6%).
 - Less CPU, mostly at low q where most tiles stand; the time a frame barely moves (the skipped work was on idle cores; a frame waits for the moving tiles).
 - Kept (the user).
+
+## Split video: the tiles to plan queued first (kept)
+
+In bsp_encode.go's planner feed (no autoBands), the tiles not marked Encoder.CopyOnly are queued first and the ones copied whole after, so no long tile is left to the end.
+- Checked: tests/same.sh 354 files IDENTICAL; split video call1/call2/call3 at q10/30/50/70 the same hashes as HEAD (the same bytes).
+- Timing (2026-12-03, load average 6.6 rising to 16, AABB ABAB AABB, 6 rounds each, tests/cmd/video; ms a frame best / median, CPU seconds median, before -> after):
+  - call1 q20: best 1.75 -> 1.71 (-2%), median 1.93 -> 1.77 (-9%); CPU 1.27 -> 1.23.
+  - call1 q50: best 4.58 -> 4.60 (0%), median 4.96 -> 4.87 (-2%); CPU 3.75 -> 3.77.
+  - call3 q20: best 1.16 -> 1.13 (-3%), median 1.27 -> 1.19 (-6%); CPU 0.62 -> 0.61.
+  - call3 q50: best 2.98 -> 2.96 (-1%), median 3.03 -> 3.03 (0%); CPU 2.00 -> 2.01.
+- Kept (the user).
+
+## Split video: a quarter's shift searched from its tile's (rolled back)
+
+In searchMVs each 32x32 quarter searched only around the tile's whole-tile shift (+-1, every other row) and no shift; the wide coarse search ran only when that gained under a tenth on a quarter differing over 3 a pixel unshifted (bspGuessMean).
+- Bytes / PSNR, HEAD -> it:
+  - call1: q10 71 -> 72 / 32.27 -> 32.26; q30 169 -> 170 / 35.40 -> 35.35; q50 465 -> 464 / 39.46 -> 39.43; q70 3115 -> 3106 / 47.24 -> 47.35.
+  - call2: q10 63 -> 62; q30 131 -> 132; q50 393 -> 392 / 38.84 -> 38.81; q70 3844 -> 3838 / 47.02 -> 46.99.
+  - call3: q10 18 -> 18 / 36.80 -> 36.71; q30 29 -> 29 / 39.08 -> 39.20; q50 83 -> 85 / 42.62 -> 42.58; q70 1028 -> 1031.
+- Timing against the tile order (same conditions; ms a frame best / median, CPU seconds median):
+  - call1 q20: best 1.59 -> 1.62 (+2%), median 1.77 -> 1.98 (+12%); CPU 1.20 -> 1.24.
+  - call1 q50: best 4.43 -> 4.57 (+3%), median 4.91 -> 4.78; CPU 3.79 -> 3.75.
+  - call3 q20: best 1.10 -> 1.08, median 1.42 -> 1.43; CPU 0.68 -> 0.71 (+6%).
+  - call3 q50: best 3.29 -> 3.28, median 3.68 -> 4.08 (+11%); CPU 2.33 -> 2.41.
+- No gain: the wide search still runs often, and the search is not what the frame waits for.
+- Rolled back (the user).
