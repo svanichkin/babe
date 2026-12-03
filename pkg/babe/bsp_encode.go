@@ -593,6 +593,9 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 	return out, nil
 }
 
+// bspTilesPerPlanner is the fewest tiles a concurrent planner gets.
+const bspTilesPerPlanner = 4
+
 // bspBandBytes is the expected stream per band when the encoder chooses
 // the bands, bspBytesPerNode the bytes per kept plan node it expects
 // (0.4-1.2 measured, about 0.6), bspMaxBands their most.
@@ -843,19 +846,18 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 		mvLists = make([][][2]int, tilesX*tilesY)
 		workers := 1
 		if e.Parallel {
-			workers = runtime.NumCPU()
+			// At least bspTilesPerPlanner tiles a planner: a small frame's
+			// tiles (a camera's 352 x 288: 30) on all the cores spent
+			// about half the CPU waking and parking threads.
+			workers = max(1, min(runtime.NumCPU(), len(plans)/bspTilesPerPlanner))
 			ready = make([]chan struct{}, len(plans))
 			for t := range ready {
 				ready[t] = make(chan struct{})
 			}
 		}
-		next := make(chan int)
-		if !e.Parallel {
-			// One planner in this goroutine: the tiles queued up front, no
-			// handing over (each hand-over woke a thread: most of a small
-			// frame's CPU, as video's).
-			next = make(chan int, len(plans))
-		}
+		// The tiles queued up front: the planners take them, no handing
+		// over (each hand-over woke a thread).
+		next := make(chan int, len(plans))
 		work := func() {
 			pc := newBSPCoder(&symCoder{}, ch, 0, h, kind)
 			pc.src, pc.smooth, pc.splitT, pc.splitD, pc.splitRate = plane, smooth, p.lambda, p.maxDiff, p.splitRate
@@ -934,7 +936,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			feed()
 			work()
 		case ready != nil:
-			go feed()
+			feed() // queued: no waiting
 		default:
 			feed()
 			wg.Wait()
