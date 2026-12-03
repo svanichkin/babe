@@ -5146,3 +5146,18 @@ In planSplit (pkg/babe/bsp_plan.go), before btcBest on a video tile (copyTile, r
 - An earlier run under load rising to 16 was as mixed.
 - No steady gain: the check seldom fires and costs about what it saves.
 - Rolled back (the user).
+
+## Split video: H.264's early skip in the plan (rolled back)
+
+In planSplit, on a video tile (copyTile, rel cellNone) before weighing a node: if its unshifted copy's error (luma SSE*wt + the chroma's weighed) was at most lam*bspEarlyCopyBits, the node became a copy and nothing under it was weighed.
+- First at any size with bspStaticBits (2 bits): q70 worse. call2 3844 -> 3896 B, 47.02 -> 46.74 dB; call3 1028 -> 1064 B, 50.22 -> 50.07 dB.
+- Then 16x16 and up with 1 bit: bytes / PSNR within HEAD's (call1 q70 3115 -> 3111, 47.24 -> 47.35; call2 q50 393 -> 388; call3 the same). tests/same.sh 354 files IDENTICAL.
+- Timing (2026-12-04, load average 12-15, AABB ABAB AABB; ms a frame best / median, CPU seconds median, before -> after):
+  - call1 q20: best 1.62 -> 1.65, median 1.77 -> 2.45 (load); CPU 1.19 -> 1.31.
+  - call1 q50: best 4.04 -> 4.08, median 4.17 -> 4.15; CPU 3.38 -> 3.35.
+  - call3 q20: best 1.12 -> 1.09, median 1.22 -> 1.21; CPU 0.61 -> 0.62.
+  - call3 q50: best 3.44 -> 3.15, median 3.75 -> 3.39; CPU 2.21 -> 2.17.
+- Counted (temporary counters), nodes weighed on call1, early copy off / 16x16 1 bit / 4x4 1 bit: q20 710931 / 707239 / 703263; q50 6072528 / 6045166 / 6002929; q70 16860568 / 16835691 / 16865811. At most -1.2%; call2 and call3 alike.
+- Thresholds 8x8 at 1, 1.5, 2 bits: bytes / PSNR within +-1%, copies 0.3-5% of nodes.
+- No gain: a block standing still already fails the split test (st.exceeds), so its tree was never built; the time is in the moving blocks. The call3 q50 gain was the load's noise.
+- Rolled back (the user).
