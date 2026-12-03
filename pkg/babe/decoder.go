@@ -874,11 +874,15 @@ func (d *Decoder) decodeChannelInto(data []byte, imgW, imgH int, scratch *decode
 }
 
 func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) {
+	d.drawn = drawnPlanes{}
 	if len(compData) >= 4 && string(compData[:4]) == textMagic {
 		return d.text.decode(compData, d.TextNearest, d)
 	}
 	if len(compData) >= 4 && string(compData[:4]) == padMagic {
 		return d.decodePadded(compData)
+	}
+	if len(compData) >= 4 && string(compData[:4]) == photoLosslessMagic {
+		return decodePhotoLossless(compData, nil)
 	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()

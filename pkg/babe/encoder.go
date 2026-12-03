@@ -232,6 +232,9 @@ type Encoder struct {
 	// NoScreen keeps the blend from turning the hybrid's screen layer (text
 	// cells, no copies of the reference in them) on: a camera's video.
 	NoScreen bool
+	// splitVideo: the encoder of a SplitVideoEncoder (its frames stay
+	// split's at q100: the next frame copies their planes).
+	splitVideo bool
 	// MinSide (2, 4, 8, 16 or 32) keeps BSP1 luma blocks from splitting into a
 	// side below it: the smallest blocks are leaves, textured where that
 	// pays (experimental; 0: down to single pixels).
@@ -747,6 +750,13 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	case e.Mode == ModeText:
 		// text cells, the quality over their scales (TextScale).
 		return e.text.encode(img, TextScale(quality, b.Dx(), b.Dy()), e.TextDirect)
+	}
+	if e.Mode == ModeSplit && quality >= 100 && !bwmode && !e.splitVideo {
+		// A photograph without transparency: the lossless photo coder (not
+		// split video's frames: their references are split's planes).
+		if im := photoLosslessRGBA(img); im != nil {
+			return encodePhotoLossless(im), nil
+		}
 	}
 	if e.padded(b.Dx(), b.Dy(), quality) {
 		return e.encodePadded(img, quality, bwmode)

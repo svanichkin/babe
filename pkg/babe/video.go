@@ -378,6 +378,7 @@ var SplitVideoHalfFrom = 30
 // frame, the luma within 0.04 dB, the chroma within 0.03; 2026-12-02).
 func NewSplitVideoEncoder(enc *Encoder, dec *Decoder) *SplitVideoEncoder {
 	dec.ChromaBlur = -1
+	enc.splitVideo = true
 	return &SplitVideoEncoder{Enc: enc, Dec: dec}
 }
 
