@@ -5161,3 +5161,16 @@ In planSplit, on a video tile (copyTile, rel cellNone) before weighing a node: i
 - Thresholds 8x8 at 1, 1.5, 2 bits: bytes / PSNR within +-1%, copies 0.3-5% of nodes.
 - No gain: a block standing still already fails the split test (st.exceeds), so its tree was never built; the time is in the moving blocks. The call3 q50 gain was the load's noise.
 - Rolled back (the user).
+
+## Split video: the reference drawn from the coder's planes, not decoded (kept)
+
+As x264, which builds its reconstruction while coding and never decodes its own stream. Before, SplitVideoEncoder.Encode decoded every frame it coded (Decoder.decodePlanes) for the next frame's reference. The coder's own planes (bspRec) differed from the decoded ones on about 2% of the luma pixels (call1 q20: 552161 of 26459136, mean |d| about 2.8): the decoder draws the leaves' corners smoothly (renderSplitCorners) after unpacking.
+- Now: the coder keeps the leaves as the decoder gathers them (bspCoder.keepBlocks, on for Encoder.splitVideo; gathered per channel and joint chroma after the bands, bsp_encode.go). The decoder's drawing after unpacking is its own function (bspDrawUnpacked, bsp.go), and Decoder.drawCoded runs it on the encoder's channels. The copies for the source planes and the shown chroma (shownChroma now takes the channels) come from the encoder's channels.
+- Checked: a temporary comparison drew both ways on every frame of call1, call2, call3 at q0/10/30/50/70/90/99: Y, Cb, Cr and the copies' data (copied, copyID, sourceMV) equal on all frames. Against HEAD: video call1/2/3 q0-99 the same bytes, PSNR and hashes; tests/same.sh 354 files IDENTICAL, AMD64=1 IDENTICAL.
+- Timing (2026-12-04, load average about 6.4, AABB ABAB AABB, 6 rounds each; ms a frame best / median, CPU seconds median, HEAD -> new):
+  - call1 q20: best 1.60 -> 1.44 (-10%), median 1.65 -> 1.49 (-9%); CPU 1.12 -> 1.08 (-4%).
+  - call1 q50: best 4.37 -> 3.77 (-14%), median 4.46 -> 3.93 (-12%); CPU 3.55 -> 3.34 (-6%).
+  - call3 q20: best 1.08 -> 1.02 (-6%), median 1.31 -> 1.06 (-19%); CPU 0.64 -> 0.55 (-14%).
+  - call3 q50: best 2.97 -> 2.63 (-11%), median 2.99 -> 2.71 (-9%); CPU 1.97 -> 1.88 (-5%).
+- More than the profile's about 5%: the decoding ran after the coding, alone, its whole time added to every frame.
+- Kept (the user). Code commit ea40c16.
