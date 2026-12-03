@@ -5070,3 +5070,12 @@ What made split's cell colour coder small on screens (recent colours, a cache), 
 - The block mode's bytes on GB82-SC by stream (tone cache, palette): q20 masks 40%, fg tones 32%, bg 16%; q50 tones 68%; q90 tones 87% (1x1 and 2x2 blocks: a screen coded pixel by pixel, a channel at a time); Cb and Cr 10-30%.
 - Speed (warm, one process, AABB ABAB AABB, medians; load 4-11): the palette alone coding +30% (GB82-SC) to +76% (Kodak), decoding +55 to +85% for -2 to -7%. The tone cache gated by a probe of the stream's first 4096 tones (an estimate against the coded size): q20-50 coding +3 to +13%, decoding 0 to +10% for GB82-SC -5 to -8%; q90 coding +56% (GB82-SC) and +118% (Kodak, the cache almost never taken: the probe passes, the stream coded twice).
 - Rolled back (the user).
+
+## Split's screens, text and crumbling cells by the block layer (rolled back)
+
+On a branch (screen-blocks), switched by environment and by BabeCam boxes.
+- Below q93 the text network's cells (on screens and in photos) are coded by the cell colour coder, not the block layer; screens likewise.
+- Screens and text by block cells instead: GB82-SC at the same PSNR q10 +248%, q20 +264%, q30 +374%, q50 +440%, q70 +175%, q90 +195%, q99 +229%. Three screens (gui, terminal, imessage; load 3-4): coding q20 89 -> 40 ms, q50 93 -> 37, q90 101 -> 45 (-55 to -60%); decoding 46 -> 26, 44 -> 23, 47 -> 27 (-41 to -48%).
+- The cells the tree cuts into pixels (one look before planning, the thresholds fitted for DPCM, from q60) by block cells: at the same PSNR Kodak q60 +26%, q70 +14%, q80 -8.5%, q90 -7.6%; GB82 +36%, +18%, +7.4%, -7.9%. The block cells' quality lowered 10-40 below the tree's: worse at every step. Three photos at the same quality (load 5-7): 35.5 dB (q70 against q60) +22% bytes, coding -32%, decoding -23%; 47.4 dB (q97 against q80) -4.4%, -27%, -11%; 49-50 dB (q98 against q90) -0.3%, -6%, +1%.
+- BabeCam had boxes for both and a block map with its legend for Split (фото).
+- Rolled back (the user).
