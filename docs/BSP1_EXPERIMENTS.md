@@ -5080,8 +5080,11 @@ On a branch (screen-blocks), switched by environment and by BabeCam boxes.
 - BabeCam had boxes for both and a block map with its legend for Split (фото).
 - Rolled back (the user).
 
-## A lossless photo coder for split q100 (not kept)
+## A lossless photo coder for split q100 (kept)
 
 Split's q100 for photos by a coder of its own (pkg/babe/photo_lossless.go: G and the differences R-G, B-G, predicted per pixel; a magic of its own in Encode and Decode), against HEAD's q100 (the tree at its top with every cell by the cell colour coder, exact).
-- Bytes against HEAD's q100: Kodak +7.9%, GB82 +1.2% (both exact). Its colour: G differences best (Kodak +7.20% vs split, RCT +7.68%, YCoCg-R +8.29%; noted above). Speed not measured.
-- Not kept: it adds size (the user: keep it only if it is good). Its code kept outside the repository as a patch (tests/tmp/lossless).
+- Bytes against HEAD's q100: Kodak +7.9%, GB82 +1.2% (both exact). Its colour: G differences best (Kodak +7.20% vs split, RCT +7.68%, YCoCg-R +8.29%; noted above).
+- First set aside for the size; then timed (4 Kodak + 4 GB82, q100, AABB ABAB AABB, best of 5 a round, load 4-7): coding 978 -> 55 ms (-94.4%; median 994 -> 59, -94.1%), decoding 619 -> 51 ms (-91.7%; median 645 -> 54, -91.6%). HEAD's q100 codes every cell by the cell colour coder, the slowest of split's kinds.
+- Split video's frames stay split's at q100 (Encoder.splitVideo, set by NewSplitVideoEncoder: the next frame copies their planes); screens too (the coder takes photographs only).
+- Checked: split at q10-95, block and text the same files as HEAD (tests/same.sh, 354 files each); at q100 49 photos changed, no screen; every open-set picture at q100 exact.
+- Kept (the user): the speed is worth the bytes.
