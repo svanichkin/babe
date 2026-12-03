@@ -5088,3 +5088,10 @@ Split's q100 for photos by a coder of its own (pkg/babe/photo_lossless.go: G and
 - Split video's frames stay split's at q100 (Encoder.splitVideo, set by NewSplitVideoEncoder: the next frame copies their planes); screens too (the coder takes photographs only).
 - Checked: split at q10-95, block and text the same files as HEAD (tests/same.sh, 354 files each); at q100 49 photos changed, no screen; every open-set picture at q100 exact.
 - Kept (the user): the speed is worth the bytes.
+
+## Split's planners sized to the tiles (kept)
+
+A profile of split video (call1, 352x288, q20 and q50; tests/cmd/video PROF=, 300 frames, load 4.7): 3.0 and 5.2 ms a frame, about 1.8 cores; the Go scheduler waking and parking threads about 45% of the CPU samples, planning (planSplit) 35% (the copies' statistics 8%, the motion search 6%, the textures 7%), the coding 5%, the encoder's decoding of its own frame 5% (most of it the copies from the reference that build the reference: little to save there). Every frame put one planner a core (8) on 30 tiles, handed one at a time.
+- At least 8 tiles a planner, the tiles queued up front (3 planners for 30 tiles): CPU -11 to -18%, but a frame +5 to +10% (q20 1.69 -> 1.77 ms, q50 3.96 -> 4.35; AABB ABAB AABB, load 5).
+- At least 4 tiles a planner (7 for 30), queued up front: q20 a frame 3.08 -> 2.90 ms (-5.8%, median -6.4%), CPU 2.02 -> 1.89 s for 300 frames (-6.4% / -5.5%); q50 5.21 -> 4.54 ms (-12.9% / -18.7%), CPU 4.36 -> 3.78 s (-13.3% / -9.1%) (AABB ABAB AABB, load 14-18). The same bytes: video call1 q20 and q50 the same hashes, split stills at q10-95 the same files (tests/same.sh).
+- Kept (the user).
