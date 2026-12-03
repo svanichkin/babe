@@ -5079,3 +5079,9 @@ On a branch (screen-blocks), switched by environment and by BabeCam boxes.
 - The cells the tree cuts into pixels (one look before planning, the thresholds fitted for DPCM, from q60) by block cells: at the same PSNR Kodak q60 +26%, q70 +14%, q80 -8.5%, q90 -7.6%; GB82 +36%, +18%, +7.4%, -7.9%. The block cells' quality lowered 10-40 below the tree's: worse at every step. Three photos at the same quality (load 5-7): 35.5 dB (q70 against q60) +22% bytes, coding -32%, decoding -23%; 47.4 dB (q97 against q80) -4.4%, -27%, -11%; 49-50 dB (q98 against q90) -0.3%, -6%, +1%.
 - BabeCam had boxes for both and a block map with its legend for Split (фото).
 - Rolled back (the user).
+
+## A lossless photo coder for split q100 (not kept)
+
+Split's q100 for photos by a coder of its own (pkg/babe/photo_lossless.go: G and the differences R-G, B-G, predicted per pixel; a magic of its own in Encode and Decode), against HEAD's q100 (the tree at its top with every cell by the cell colour coder, exact).
+- Bytes against HEAD's q100: Kodak +7.9%, GB82 +1.2% (both exact). Its colour: G differences best (Kodak +7.20% vs split, RCT +7.68%, YCoCg-R +8.29%; noted above). Speed not measured.
+- Not kept: it adds size (the user: keep it only if it is good). Its code kept outside the repository as a patch (tests/tmp/lossless).
