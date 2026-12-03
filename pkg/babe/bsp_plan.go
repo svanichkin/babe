@@ -1326,6 +1326,9 @@ func (c *bspCoder) planeStats(p, x, y, w, h int) splitStats {
 // for planning; a tile of block cells only needs none.
 func (c *bspCoder) preparePlanStats(tx, ty int) {
 	c.buildCopyStats(tx, ty)
+	if c.tileStatic {
+		return // copied whole (planSplit): nothing to weigh
+	}
 	if !bspUseRectTable || c.noisyCells == ^uint64(0) && tx+bspTile <= c.ch.w && ty+bspTile <= c.ch.h {
 		return
 	}
