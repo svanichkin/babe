@@ -5095,3 +5095,15 @@ A profile of split video (call1, 352x288, q20 and q50; tests/cmd/video PROF=, 30
 - At least 8 tiles a planner, the tiles queued up front (3 planners for 30 tiles): CPU -11 to -18%, but a frame +5 to +10% (q20 1.69 -> 1.77 ms, q50 3.96 -> 4.35; AABB ABAB AABB, load 5).
 - At least 4 tiles a planner (7 for 30), queued up front: q20 a frame 3.08 -> 2.90 ms (-5.8%, median -6.4%), CPU 2.02 -> 1.89 s for 300 frames (-6.4% / -5.5%); q50 5.21 -> 4.54 ms (-12.9% / -18.7%), CPU 4.36 -> 3.78 s (-13.3% / -9.1%) (AABB ABAB AABB, load 14-18). The same bytes: video call1 q20 and q50 the same hashes, split stills at q10-95 the same files (tests/same.sh).
 - Kept (the user).
+
+## Split video: tiles copied whole build no rect statistics (kept)
+
+preparePlanStats (pkg/babe/bsp_plan.go) now returns right after buildCopyStats when c.tileStatic (the tile is copied whole: Encoder.CopyOnly, or its copy costs <= bspStaticBits). Before, buildRectStats ran for such a tile although planSplit copies it whole at depth 0 and never reads the tables.
+- Checked: tests/same.sh 354 files IDENTICAL; split video call1/call2/call3 at q10/30/50/70 the same bytes, PSNR and hashes as HEAD.
+- Timing (2026-12-03, load average 5-8, AABB ABAB AABB, 6 rounds each, tests/cmd/video, 300 frames; ms a frame best / median, CPU seconds median, HEAD -> new):
+  - call1 q20: best 1.79 -> 1.73, median 1.84 -> 1.77; CPU 1.41 -> 1.22 (-14%).
+  - call1 q50: best 4.53 -> 4.59, median 4.64 -> 4.77 (the new one's last two rounds 8.4-8.7 ms, upset by the load); CPU 3.81 -> 3.75 (-2%).
+  - call3 q20: best 1.22 -> 1.20, median 1.25 -> 1.24; CPU 0.72 -> 0.63 (-12%).
+  - call3 q50: best 3.34 -> 3.30, median 3.45 -> 3.38; CPU 2.33 -> 2.18 (-6%).
+- Less CPU, mostly at low q where most tiles stand; the time a frame barely moves (the skipped work was on idle cores; a frame waits for the moving tiles).
+- Kept (the user).
