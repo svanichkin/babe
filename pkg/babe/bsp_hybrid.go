@@ -1044,9 +1044,9 @@ func hybridMasksOf(src []byte, method byte, size, w, h int) ([]uint64, error) {
 // blockCell pastes the block cell at (x, y), a node at depth, from the
 // block layer into the tree's planes.
 func (c *bspCoder) blockCell(x, y, depth int) error {
-	c.lastIdx = pasteCell(c.ch, x, y, depth, &c.blocks, c.sc.d != nil)
+	c.lastIdx = pasteCell(c.ch, x, y, depth, &c.blocks, c.sc.d != nil || c.keepBlocks)
 	for _, j := range c.joint {
-		j.lastIdx = pasteCell(j.ch, x, y, depth, &j.blocks, c.sc.d != nil)
+		j.lastIdx = pasteCell(j.ch, x, y, depth, &j.blocks, c.sc.d != nil || c.keepBlocks)
 	}
 	return nil
 }

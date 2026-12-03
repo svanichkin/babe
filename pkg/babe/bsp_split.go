@@ -889,7 +889,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 	}
 	got[0] = idx
 	c.lastIdx = idx
-	if c.sc.d != nil {
+	if c.sc.d != nil || c.keepBlocks {
 		c.blocks = append(c.blocks, bspBlock{x: int32(x), y: int32(y), w: uint8(w), h: uint8(h), v: lv.lvl[idx]})
 	}
 	// Joint chroma follows: predicted the same way in its own plane, with
@@ -904,7 +904,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 		if c.inherit {
 			ji := c.inh[n]
 			got[n+1] = ji
-			if c.sc.d != nil {
+			if c.sc.d != nil || c.keepBlocks {
 				j.addBlock(x, y, w, h, jl.lvl[ji])
 			}
 			fillLeaf(j.ch, x, y, w, h, depth, jl.lvl[ji])
@@ -957,7 +957,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 		}
 		got[n+1] = ji
 		j.lastIdx = ji
-		if c.sc.d != nil {
+		if c.sc.d != nil || c.keepBlocks {
 			j.addBlock(x, y, w, h, jl.lvl[ji])
 		}
 		fillLeaf(j.ch, x, y, w, h, depth, jl.lvl[ji])
@@ -972,7 +972,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 		if err != nil {
 			return splitSib{}, err
 		}
-		if tex && c.sc.d != nil {
+		if tex && (c.sc.d != nil || c.keepBlocks) {
 			c.blocks[len(c.blocks)-1].btc = true
 		}
 	}

@@ -979,6 +979,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 	}
 	streams := make([][]byte, bands)
 	errs := make([]error, bands)
+	bandCoders := make([]*bspCoder, bands)
 	runParallel(bands, e.Parallel, func(b int) {
 		r0, r1 := bspBandRows(h, bands, b)
 		var toks []bspToken
@@ -993,6 +994,8 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 		}
 		cd := newBSPCoder(&symCoder{e: enc}, ch, r0*bspTile, min(h, r1*bspTile), kind)
 		cd.tokens = toks
+		cd.keepBlocks = e.splitVideo
+		bandCoders[b] = cd
 		if kind == bspSplit && ch == e.bspLuma {
 			applyPrior(cd.m, ch.lv.step)
 			if bspTrainHook != nil {
@@ -1049,6 +1052,21 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 	for _, err := range errs {
 		if err != nil {
 			return nil, 0, err
+		}
+	}
+	if e.splitVideo && kind == bspSplit {
+		// The leaves as the decoder gathers them (unpackBSP): the
+		// reference drawn from the coder's planes, not decoded.
+		ch.blocks = ch.blocks[:0]
+		for _, cd := range bandCoders {
+			ch.blocks = append(ch.blocks, cd.blocks...)
+		}
+		for k := range joint {
+			jc := bandCoders[0].joint[k].ch
+			jc.blocks = jc.blocks[:0]
+			for _, cd := range bandCoders {
+				jc.blocks = append(jc.blocks, cd.joint[k].blocks...)
+			}
 		}
 	}
 	if shared != nil {

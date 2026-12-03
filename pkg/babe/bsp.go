@@ -605,6 +605,7 @@ type bspCoder struct {
 	src, smooth    []byte
 	splitT, splitD float64
 	blocks         []bspBlock // decoded error-split leaves, in band order
+	keepBlocks     bool       // encoding, the leaves kept as decoding (split video)
 	splitPlan      *bspPlan
 	optimizeSplit  bool
 	ternSide8      bool    // the plan searches ternary splits of sides >= 8 only
@@ -1612,6 +1613,38 @@ func (d *Decoder) decodePlanes(data []byte, buf func(n int) []byte) (w, h int, y
 	return w, h, y, cb, cr, nil
 }
 
+// drawCoded is decodePlanes of the image data e has just coded, drawn from
+// the encoder's channels as it left them (Encoder.splitVideo keeps their
+// leaves) instead of unpacked from data: split video's reference.
+func (d *Decoder) drawCoded(e *Encoder, data []byte, buf func(n int) []byte) (w, h int, y, cb, cr []byte, err error) {
+	if len(data) < bspHeaderSize || string(data[:4]) != splitMagic || e.bspChans[0] == nil {
+		return d.decodePlanes(data, buf)
+	}
+	w, h = int(binary.BigEndian.Uint32(data[4:])), int(binary.BigEndian.Uint32(data[8:]))
+	color := data[12]&1 != 0
+	own := d.bspChans
+	d.bspChans = e.bspChans
+	defer func() { d.bspChans = own }()
+	d.bspDrawUnpacked(data, w, h, color)
+	d.drawn = drawnPlanes{} // Picture draws from the decoder's own
+	y = buf(w * h)
+	copy(y, d.bspChans[0].rec[:w*h])
+	n := w * h
+	if color {
+		n = d.bspChans[1].w * d.bspChans[1].h
+	}
+	cb, cr = buf(n), buf(n)
+	if color {
+		copy(cb, d.bspChans[1].rec[:n])
+		copy(cr, d.bspChans[2].rec[:n])
+	} else {
+		for i := range cb {
+			cb[i], cr[i] = 128, 128
+		}
+	}
+	return w, h, y, cb, cr, nil
+}
+
 // drawnPlanes is the image DecodePlanes drew last, for Picture.
 type drawnPlanes struct {
 	data  []byte
@@ -1642,6 +1675,13 @@ func (d *Decoder) bspDraw(data []byte) (w, h int, color bool, crvRef *crvPlanes,
 	if err != nil {
 		return 0, 0, false, nil, err
 	}
+	crvRef = d.bspDrawUnpacked(data, w, h, color)
+	return w, h, color, crvRef, nil
+}
+
+// bspDrawUnpacked draws the planes of d.bspChans as unpacked (or as the
+// encoder left them, Encoder.splitVideo) from data's header.
+func (d *Decoder) bspDrawUnpacked(data []byte, w, h int, color bool) (crvRef *crvPlanes) {
 	// Curves predicted from the planes as unpacked keep them before drawing.
 	if c := d.bspChans[0].curves; c != nil && !d.GlyphsOnly {
 		crvRef = &crvPlanes{}
@@ -1724,7 +1764,7 @@ func (d *Decoder) bspDraw(data []byte) (w, h int, color bool, crvRef *crvPlanes,
 			}
 		}
 	}
-	return w, h, color, crvRef, nil
+	return crvRef
 }
 
 // chromaPlane is chroma plane k as drawn, at the picture's resolution.

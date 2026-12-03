@@ -478,7 +478,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 			if !refresh {
 				if refID == v.prev && (!changed || wait) {
 					v.calm.keep(frame)
-					cb, cr := shownChroma(v.Dec, ref[0], ref[1], ref[2])
+					cb, cr := shownChroma(&v.Enc.bspChans, ref[0], ref[1], ref[2])
 					return nil, ref[0], cb, cr, nil
 				}
 				stands = v.calm.still(w, h)
@@ -513,7 +513,9 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 		return nil, nil, nil, nil, err
 	}
-	dw, dh, y, cb, cr, err := v.Dec.decodePlanes(b, v.ring.buf)
+	// The reference drawn from the coder's planes (x264's way: its own
+	// stream is never decoded), the same as decoding it.
+	dw, dh, y, cb, cr, err := v.Dec.drawCoded(v.Enc, b, v.ring.buf)
 	v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -526,7 +528,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	if v.SkipUnchanged && !key && !refresh && !recovering && refID == v.prev && q == v.lastQ &&
 		bytes.Equal(y, ref[0]) && bytes.Equal(cb, ref[1]) && bytes.Equal(cr, ref[2]) {
 		v.ring.spare = append(v.ring.spare, y, cb, cr) // not kept
-		cb, cr := shownChroma(v.Dec, ref[0], ref[1], ref[2])
+		cb, cr := shownChroma(&v.Enc.bspChans, ref[0], ref[1], ref[2])
 		return nil, ref[0], cb, cr, nil
 	}
 	id := v.id
@@ -572,7 +574,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		if !key {
 			previous := v.ring.source(refID, w, h)
 			for c := range source {
-				ch := v.Dec.bspChans[c]
+				ch := v.Enc.bspChans[c] // the coder's (drawCoded)
 				if ch == nil || len(previous[c]) != w*h || len(ch.copied) < w*h || len(ch.copyID) < w*h {
 					continue
 				}
@@ -605,7 +607,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	v.lastQ = q
 	v.id++
 	v.n++
-	cb, cr = shownChroma(v.Dec, y, cb, cr)
+	cb, cr = shownChroma(&v.Enc.bspChans, y, cb, cr)
 	if key {
 		head := []byte{videoKey, 0, 0}
 		binary.BigEndian.PutUint16(head[1:], id)
@@ -782,16 +784,23 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 		return 0, 0, nil, nil, nil, err
 	}
 	v.ring.put(id, w, h, [3][]byte{y, cb, cr}, body)
-	cb, cr = shownChroma(v.Dec, y, cb, cr)
+	cb, cr = shownChroma(&v.Dec.bspChans, y, cb, cr)
 	return w, h, y, cb, cr, nil
 }
 
-// shownChroma is the chroma of the planes dec drew last as shown: the
+// shownChroma is the chroma of the planes drawn last in chans as shown: the
 // references' half resolution chroma (halfChromaAt) drawn up to the
-// luma's (valid until dec decodes again).
-func shownChroma(dec *Decoder, y, cb, cr []byte) ([]byte, []byte) {
+// luma's (valid until they are drawn again: the decoder's, or the encoder's
+// by drawCoded).
+func shownChroma(chans *[4]*bspChannel, y, cb, cr []byte) ([]byte, []byte) {
 	if len(cb) == len(y) {
 		return cb, cr
 	}
-	return dec.chromaPlane(1)[:len(y)], dec.chromaPlane(2)[:len(y)]
+	plane := func(k int) []byte {
+		if ch := chans[k]; ch.sub != 0 {
+			return ch.out[:len(y)]
+		}
+		return chans[k].rec[:len(y)]
+	}
+	return plane(1), plane(2)
 }
