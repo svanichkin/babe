@@ -925,8 +925,19 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 					}
 				}
 			} else {
+				// Video: the tiles to plan first, the ones copied whole
+				// (Encoder.CopyOnly, next to nothing to do) after, so that
+				// no long tile is left to the end.
+				stands := func(t int) bool { return t < len(ch.copyOnly) && ch.copyOnly[t] }
 				for t := range plans {
-					next <- t
+					if !stands(t) {
+						next <- t
+					}
+				}
+				for t := range plans {
+					if stands(t) {
+						next <- t
+					}
 				}
 			}
 			close(next)
