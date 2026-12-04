@@ -5225,3 +5225,51 @@ Tried: Encoder.BTCFine off for split video (no one-pixel cells, only 2x2).
 - No crops needed: not taken. It was only a separate build, never in the code.
 - Not taken (the user).
 - Next: the time of a frame split by phases.
+
+## Split video: a frame's time by phase (measurement only)
+
+Temporary timers (not committed; kept as tests/tmp/var/timers.patch), HEAD 38052e2, best of 5, load 4.2-4.7, ms a frame.
+- Delta frames, all cores (wall / CPU):
+  - call1 q20 1.46 / 3.62, q50 3.46 / 10.3.
+  - call3 q20 1.52 / 2.69, q50 3.57 / 8.55.
+- Key frame call1 q50 2.80 / 10.6: a delta frame is dearer than a key one (everything intra weighed plus the copies).
+- One thread (GOMAXPROCS=1), delta: call1 q20 2.71, q50 7.85; call3 q20 2.10, q50 6.61 (SVT-AV1 one thread about 0.37 in the journal's earlier comparison).
+- One thread, call1 q50 by phase: motion + still look 0.08, preparing 0.08, planning 6.03 (77%), the bands' coding 0.43, drawing the reference 0.65, the rest (source planes, ring, packing) 0.63.
+- All cores: the longest tile 1.64 ms against 0.90 alone. The M3 has 4 performance + 4 efficiency cores; with 7 planners a heavy tile on an efficiency core took twice as long and the frame waited for it. The drawing and the rest take 0.6-1.7 ms a delta frame in one thread after the coding.
+- Next: planners on the fast cores only; the source planes beside the drawing.
+
+## Split's planners on the fast cores only (kept)
+
+workers = min(fastCPUs(), tiles/4); fastCPUs: on darwin hw.perflevel0.logicalcpu (4 on the M3), elsewhere NumCPU (cpus_darwin.go, cpus_other.go).
+- Same bytes (video call1/2/3 q10-70 hashes).
+- Timing (2026-12-04, load 8.8 rising to 25.8 by the end of the whole run, AABB ABAB AABB; ms a frame best / median, CPU seconds median, HEAD -> it):
+  - call1 q20: best 1.65 -> 1.54 (-7%), median 1.78 -> 1.69; CPU 1.24 -> 1.12 (-9%).
+  - call1 q50: best 4.21 -> 3.99 (-5%), median 4.33 -> 4.20; CPU 3.62 -> 3.25 (-10%).
+  - call3 q20: best 1.03 -> 1.02, median 1.06 -> 1.08; CPU 0.57 -> 0.56.
+  - call3 q50: best 3.11 -> 3.02 (-3%), median 3.31 -> 3.27; CPU 2.22 -> 2.06 (-7%).
+- Kept. Code commit c43570a.
+
+## Split video: the source planes beside the drawing, copies by runs (kept)
+
+SplitVideoEncoder.buildSource (new) fills the source planes in a goroutine beside drawCoded (they read the coder's copies, which the drawing does not change; the buffers are taken from the ring before and the previous source looked up before; given back on the "nothing to send" return). The copied pixels are moved by runs of a row with one copy id: a run inside the plane without an offset is copied whole, else per pixel as before.
+- Same bytes (video hashes call1/2/3 q10-70); go build -race: no race.
+- Timing against the planners' entry above (ms a frame best / median, CPU seconds median, before -> after):
+  - call1 q20: best 1.65 -> 1.53 (-7%), median 1.78 -> 1.57 (-12%); CPU 1.15 -> 1.15.
+  - call1 q50: best 4.13 -> 3.42 (-17%), median 4.44 -> 3.72 (-16%); CPU 3.39 -> 3.20.
+  - call3 q20: best 1.05 -> 0.91 (-13%), median 1.08 -> 0.94 (-13%); CPU 0.58 -> 0.55.
+  - call3 q50: best 3.09 -> 2.51 (-19%), median 3.40 -> 2.73 (-20%); CPU 2.17 -> 1.98.
+- Kept. Code commit 3856aab.
+
+## Split's direction table from smaller nodes (to be timed again)
+
+Tried: bspDirMinArea 32 -> 16 or 8 (bspDirLimit above 0.2 switches the table off: twice the nodes).
+- Nodes weighed / bytes a frame / PSNR, 32 -> 16 -> 8:
+  - call1 q50: 6098139 / 465 / 39.46 -> 5122626 / 464 / 39.45 -> 4762949 / 464 / 39.44.
+  - call1 q70: 16920540 / 3115 / 47.24 -> 15003087 / 3111 / 47.33 -> 13381799 / 3081 / 47.25.
+  - call2 q50: 6996172 / 393 / 38.84 -> 5848929 / 391 / 38.84 -> 5387662 / 391 / 38.79.
+  - call2 q70: 19880413 / 3844 / 47.02 -> 17681780 / 3846 / 46.97 -> 15608097 / 3799 / 46.87.
+  - call3 q50: 3302957 / 83 / 42.62 -> 2774077 / 82 / 42.64 -> 2545550 / 84 / 42.60.
+  - call3 q70: 12082424 / 1028 / 50.22 -> 10652306 / 1030 / 50.21 -> 9283636 / 1022 / 50.14.
+  - q20 the same.
+- Timed against the source-planes entry under the load rising to 25: CPU -2 to -7%, the time a frame -14% to +10%: not decidable.
+- To be timed again on a quieter machine, crops before deciding (the user).
