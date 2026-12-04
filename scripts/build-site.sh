@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 out=dist/site
 cache=dist/site-cache
 mkdir -p "$out/vendor" "$out/samples" "$cache"
-cp site/index.html site/style.css site/app.js site/worker.js site/video.html site/video.js site/video-worker.js site/netpath.js "$out/"
+cp site/index.html site/style.css site/app.js site/worker.js site/video.html site/video.js site/video-worker.js site/netpath.js site/charts.html site/charts.js site/charts-data.js "$out/"
 
 CGO_ENABLED=0 GOOS=js GOARCH=wasm go build -trimpath -ldflags "-s -w" -o "$out/babe.wasm" ./cmd/babewasm
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$out/vendor/"

@@ -236,7 +236,6 @@ Kodak and video are under [Benchmark comparison](#benchmark-comparison).
 
 <img src="docs/charts/encode-q.svg" alt="Encoding time by quality" width="49%"> <img src="docs/charts/decode-q.svg" alt="Decoding time by quality" width="49%">
 <img src="docs/charts/rd-psnr.svg" alt="Quality by size: PSNR" width="49%"> <img src="docs/charts/rd-ssim.svg" alt="Quality by size: SSIM" width="49%">
-<img src="docs/charts/size-q.svg" alt="Frame size by quality" width="49%">
 
 Block experiments (each off by default): `-csolid=c` keeps a two-tone luma
 block only when it pays, `-cchroma` one chroma value per macroblock, `-cctx`
@@ -266,25 +265,31 @@ The experiments and their numbers are in
 
 ## Benchmark comparison
 
-Measured 2026-12-01 on an Apple M3 (8 cores) with a load of 3–7 from other
-work: sizes and PSNR do not depend on it, the times may be some tens of per
-cent high.
+Measured 2026-12-04 on an Apple M3 (8 cores) with a load of 3–13, much of
+it the measurement's own threads: sizes and PSNR do not depend on it, the
+times may be some tens of per cent high. All the curves, with each codec
+shown or hidden, are on the [charts page](https://svanichkin.github.io/Babe/charts.html).
 
 ### Curves: photos and a call
 
 The same curves as the video calls' frames above on the 24 Kodak photos
-(768×512, each as a 4:2:0 frame; `tests/ladder.sh`, `cmd/laddercurves`,
-best of 5 runs, the codecs' own threads). Split keeps 2.2–4.2 dB more luma
-PSNR than block from 0.25 to 3 bits a pixel, and 0.5–2.2 dB more than Go's
-JPEG up to 1.5 bits a pixel (some 74 KB; even at 2, JPEG ahead at 3);
-block is 0.2–5 dB under JPEG but codes its 6–140 KB (q0–q70) in 0.8–2.7 ms
-and decodes them in 0.5–2.6 ms, against JPEG's 4.2–5.4 and 2.3–3.3 ms for
-8.5–61 KB. Text spans 0.6–17 KB (20.4–25.1 dB) in 0.2–1 ms to code and
-0.1–0.5 ms to decode.
+(768×512, each as a 4:2:0 frame; `cmd/laddercurves`, best of 5 runs, the
+codecs' own threads), with WebP (cwebp), AVIF (avifenc, aom), JPEG XL (cjxl)
+and HEIC (heif-enc, x265) through their command-line tools (the processes'
+start taken off, their decoders writing raw pictures). At 0.25 / 0.5 / 1 / 2
+bits a pixel split gives 28.8 / 31.4 / 34.9 / 39.0 dB of luma PSNR, block
+26.3 / 29.0 / 31.0 / 36.0, JPEG 26.5 / 30.3 / 34.0 / 39.0, WebP 29.4 / 32.4 /
+36.7 / 42.2, JPEG XL 27.7 / 32.1 / 36.4 / 42.2, AVIF 30.2 / 33.4 / 37.5 /
+43.4 and HEIC 30.9 / 34.3 / 38.7 / 44.4: split is ahead of JPEG up to 1 bit
+a pixel and 1–5 dB under the newer codecs. Split codes in 11–37 ms (q10–q90)
+and decodes in 2.8–17 ms; block codes its 14–230 KB in 1–3 ms and decodes
+them in 0.7–5.2 ms, JPEG in 4.5–6.5 and 2.5–4.3 ms; WebP codes in 22–35 ms,
+AVIF 31–87, JPEG XL 59–86, HEIC 53–353, and they decode in 3–47 ms. Text
+spans 0.9–13 KB (21.1–25.0 dB) in 0.25–0.9 ms to code and 0.13–0.5 ms to
+decode.
 
 <img src="docs/charts/kodak/rd-psnr.svg" alt="Kodak: quality by size, PSNR" width="49%"> <img src="docs/charts/kodak/rd-ssim.svg" alt="Kodak: quality by size, SSIM" width="49%">
 <img src="docs/charts/kodak/encode-q.svg" alt="Kodak: encoding time by quality" width="49%"> <img src="docs/charts/kodak/decode-q.svg" alt="Kodak: decoding time by quality" width="49%">
-<img src="docs/charts/kodak/size-q.svg" alt="Kodak: size by quality" width="49%">
 
 Video: 300 frames of Xiph's Johnny (a video call, public domain; 352×198,
 4:2:0, 30 frames a second; `tests/xiphframes.sh`) through Babe split video,
@@ -293,16 +298,17 @@ x264, x265, VP9 and SVT-AV1 through ffmpeg (no B-frames, no lookahead, a
 keyframe every 300 frames, crf from the quality), all in one thread
 (`cmd/videocurves`; ffmpeg's CPU time less that of copying the raw frames
 through it). Split video is ahead of x264 at the lowest rates (5 kbit/s:
-25.3 dB against 24.0; 10 kbit/s: 28.7 against about 27.6) and level with it
-near 15 kbit/s; above that x264 keeps 1–3 dB more. VP9 and AV1 go no lower
-than some 14 kbit/s; from there they and x265 lead, 0.3–3.3 dB over split.
-Block video is 2.5–8 dB under x264. Text video spans 6.5–36 kbit/s at 20.7–23.4 dB (its
-cells hold through the camera's noise, unchanged frames are not sent),
-coded in 0.12–0.35 ms a frame and decoded in under 0.03 ms. Split video
-codes in 1.3–25 ms a frame (x264 0.12–1.1, VP9 and AV1 0.3–0.9, x265
-0.8–7.8) and decodes in 0.3–5.4 ms (x264 0.02–0.7); block video codes in
-0.3–2.4 ms and decodes in 0.02–0.7 ms. The same against the browser's own
-codecs, live and through a simulated network, is on the
+25.5 dB against x264's 24.0 at its lowest, 5.3; 10 kbit/s: 28.6 against 27.7)
+and level with it near 15–20 kbit/s; above that x264 keeps 1–1.6 dB more.
+VP9 and AV1 go no lower than some 14 kbit/s; from there they and x265 lead,
+0.6–2.6 dB over split. Block video is 3–8 dB under x264. Text video spans
+6.5–36 kbit/s at 20.7–23.4 dB (its cells hold through the camera's noise,
+unchanged frames are not sent), coded in 0.12–0.35 ms a frame and decoded
+in under 0.03 ms. Split video codes in 0.45–18 ms a frame (x264 0.12–1.1,
+VP9 and AV1 0.3–0.9, x265 0.8–7.9) and decodes in 0.12–5.4 ms (x264
+0.02–0.7); block video codes in 0.25–2.3 ms and decodes in 0.02–0.7 ms. The
+same against the browser's own codecs, live and through a simulated
+network, is on the
 [video page](https://svanichkin.github.io/Babe/video.html).
 
 <img src="docs/charts/video/rd-psnr.svg" alt="Video: quality by bitrate, PSNR" width="49%"> <img src="docs/charts/video/rd-ssim.svg" alt="Video: quality by bitrate, SSIM" width="49%">

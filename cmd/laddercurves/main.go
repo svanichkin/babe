@@ -20,6 +20,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -30,12 +31,114 @@ type codec struct {
 	name string
 	// run codes f at q and returns the file and its decoder.
 	run func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA)
+	// External codecs (their command-line tools): every step-th q, their
+	// processes' start (start[0] coding, start[1] decoding) taken off the
+	// times.
+	step  int
+	start [2]time.Duration
+	// image decodes the file run made last for f when its decoder returned
+	// none (external codecs: the timed decode writes a raw file).
+	image func(f *image.YCbCr) *image.RGBA
+}
+
+// tool is an external codec's command-line pair: its coder's arguments for
+// a quality, its decoder's, the file's extension.
+type tool struct {
+	name, ext  string
+	enc, dec   string
+	encArgs    func(in, out string, q int) []string
+	decArgs    func(in, out string) []string // to a PNG (the metrics, untimed)
+	rawExt     string                        // the timed decode's output (raw: writing a PNG took longer than decoding)
+	version    []string                      // a quick run, for the process's start
+	versionDec []string
+}
+
+var tools = []tool{
+	{"WebP", "webp", "cwebp", "dwebp",
+		func(in, out string, q int) []string { return []string{"-quiet", "-q", fmt.Sprint(q), in, "-o", out} },
+		func(in, out string) []string { return []string{"-quiet", in, "-o", out} }, "ppm",
+		[]string{"-version"}, []string{"-version"}},
+	{"AVIF", "avif", "avifenc", "avifdec",
+		func(in, out string, q int) []string { return []string{"-q", fmt.Sprint(q), in, out} },
+		func(in, out string) []string { return []string{in, out} }, "y4m",
+		[]string{"--version"}, []string{"--version"}},
+	{"JPEG XL", "jxl", "cjxl", "djxl",
+		func(in, out string, q int) []string { return []string{"-q", fmt.Sprint(max(1, q)), "--quiet", in, out} },
+		func(in, out string) []string { return []string{"--quiet", in, out} }, "ppm",
+		[]string{"--version"}, []string{"--version"}},
+	{"HEIC", "heic", "heif-enc", "heif-dec",
+		func(in, out string, q int) []string { return []string{"-q", fmt.Sprint(q), in, "-o", out} },
+		func(in, out string) []string { return []string{in, out} }, "y4m",
+		[]string{"--version"}, []string{"--version"}},
+}
+
+// run starts name with args and waits; it panics with its output on failure.
+func run(name string, args ...string) {
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		panic(fmt.Sprintf("%s %v: %v\n%s", name, args, err, out))
+	}
+}
+
+// startTime is the least of 5 runs of name args: the process's start.
+func startTime(name string, args []string) time.Duration {
+	best := time.Hour
+	for range 5 {
+		t := time.Now()
+		exec.Command(name, args...).Run()
+		best = min(best, time.Since(t))
+	}
+	return best
+}
+
+// external is tool t as a codec: each frame given as the PNG of its RGB
+// (written once into dir), the file read back, the decoder's PNG read.
+func external(t tool, dir string, index map[*image.YCbCr]int, srcs []*image.RGBA) codec {
+	return codec{name: t.name, step: 5,
+		start: [2]time.Duration{startTime(t.enc, t.version), startTime(t.dec, t.versionDec)},
+		run: func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+			i := index[f]
+			in := fmt.Sprintf("%s/%d.png", dir, i)
+			if _, err := os.Stat(in); err != nil {
+				w, err := os.Create(in)
+				check(err)
+				check(png.Encode(w, srcs[i]))
+				w.Close()
+			}
+			out := fmt.Sprintf("%s/%d.%s", dir, i, t.ext)
+			run(t.enc, t.encArgs(in, out, q)...)
+			b, err := os.ReadFile(out)
+			check(err)
+			return b, func() *image.RGBA {
+				// Timed: to a raw format (writing a PNG took longer than
+				// decoding); the picture for the metrics by image.
+				raw := fmt.Sprintf("%s/%d-back.%s", dir, i, t.rawExt)
+				args := t.decArgs(out, raw)
+				if t.dec == "dwebp" {
+					args = append([]string{"-ppm"}, args...)
+				}
+				run(t.dec, args...)
+				return nil
+			}
+		},
+		image: func(f *image.YCbCr) *image.RGBA {
+			i := index[f]
+			out := fmt.Sprintf("%s/%d.%s", dir, i, t.ext)
+			back := fmt.Sprintf("%s/%d-back.png", dir, i)
+			run(t.dec, t.decArgs(out, back)...)
+			r, err := os.Open(back)
+			check(err)
+			defer r.Close()
+			im, err := png.Decode(r)
+			check(err)
+			return toRGBA(im)
+		}}
 }
 
 func main() {
 	runs := flag.Int("runs", 5, "timing rounds per frame and quality (the best is kept)")
 	cblur := flag.Int("cblur", 0, "block: Decoder.BlockChromaBlur (0 its default, -1 none)")
 	only := flag.String("codecs", "", "only the codecs whose names start with one of these (comma-separated)")
+	noExt := flag.Bool("noext", false, "without the external codecs (WebP, AVIF, JPEG XL, HEIC through their command-line tools)")
 	flag.Parse()
 	if flag.NArg() == 0 {
 		fmt.Fprintln(os.Stderr, "usage: laddercurves [-runs N] frame.png ...")
@@ -67,22 +170,22 @@ func main() {
 	sm.BTCLeaves, sm.BTCFine, sm.Fast, sm.Blend = true, true, true, true
 	sm.TextNN = true
 	codecs := []codec{
-		{"Babe block", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+		{name: "Babe block", run: func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
 			b, err := blk.Encode(f, q, false)
 			check(err)
 			return b, func() *image.RGBA { im, err := blkD.Decode(b, false); check(err); return im }
 		}},
-		{"Babe text", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+		{name: "Babe text", run: func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
 			b, err := txt.Encode(f, q, false)
 			check(err)
 			return b, func() *image.RGBA { im, err := txtD.Decode(b, false); check(err); return im }
 		}},
-		{"Babe split", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+		{name: "Babe split", run: func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
 			b, err := sm.Encode(f, q, false)
 			check(err)
 			return b, func() *image.RGBA { im, err := smD.Decode(b, false); check(err); return toRGBA(im) }
 		}},
-		{"JPEG", func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
+		{name: "JPEG", run: func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
 			var buf bytes.Buffer
 			check(jpeg.Encode(&buf, f, &jpeg.Options{Quality: max(1, q)}))
 			b := buf.Bytes()
@@ -90,6 +193,25 @@ func main() {
 		}},
 	}
 
+	if !*noExt {
+		dir, err := os.MkdirTemp("", "laddercurves")
+		check(err)
+		defer os.RemoveAll(dir)
+		index := map[*image.YCbCr]int{}
+		for i, f := range frames {
+			index[f] = i
+		}
+		for _, t := range tools {
+			if _, err := exec.LookPath(t.enc); err != nil {
+				fmt.Fprintln(os.Stderr, "no", t.enc+": skipped")
+				continue
+			}
+			if *only != "" && !hasPrefix(t.name, *only) {
+				continue
+			}
+			codecs = append(codecs, external(t, dir, index, srcs))
+		}
+	}
 	fmt.Println("codec,q,bytes,psnr,ssim,enc_ms,dec_ms,cb_psnr,cr_psnr")
 	for _, c := range codecs {
 		if *only != "" {
@@ -102,6 +224,9 @@ func main() {
 			}
 		}
 		for q := 0; q <= 100; q++ {
+			if c.step > 1 && q%c.step != 0 {
+				continue
+			}
 			be := make([]time.Duration, len(frames))
 			bd := make([]time.Duration, len(frames))
 			for i := range be {
@@ -111,16 +236,19 @@ func main() {
 				for i, f := range frames {
 					t := time.Now()
 					_, dec := c.run(f, q)
-					be[i] = min(be[i], time.Since(t))
+					be[i] = min(be[i], max(0, time.Since(t)-c.start[0]))
 					t = time.Now()
 					dec()
-					bd[i] = min(bd[i], time.Since(t))
+					bd[i] = min(bd[i], max(0, time.Since(t)-c.start[1]))
 				}
 			}
 			var by, ps, ss, et, dt, pcb, pcr float64
 			for i, f := range frames {
 				b, dec := c.run(f, q)
 				im := dec()
+				if im == nil {
+					im = c.image(f)
+				}
 				s, mse := ssimMSE(refs[i], luma(im), f.Rect.Dx(), f.Rect.Dy())
 				cb, cr := chromaMSE(srcs[i], im)
 				by += float64(len(b))
@@ -274,4 +402,15 @@ func chromaMSE(a, b *image.RGBA) (cb, cr float64) {
 	}
 	n := float64(w * h)
 	return float64(sb) / n, float64(sr) / n
+}
+
+// hasPrefix reports whether name starts with one of the comma-separated
+// prefixes.
+func hasPrefix(name, prefixes string) bool {
+	for _, p := range strings.Split(prefixes, ",") {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Babe codec charts</title>
+<meta name="description" content="Babe's picture and video codecs against JPEG, WebP, AVIF, JPEG XL, HEIC, x264, x265, VP9 and AV1: quality by size and the time to code and decode.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<style>
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap: 16px; }
+  .chart { background: var(--sheet); border: 1px solid var(--line); padding: 12px 12px 6px; min-width: 0; }
+  .chart h3 { font-size: 0.95rem; margin: 0 0 4px; }
+  .chart svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .chart svg text { fill: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart .grid { stroke: var(--line); stroke-width: 1; }
+  .chart .axis { stroke: var(--dim); stroke-width: 1; }
+  .chart path.series { fill: none; stroke-width: 2; stroke-linejoin: round; }
+  .chart circle { stroke: var(--sheet); stroke-width: 1.5; }
+  .chart .hit { fill: transparent; stroke: none; cursor: crosshair; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 16px; }
+  .legend label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+  .legend .swatch { width: 14px; height: 4px; border-radius: 2px; }
+  .legend input { accent-color: var(--babe); }
+  .legend button { font: inherit; background: none; border: 1px solid var(--line); color: var(--fg); padding: 2px 10px; cursor: pointer; }
+  .note { color: var(--dim); max-width: 75ch; margin: 0 0 12px; font-size: 0.92rem; }
+  section.set { margin: 32px 0; }
+  section.set h2 { margin: 0 0 6px; font-size: 1.35rem; }
+  .tip { position: fixed; pointer-events: none; background: var(--sheet); color: var(--fg); border: 1px solid var(--line); padding: 4px 8px; font-size: 12px; font-variant-numeric: tabular-nums; box-shadow: 0 2px 8px #0003; z-index: 10; }
+  footer { color: var(--dim); font-size: 0.85rem; padding: 24px 16px 40px; }
+</style>
+</head>
+<body>
+<header>
+  <nav class="pages" aria-label="Pages"><a href="./">Pictures</a><a href="video.html">Video</a><a href="charts.html" aria-current="page">Charts</a></nav>
+  <h1>Babe codec charts</h1>
+  <p>Quality by size and the time to code and decode, for Babe's picture and video codecs and the common ones. Tick a codec to show or hide it in every chart of its set; hover a point for its numbers.</p>
+</header>
+<main>
+  <section class="set" id="photo" aria-label="Pictures">
+    <h2>Pictures: 24 Kodak photos (768×512)</h2>
+    <p class="note" id="photo-note"></p>
+    <div class="legend" id="photo-legend"></div>
+    <div class="charts" id="photo-charts"></div>
+  </section>
+  <section class="set" id="video" aria-label="Video">
+    <h2>Video: Xiph's Johnny, 300 frames (352×198, 30 fps)</h2>
+    <p class="note" id="video-note"></p>
+    <div class="legend" id="video-legend"></div>
+    <div class="charts" id="video-charts"></div>
+  </section>
+</main>
+<footer id="foot"></footer>
+<div class="tip" id="tip" hidden></div>
+<script src="charts-data.js"></script>
+<script src="charts.js"></script>
+</body>
+</html>
