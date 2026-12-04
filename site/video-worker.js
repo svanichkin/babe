@@ -22,7 +22,11 @@ function held(lo, hi, start) {
   let q = start, step = 8, dir = 0;
   return {
     get q() { return Math.round(q); },
+    // pinned: frames in a row at the coarsest setting and still over the
+    // target (this control cannot get the picture as low).
+    pinned: 0,
     seen(psnr, target) {
+      this.pinned = q <= lo && psnr > target + 0.5 ? this.pinned + 1 : 0;
       const d = psnr < target ? 1 : -1;
       if (dir && d !== dir) step = Math.max(1, step / 2);
       else if (dir === d) step = Math.min(8, step * 1.25);
@@ -78,6 +82,13 @@ async function web(c) {
   let byRate = false;
   const kbit = (k) => Math.round(8000 * 2 ** (k / 4));
   let rq = held(0, 48, 16);
+  // A browser may take the quantizer mode yet not reach a low picture by it
+  // (Chrome 158: AV1 and VP9 at QP 63 still some 2 KB a frame, H.264 at QP 51
+  // 0.2 KB) or not follow it: the bitrate steered instead once the quantizer
+  // sits at its coarsest over the target, or the sizes do not follow QP.
+  // H.264 stays on its quantizer: by bitrate Chrome drops its frames (5 of 60
+  // at 20 kbit/s).
+  let probe = [], deaf = false;
   const canvas = new OffscreenCanvas(16, 16);
   const g = canvas.getContext('2d', { willReadFrequently: true });
   // The path and its call (net > 0).
@@ -88,7 +99,7 @@ async function web(c) {
     sent: 0, lost: 0, asks: 0, frozen: 0, encMs: undefined, decMs: undefined,
   });
   const open = async (p) => {
-    let quant = p.by === 'psnr' && !net;
+    let quant = p.by === 'psnr' && !net && !deaf;
     const base = { codec: c.codec, width: p.frame.w, height: p.frame.h, framerate: p.fps, latencyMode: 'realtime', ...(c.avc ? { avc: c.avc } : {}) };
     byRate = false;
     cfg = { ...base, bitrateMode: 'quantizer' };
@@ -200,6 +211,7 @@ async function web(c) {
     reset(p) {
       close();
       q = held(0, c.qmax, Math.round(c.qmax * 0.6)); rq = held(0, 48, 16);
+      probe = [];
       net = (p && p.net) || 0;
       path = net ? new Path(net) : null;
       call = net ? { ...newCall(), encAt: new Map(), decAt: new Map() } : null;
@@ -215,6 +227,23 @@ async function web(c) {
       if (err) { const e = err; err = null; close(); throw e; }
       const psnrMode = p.by === 'psnr';
       if (!enc || cfg.width !== p.frame.w || cfg.height !== p.frame.h || (cfg.bitrateMode === 'quantizer' || byRate) !== psnrMode) { close(); await open(p); }
+      if (cfg.bitrateMode === 'quantizer' && q.pinned >= 15) {
+        deaf = true;
+        close();
+        await open(p);
+      }
+      if (cfg.bitrateMode === 'quantizer' && probe.length >= 40) {
+        // Deaf: QP across 16 steps or more, the frames' sizes within 25%.
+        const qs = probe.map((x) => x.qp);
+        const lo = Math.min(...qs), hi = Math.max(...qs);
+        const mean = (f) => { const v = probe.filter(f).map((x) => x.bytes); return v.reduce((a, b) => a + b, 0) / v.length; };
+        if (hi - lo >= 16 && mean((x) => x.qp <= lo + 4) < 1.25 * mean((x) => x.qp >= hi - 4)) {
+          deaf = true;
+          close();
+          await open(p);
+        }
+        if (probe.length > 120) probe = probe.slice(-60);
+      }
       const quant = cfg.bitrateMode === 'quantizer';
       let want = byRate ? kbit(rq.q) : quant ? undefined : Math.max(8000, p.target * 8);
       if (call && want !== undefined) {
@@ -230,7 +259,8 @@ async function web(c) {
       const opts = { keyFrame: key };
       if (quant) opts[c.key] = { quantizer: c.qmax - q.q };
       const ts = vf.timestamp;
-      const setting = quant ? `QP ${c.qmax - q.q}` : byRate ? `${Math.round(want / 1000)} kbit/s` : '';
+      const qp = c.qmax - q.q;
+      const setting = quant ? `QP ${qp}` : byRate ? `${Math.round(want / 1000)} kbit/s${deaf ? ' (by bitrate: QP does not reach)' : ''}` : '';
       if (call) {
         call.encAt.set(ts, performance.now());
         try { enc.encode(vf, opts); } finally { vf.close(); }
@@ -245,7 +275,12 @@ async function web(c) {
       let answered = false;
       const w = {
         t0: performance.now(),
-        done: (rgba) => { if (!answered) { answered = true; report(p, { bytes: w.bytes, rgba, q: setting, enc: w.enc, dec: w.dec, steer: byRate ? rq : q }); } },
+        done: (rgba) => {
+          if (answered) return;
+          answered = true;
+          if (quant && !key && w.bytes) probe.push({ qp, bytes: w.bytes });
+          report(p, { bytes: w.bytes, rgba, q: setting, enc: w.enc, dec: w.dec, steer: byRate ? rq : q });
+        },
         cancel: () => { if (!answered) { answered = true; report(p, { bytes: 0, steer: byRate ? rq : q }); } },
       };
       pending.set(ts, w);
@@ -253,8 +288,14 @@ async function web(c) {
       vf.close();
       // A frame the encoder dropped (its rate control) answers nothing: after
       // two seconds it is told as not sent.
+      // It pushes the steering up: a frame not sent is the worst picture (a
+      // slideshow at a low bitrate otherwise held the target's PSNR).
       setTimeout(() => {
-        if (pending.get(ts) === w || out.get(ts) === w) { pending.delete(ts); out.delete(ts); w.cancel(); }
+        if (pending.get(ts) === w || out.get(ts) === w) {
+          pending.delete(ts); out.delete(ts);
+          if (p.by === 'psnr') (byRate ? rq : q).seen(-Infinity, p.target);
+          w.cancel();
+        }
       }, 2000);
       return null;
     },
