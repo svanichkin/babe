@@ -5205,3 +5205,23 @@ boxSmoothPar's bands at least bspParPixels (1<<17) each, renderSplitCorners' jun
   - call3 q50: best 2.68 -> 2.76 (+3%), median 2.71 -> 2.84 (+5%); CPU 1.98 -> 1.98.
 - Slower: splitting them pays even on a small frame.
 - Rolled back (the user).
+
+## Split video without one-pixel textures (not taken)
+
+The profile that led here (HEAD aeedee3, call1 q50): btcBest 0.30 s of planSplit's 1.09 s (28% of the planning).
+
+Tried: Encoder.BTCFine off for split video (no one-pixel cells, only 2x2).
+- Bytes a frame / PSNR, HEAD -> it:
+  - call1: q10 71 -> 71 / 32.27 -> 32.24, q30 169 -> 162 / 35.40 -> 35.26, q50 465 -> 457 / 39.46 -> 39.36, q70 3115 -> 3089 / 47.24 -> 46.98.
+  - call2: q10 63 -> 61 / 31.84 -> 31.79, q30 131 -> 130 / 34.88 -> 34.76, q50 393 -> 387 / 38.84 -> 38.74, q70 3844 -> 3819 / 47.02 -> 46.94.
+  - call3: q10 18 -> 18 / 36.80 -> 36.70, q30 29 -> 28 / 39.08 -> 39.07, q50 83 -> 82 / 42.62 -> 42.57, q70 1028 -> 1022 / 50.22 -> 50.18.
+- About even on the curve up to q50, worse at q70 (-0.26 dB, worth about 6% of bytes, for -0.8%).
+- Timing (2026-12-04, load 7.8-8.4, AABB ABAB AABB, HEAD 3e208d7 -> it; ms a frame best / median, CPU seconds median):
+  - call1 q20: best 1.42 -> 1.42, median 1.49 -> 1.44; CPU 1.10 -> 1.08.
+  - call1 q50: best 3.44 -> 3.57 (+4%), median 3.65 -> 3.92; CPU 3.31 -> 3.17 (-4%).
+  - call3 q20: best 0.98 -> 0.98, median 0.99 -> 1.00; CPU 0.55 -> 0.54.
+  - call3 q50: best 2.50 -> 2.50, median 2.75 -> 2.83; CPU 1.94 -> 1.92.
+- Less CPU, not a shorter frame: the frame waits for its longest path (the serial steps and the heaviest tile), not the sum of the work.
+- No crops needed: not taken. It was only a separate build, never in the code.
+- Not taken (the user).
+- Next: the time of a frame split by phases.
