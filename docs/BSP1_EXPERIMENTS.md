@@ -5398,3 +5398,19 @@ Tried: the tree decided as on a picture of half the size. SplitVideoEncoder.Enco
 - Crops of call1 frame 150 at q10-50 (tests/tmp/crops-half): no difference seen by the user.
 - BabeCam got a box "Листья от 2×2 (split видео, ниже q60)" (on by default) and "Карта узлов (split)" (leaves and copies framed). Seen live with the switch and at the crops.
 - Kept (the user). Code commit 1c6aa63.
+
+## A direction network for split video (not kept), and what a greedy plan could give
+
+Date 2026-12-04.
+Tried: a small network choosing the cut's direction in split video. The neural nets of VP9 and AV1 cannot be taken as they are (their inputs are their codec's mode costs and block types); the shape was taken: the text network's (internal/textmap, 32 -> 16 clipped ReLU -> 1, int8, NEON/SSE2), as VP9's rect_part_nnconfig.
+- Data: DirLog (temporary, patch tests/tmp/dirnet/dirlog.patch). At video nodes from 32 pixels both cuts were weighed alone (the table and bspOneDir bypassed). 16 O(1) features: the luma errors of the node, halves and quarters in lambdas a pixel, the cuts' gains and their ratio, the copy's error, sizes, depth, dirQ, the table's shares. Targets: the leaf's cost and each cut's best split cost. call1-3 at q10-70, a third of the nodes (849 MB).
+- Training (tests/tmp/dirnet/train): a sample weighted by its regret (the cuts' cost difference, capped at 32 lambdas, only where a split beats the leaf). call1 and call3 trained, call2 validated: validation loss 0.197.
+- Measured per node: the table already loses only 0.01% of the splits' gain picking one cut at every node, and the network the same (0.00-0.01% at any margin). Nothing to win.
+- One cut everywhere lost 0.1-0.33 dB not by wrong picks but by compounding: halves cut the same way never reach the quarters the other order gives.
+- Not kept (the user).
+
+What a greedy plan could give (not built): each node decides leaf, texture, copy or a cut from its own features, with no comparison of subtrees.
+- In the present format it visits the same nodes as one cut everywhere (the plan already descends only where the leaf's error passes the split test; comparing costs is additions): -52 to -58% nodes, -5 to -15% a frame, measured before.
+- Its ceiling: the nodes are 45% of a one-thread frame (the profile above), so planning for free would be at most 1.8x. The other 55% (shift search 10%, bands' coding 9%, drawing 7%, motion 7%, tables 8%, allocation 13% on a short run) come with any tree.
+- Cuts at a free position (a format change) would change the quality, not this.
+- Not built (the user).
