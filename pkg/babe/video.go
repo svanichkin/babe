@@ -518,6 +518,32 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
 		return nil, nil, nil, nil, err
 	}
+	// The camera frame this reference stands for (SkipUnchanged's
+	// comparison): only when skipping. Built beside the drawing below (it
+	// reads the coder's copies, which the drawing does not change).
+	var source [3][]byte
+	var sourceDone chan struct{}
+	if v.SkipUnchanged {
+		for c := range source {
+			source[c] = v.ring.buf(w * h)
+		}
+		var previous [3][]byte
+		if !key {
+			previous = v.ring.source(refID, w, h)
+		}
+		sourceDone = make(chan struct{})
+		go func() {
+			v.buildSource(frame, &source, previous, key)
+			close(sourceDone)
+		}()
+	}
+	waitSource := func() {
+		if sourceDone != nil {
+			<-sourceDone
+			sourceDone = nil
+		}
+	}
+	defer waitSource()
 	// The reference drawn from the coder's planes (x264's way: its own
 	// stream is never decoded), the same as decoding it.
 	dw, dh, y, cb, cr, err := v.Dec.drawCoded(v.Enc, b, v.ring.buf)
@@ -532,7 +558,11 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	// a skipped frame; no new reference).
 	if v.SkipUnchanged && !key && !refresh && !recovering && refID == v.prev && q == v.lastQ &&
 		bytes.Equal(y, ref[0]) && bytes.Equal(cb, ref[1]) && bytes.Equal(cr, ref[2]) {
+		waitSource()
 		v.ring.spare = append(v.ring.spare, y, cb, cr) // not kept
+		if source[0] != nil {
+			v.ring.spare = append(v.ring.spare, source[0], source[1], source[2])
+		}
 		cb, cr := shownChroma(&v.Enc.bspChans, ref[0], ref[1], ref[2])
 		return nil, ref[0], cb, cr, nil
 	}
@@ -541,64 +571,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		return nil, nil, nil, nil, fmt.Errorf("video: a short image")
 	}
 	refHead, refPal, _ := v.ring.head(refID)
-	// The camera frame this reference stands for (SkipUnchanged's
-	// comparison): only when skipping.
-	var source [3][]byte
-	if v.SkipUnchanged {
-		for c := range source {
-			source[c] = v.ring.buf(w * h)
-		}
-		switch frame.SubsampleRatio {
-		case image.YCbCrSubsampleRatio444:
-			// The rows copied whole.
-			for py := 0; py < h; py++ {
-				yo, co := frame.YOffset(0, py), frame.COffset(0, py)
-				copy(source[0][py*w:(py+1)*w], frame.Y[yo:yo+w])
-				copy(source[1][py*w:(py+1)*w], frame.Cb[co:co+w])
-				copy(source[2][py*w:(py+1)*w], frame.Cr[co:co+w])
-			}
-		case image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio422:
-			// The chroma a column of two pixels (and 4:2:0 a row of two).
-			for py := 0; py < h; py++ {
-				yo, co := frame.YOffset(0, py), frame.COffset(0, py)
-				copy(source[0][py*w:(py+1)*w], frame.Y[yo:yo+w])
-				cbr, crr := frame.Cb[co:], frame.Cr[co:]
-				dcb, dcr := source[1][py*w:(py+1)*w], source[2][py*w:(py+1)*w]
-				for px := range dcb {
-					dcb[px], dcr[px] = cbr[px>>1], crr[px>>1]
-				}
-			}
-		default:
-			for py := 0; py < h; py++ {
-				for px := 0; px < w; px++ {
-					i, ci := py*w+px, frame.COffset(px, py)
-					source[0][i], source[1][i], source[2][i] = frame.Y[frame.YOffset(px, py)], frame.Cb[ci], frame.Cr[ci]
-				}
-			}
-		}
-		if !key {
-			previous := v.ring.source(refID, w, h)
-			for c := range source {
-				ch := v.Enc.bspChans[c] // the coder's (drawCoded)
-				if ch == nil || len(previous[c]) != w*h || len(ch.copied) < w*h || len(ch.copyID) < w*h {
-					continue
-				}
-				// By rows: no division a pixel.
-				for y := 0; y < h; y++ {
-					row := y * w
-					copied, ids, dst := ch.copied[row:row+w], ch.copyID[row:row+w], source[c][row:row+w]
-					for x, k := range copied {
-						if k == 0 || ids[x] == 0 {
-							continue
-						}
-						mv := ch.sourceMV[ids[x]-1]
-						sx, sy := max(0, min(w-1, x+int(mv[0]))), max(0, min(h-1, y+int(mv[1])))
-						dst[x] = byte(max(0, min(255, int(previous[c][sy*w+sx])+int(mv[2]))))
-					}
-				}
-			}
-		}
-	}
+	waitSource()
 	if v.SkipUnchanged {
 		v.calm.sent(frame, &[3][]byte{y, cb, cr}, stands)
 	}
@@ -808,4 +781,76 @@ func shownChroma(chans *[4]*bspChannel, y, cb, cr []byte) ([]byte, []byte) {
 		return chans[k].rec[:len(y)]
 	}
 	return plane(1), plane(2)
+}
+
+// buildSource fills source with the camera's frame as the reference stands
+// for it: the frame, its copied pixels the reference's source moved as they
+// were copied (the coder's channels, drawCoded) from previous, the
+// reference's source.
+func (v *SplitVideoEncoder) buildSource(frame *image.YCbCr, source *[3][]byte, previous [3][]byte, key bool) {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	switch frame.SubsampleRatio {
+	case image.YCbCrSubsampleRatio444:
+		// The rows copied whole.
+		for py := 0; py < h; py++ {
+			yo, co := frame.YOffset(0, py), frame.COffset(0, py)
+			copy((*source)[0][py*w:(py+1)*w], frame.Y[yo:yo+w])
+			copy((*source)[1][py*w:(py+1)*w], frame.Cb[co:co+w])
+			copy((*source)[2][py*w:(py+1)*w], frame.Cr[co:co+w])
+		}
+	case image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio422:
+		// The chroma a column of two pixels (and 4:2:0 a row of two).
+		for py := 0; py < h; py++ {
+			yo, co := frame.YOffset(0, py), frame.COffset(0, py)
+			copy((*source)[0][py*w:(py+1)*w], frame.Y[yo:yo+w])
+			cbr, crr := frame.Cb[co:], frame.Cr[co:]
+			dcb, dcr := (*source)[1][py*w:(py+1)*w], (*source)[2][py*w:(py+1)*w]
+			for px := range dcb {
+				dcb[px], dcr[px] = cbr[px>>1], crr[px>>1]
+			}
+		}
+	default:
+		for py := 0; py < h; py++ {
+			for px := 0; px < w; px++ {
+				i, ci := py*w+px, frame.COffset(px, py)
+				(*source)[0][i], (*source)[1][i], (*source)[2][i] = frame.Y[frame.YOffset(px, py)], frame.Cb[ci], frame.Cr[ci]
+			}
+		}
+	}
+	if !key {
+		for c := range source {
+			ch := v.Enc.bspChans[c] // the coder's (drawCoded)
+			if ch == nil || len(previous[c]) != w*h || len(ch.copied) < w*h || len(ch.copyID) < w*h {
+				continue
+			}
+			// By runs of a row copied by one block: a run moved inside the
+			// plane without an offset is copied whole.
+			for y := 0; y < h; y++ {
+				row := y * w
+				copied, ids, dst := ch.copied[row:row+w], ch.copyID[row:row+w], (*source)[c][row:row+w]
+				for x := 0; x < w; {
+					id := ids[x]
+					if copied[x] == 0 || id == 0 {
+						x++
+						continue
+					}
+					e := x + 1
+					for e < w && copied[e] != 0 && ids[e] == id {
+						e++
+					}
+					mv := ch.sourceMV[id-1]
+					sy := max(0, min(h-1, y+int(mv[1])))
+					src := previous[c][sy*w : sy*w+w]
+					if lo, hi := x+int(mv[0]), e+int(mv[0]); mv[2] == 0 && lo >= 0 && hi <= w {
+						copy(dst[x:e], src[lo:hi])
+					} else {
+						for i := x; i < e; i++ {
+							dst[i] = byte(max(0, min(255, int(src[max(0, min(w-1, i+int(mv[0])))])+int(mv[2]))))
+						}
+					}
+					x = e
+				}
+			}
+		}
+	}
 }
