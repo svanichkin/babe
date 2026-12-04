@@ -5327,3 +5327,48 @@ The experiment above left to be timed again: bspDirMinArea 8, timed in the same 
 
 - The shifts by hints: searchMVs is 6.5% of CPU, not of a frame's time; the earlier try with the tile's own hint gave nothing.
 - Speed levels in the Encoder: nothing to put in them but the one-cut entry, now on by default.
+
+## Split video: tried before the ideas from VP9's and AV1's real-time coders (not taken)
+
+Date 2026-12-04.
+- The tree reused from the frame before, counted on call1/2/3 q10-70 with temporary counters: moving tiles whose tree was the same 0.0-1.5%, whose leaves were the same 0.1-3.5%, leaf area in the same leaves 6-34%. A delta frame's tree describes the change, not the picture. Not taken.
+- One cut weighed in every video node from 32 pixels (nodes -52 to -58%), HEAD 2847fbb -> it, ms a frame best / median, CPU seconds median, load 8.4-8.8:
+  - call1 q20: best 1.40 -> 1.20 (-14%), median 1.44 -> 1.30; CPU 1.02 -> 0.86.
+  - call1 q50: best 2.95 -> 2.51 (-15%), median 3.06 -> 2.69; CPU 2.56 -> 2.06.
+  - call3 q20: best 0.88 -> 0.84, median 0.90 -> 0.86.
+  - call3 q50: best 2.03 -> 1.84 (-9%), median 2.09 -> 1.93; CPU 1.54 -> 1.33.
+  - Bytes / luma dB: call1 q50 462 -> 488 / 39.35 -> 39.09, call2 q50 387 -> 409 / 38.71 -> 38.38, call3 q70 1031 -> 1060 / 50.08 -> 49.96.
+  - Seen live in BabeCam (a box, since removed): the user did not like it.
+- Half the nodes gave -5 to -15%: the nodes are no longer most of a frame.
+- A one-thread profile of HEAD (call1, GOMAXPROCS=1, q50 7.49 ms a frame, q20 2.68): planSplit 45% (its own 21%, btcBest 12.5%, dirSkips 4%), preparePlanStats 18% (searchMVs 10.4%, copy tables 2.6%, copy sums 1.6%, rect tables 4.2%), runtime.madvise and mallocgc 13% (q20 37%; mostly the tool's warm-up: the ring's 28 MB of buffers over the run, the codec about 126 KB a frame), bands' coding 9%, drawing the reference 7%, motion 7% (the camera frame's first reading from memory).
+- Not taken (the user).
+
+## Split video's shifts searched from hints (rolled back)
+
+Tried, as x264's and AV1's: candidates the tile's shift in the frame before and its four neighbours' (kept on the Encoder, prevTileMV/nextTileMV), and none; from the best a diamond of step 2 then 1 (sad every 4th row), then the old last refinement (refineMV), instead of the 9x9 grid. Patch tests/tmp/var/hints-btc.patch.
+- Bytes / luma dB, HEAD -> it:
+  - call1 q10 71 -> 70 / 32.25 -> 32.23, q20 102 -> 103 / 33.05 -> 33.17, q50 462 -> 464 / 39.35 -> 39.31, q70 3120 -> 3113 / 47.12 -> 47.21.
+  - call2 q20 89 -> 88 / 32.48 -> 32.44, q50 387 -> 389 / 38.71 -> 38.71.
+  - call3 q20 21 -> 20 / 36.91 -> 36.95, q50 80 -> 83 / 42.55 -> 42.51, q70 1031 -> 1024.
+- Timing (load 6.2-9.6, AABB ABAB AABB; ms a frame best / median, CPU seconds median):
+  - call1 q20: best 1.28 -> 1.32, median 1.43 -> 1.38; CPU 1.03 -> 0.99.
+  - call1 q50: best 2.98 -> 2.97, median 3.03 -> 3.04; CPU 2.59 -> 2.55.
+  - call3 q20: best 0.91 -> 0.87, median 1.03 -> 1.04.
+  - call3 q50: best 2.16 -> 2.18, median 2.77 -> 2.55.
+- No gain: the search is not on a frame's longest path.
+- Rolled back (the user).
+
+## Split video's textures from a quality up (rolled back)
+
+Tried: SplitVideoBTCFrom, no BTC in video below the given quality.
+- Bytes / luma dB / chroma dB, HEAD vs from 30 and from 50:
+  - call1 q20: HEAD 102 / 33.05 / 37.65; from 30 100 / 32.86 / 37.62.
+  - call1 q30: HEAD 169 / 35.27 / 40.12; from 50 150 / 34.57 / 39.89.
+  - call2 q20: 89 / 32.48 -> 86 / 32.29 (from 30). call2 q30: 132 / 34.85 -> 121 / 34.40 (from 50).
+  - call3 q20: 21 / 36.91 -> 20 / 37.05 (from 30). call3 q30: 29 / 38.88 -> 29 / 39.30 (from 50).
+  - q10: -1 to -4 B, -0.1 to -0.6 dB.
+- Timing against HEAD:
+  - From 30: call1 q20 best 1.54 -> 1.41 (-8%), median 1.66 -> 1.46, CPU 1.16 -> 1.00; call3 q20 1.00 -> 0.93 (-7%); q50 unchanged (+1 to +3%, noise).
+  - From 50: call1 q20 1.56 -> 1.46 (-6%), call3 q20 1.05 -> 1.03.
+- About even on the bytes-quality curve at q20, worse at q30, a small gain: not taken.
+- Rolled back (the user).
