@@ -5414,3 +5414,17 @@ What a greedy plan could give (not built): each node decides leaf, texture, copy
 - Its ceiling: the nodes are 45% of a one-thread frame (the profile above), so planning for free would be at most 1.8x. The other 55% (shift search 10%, bands' coding 9%, drawing 7%, motion 7%, tables 8%, allocation 13% on a short run) come with any tree.
 - Cuts at a free position (a format change) would change the quality, not this.
 - Not built (the user).
+
+## Split's planners on all the cores again (the fast cores only, c43570a, undone)
+
+Date 2026-12-04.
+Tried: the planners of split on the fast cores only (Apple silicon's performance cores: 4 of the M3's 8), commit c43570a. New curves showed split photos slower, so split photos were timed (tests/speed.sh, QS 30/50, AABB ABAB AABB, load 3.9 at the start).
+- ms summed over the set, best round, fast cores (4 of 8) -> all cores:
+  - 352x198 (4 Xiph stills): q30 11.17 -> 11.07, q50 16.05 -> 16.74.
+  - 576x576 (GB82): q30 170.2 -> 189.0 (+11%), q50 267.1 -> 289.3 (+8%).
+  - 768x512 (Kodak): q30 212.6 -> 233.7 (+10%), q50 358.9 -> 376.5 (+5%).
+  - 1536x1024 (4 Kodak scaled up by sips, tests/tmp/bigphotos): q30 137.4 -> 131.8 (-4%), q50 288.8 -> 253.3 (-12%).
+  - large screenshots of GB82-SC (over 1 Mpixel): q30 406.6 -> 391.5 (-4%), q50 426.0 -> 422.4.
+- The fast cores were faster up to 768x512 and slower for large pictures. The user: as many cores as the machine has.
+- fastCPUs (cpus_darwin.go, cpus_other.go) removed. Video bytes unchanged (the planners' count does not change the plan).
+- Undone (the user). Code commit 8f8ded0.
