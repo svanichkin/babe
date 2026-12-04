@@ -21,6 +21,7 @@ import (
 	"image/color"
 	"math"
 	"os"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,15 @@ func main() {
 		}
 		frames = append(frames, im)
 		data = data[4+w*h*3:]
+	}
+	if p := os.Getenv("PROF"); p != "" {
+		// PROF: a CPU profile of the run into that file.
+		f, err := os.Create(p)
+		if err != nil {
+			panic(err)
+		}
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
 	}
 	qs := os.Getenv("QS")
 	if qs == "" {
@@ -66,6 +76,7 @@ func main() {
 		ve.SkipUnchanged = true
 		hs := sha256.New()
 		b, ps := 0, 0.0
+		t0 := time.Now()
 		for _, f := range frames {
 			pk, y, cb, cr, err := ve.Encode(f, q)
 			if err != nil {
@@ -84,7 +95,7 @@ func main() {
 			ps += 10 * math.Log10(255*255/math.Max(se/float64(len(y)), 1e-9))
 		}
 		n := float64(len(frames))
-		fmt.Printf("q%d %.0f B %.2f dB %x\n", q, float64(b)/n, ps/n, hs.Sum(nil))
+		fmt.Printf("q%d %.0f B %.2f dB %x %.2f ms a frame\n", q, float64(b)/n, ps/n, hs.Sum(nil), time.Since(t0).Seconds()*1000/n)
 	}
 }
 
