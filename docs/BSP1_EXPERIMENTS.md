@@ -5273,3 +5273,57 @@ Tried: bspDirMinArea 32 -> 16 or 8 (bspDirLimit above 0.2 switches the table off
   - q20 the same.
 - Timed against the source-planes entry under the load rising to 25: CPU -2 to -7%, the time a frame -14% to +10%: not decidable.
 - To be timed again on a quieter machine, crops before deciding (the user).
+
+## Ideas from VP9's and AV1's real-time coders, split video (2026-12-04)
+
+Four ideas tried, one kept. Figures: bytes a frame / luma dB / chroma dB (chroma PSNR newly counted, Cb and Cr together) / nodes weighed. HEAD before them:
+- call1 q20 103 / 33.13 / 37.70 / 719734, q50 465 / 39.46 / 43.37 / 6098139, q70 3115 / 47.24 / 49.09 / 16920540.
+- call2 q20 88 / 32.57 / 37.37 / 752335, q50 393 / 38.84 / 43.48 / 6996172, q70 3844 / 47.02 / 48.93 / 19880413.
+- call3 q20 21 / 37.06 / 41.10 / 190779, q50 83 / 42.62 / 45.68 / 3302957, q70 1028 / 50.22 / 51.81 / 12082424.
+
+## Split video: the plan by the luma alone (rolled back)
+
+Tried: the chroma statistics skipped in the nodes, the chroma's levels found at the nodes kept (keepPlan), no chroma inheritance. Patch tests/tmp/var/lumaplan.patch.
+- Mode 1 (copies still weigh the chroma): call1 q50 557 / 39.83 / 42.88, q70 3651 / 47.67 / 48.14; call2 q50 476 / 39.28 / 43.14; call3 q50 115 / 43.01 / 44.94, q70 1443 / 50.72 / 50.26. Bytes +13 to +40%, chroma -0.5 to -1.5 dB.
+- Mode 2 (copies by the luma too): call1 q50 426 / 39.66 / 36.95, q70 2539 / 47.66 / 39.35; call3 q70 903 / 50.66 / 42.92. The chroma -6 to -10 dB.
+- The nodes weighed stayed the same: the only saving would have been the chroma's statistics.
+- Rolled back (the user).
+
+## Split video: a copy first, as AV1's real-time coders (rolled back)
+
+Tried: a node whose best copy (none or a tile's shift, chroma weighed) was R times cheaper than a flat leaf was copied unweighed.
+- R 1: call1 q50 65 B / 25.92 dB. R 4: 216 / 30.18. A flat leaf of a large textured node is bad, so the copy always won.
+- Then by the quantization's error (copy error a pixel <= c*step^2/12, c 0.25-8): nodes -0 to -2%, bytes and dB within noise. The heavy nodes are where the copy is bad, and the intra search is needed there anyway.
+- Rolled back (the user).
+
+## Split video: one cut weighed in small nodes (kept)
+
+dirSkips: in split video (a reference), a node of up to bspOneDir (64) pixels weighs only the cut the direction table (bspDirShare) says wins more often. dirSkips is called from 32 pixels (bspDirMinArea).
+- Everywhere (no area limit): nodes -52 to -58% at q20-50, but call1 q50 488 / 39.09, call2 q50 409 / 38.38, call3 q70 1060 / 49.96: too costly.
+- Up to 64 (bytes / luma dB / chroma dB / nodes):
+  - call1 q20 102 / 33.05 / 37.65 / 629185, q50 462 / 39.35 / 43.35 / 4391577, q70 3120 / 47.12 / 49.03 / 13469841.
+  - call2 q20 89 / 32.48 / 37.26, q50 387 / 38.71 / 43.40 / 5075753, q70 3859 / 46.90 / 48.85.
+  - call3 q20 21 / 36.91 / 41.17, q50 80 / 42.55 / 45.54 / 2409656, q70 1031 / 50.08 / 51.62.
+- Up to 256: nodes q50 -44%, call1 q50 471 / 39.21. Up to 1024: call1 q50 478 / 39.16.
+- Photos unchanged (tests/same.sh IDENTICAL).
+- Timing (load 6.6-8.2, AABB ABAB AABB; HEAD 0e2c2e2 -> it; ms a frame best / median, CPU seconds median):
+  - call1 q20: best 1.35 -> 1.31, median 1.40 -> 1.33; CPU 1.02 -> 0.98.
+  - call1 q50: best 3.24 -> 2.97 (-8%), median 3.34 -> 3.00 (-10%); CPU 3.05 -> 2.62 (-14%).
+  - call3 q20: best 0.86 -> 0.87, median 0.89 -> 0.90; CPU 0.52 -> 0.52.
+  - call3 q50: best 2.13 -> 1.96 (-8%), median 2.25 -> 2.00 (-11%); CPU 1.67 -> 1.49 (-11%).
+- Crops of call1 frame 150 at q10/20/30/50 shown to the user (tests/tmp/crops-onedir).
+- Kept (the user). Code commit fb4955d.
+
+## Split's direction table from smaller nodes (not taken)
+
+The experiment above left to be timed again: bspDirMinArea 8, timed in the same run as the one-cut entry (ms a frame best / median, CPU seconds median):
+- call1 q20: best 1.28 -> 1.26, median 1.42 -> 1.30; CPU 1.03 -> 0.99.
+- call1 q50: best 3.05 -> 2.89 (-5%), median 3.08 -> 2.99; CPU 2.83 -> 2.69.
+- call3 q20: best 0.87 -> 0.87, median 0.91 -> 0.90.
+- call3 q50: best 2.24 -> 2.19, median 2.38 -> 2.30; CPU 1.71 -> 1.67.
+- Less than the one-cut entry gave. Not taken (the user).
+
+## Not built from the same ideas
+
+- The shifts by hints: searchMVs is 6.5% of CPU, not of a frame's time; the earlier try with the tile's own hint gave nothing.
+- Speed levels in the Encoder: nothing to put in them but the one-cut entry, now on by default.
