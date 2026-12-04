@@ -5428,3 +5428,14 @@ Tried: the planners of split on the fast cores only (Apple silicon's performance
 - The fast cores were faster up to 768x512 and slower for large pictures. The user: as many cores as the machine has.
 - fastCPUs (cpus_darwin.go, cpus_other.go) removed. Video bytes unchanged (the planners' count does not change the plan).
 - Undone (the user). Code commit 8f8ded0.
+
+## Split video's leaves 2 x 2 at least below q60 rolled back
+
+Date 2026-12-04.
+Tried: split video's leaves 2 x 2 at least below q60 (commit 1c6aa63), kept earlier on the calls. New video curves on Xiph's Johnny (352x198, scaled from 720p, finer detail than the calls) showed split q50 36.09 -> 34.97 dB.
+- Bytes a frame / luma dB, without -> with, Johnny: q30 104 / 31.51 -> 105 / 31.42; q35 123 / 32.26 -> 126 / 32.13; q40 167 / 33.41 -> 164 / 32.93; q45 211 / 34.48 -> 206 / 33.70; q50 282 / 36.04 -> 279 / 34.97; q55 449 / 38.40 -> 394 / 35.56.
+- At the same quality (the bytes the version with needs, interpolated in log bytes): Johnny q30 +3%, q35 +7%, q40 +13%, q45 +18%, q50 +63% (q57 instead of q50); call1 -2 to +1%; call2 0 to +3%; call3 -1 to +8%.
+- Its speed (-4 to -6% at q50) is gone at the same quality: it needs a higher q. Not a shift of the quality scale: smaller only by being worse.
+- One cut weighed up to 64 pixels (kept) costs Johnny 0.07-0.2 dB (q30 31.51 -> 31.71 without it, q50 36.04 -> 36.11, q70 44.46 -> 44.53).
+- BabeCam's box for it removed.
+- Rolled back (the user). Revert commit 8c2f718.
