@@ -371,6 +371,10 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 	return any
 }
 
+// SplitVideoHalfBelow: split video's leaves 2 x 2 at least below this
+// quality.
+var SplitVideoHalfBelow = 60
+
 // SplitVideoHalfFrom: the copies are shifted by quarter pixels from this quality
 // up (bsp_halfpel.go).
 var SplitVideoHalfFrom = 30
@@ -504,7 +508,14 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	v.Enc.CopyOnly = stands
 	half := !key && q >= SplitVideoHalfFrom
 	v.Enc.refHalf, v.Dec.refHalf = half, half
+	// Below SplitVideoHalfBelow the tree's leaves are 2 x 2 at least: decided
+	// on the 2 x 2 cells, as on a picture of half the size.
+	minSide := v.Enc.MinSide
+	if eq < SplitVideoHalfBelow && minSide == 0 {
+		v.Enc.MinSide = 2
+	}
 	b, err := v.Enc.Encode(frame, eq, false)
+	v.Enc.MinSide = minSide
 	v.Enc.Ref, v.Enc.CopyOnly, v.Enc.refHalf = [3][]byte{}, nil, false
 	if refresh {
 		v.lastRefresh, v.sinceRefresh = true, 0
