@@ -5372,3 +5372,29 @@ Tried: SplitVideoBTCFrom, no BTC in video below the given quality.
   - From 50: call1 q20 1.56 -> 1.46 (-6%), call3 q20 1.05 -> 1.03.
 - About even on the bytes-quality curve at q20, worse at q30, a small gain: not taken.
 - Rolled back (the user).
+
+## Split video's leaves 2 x 2 at least below q60 (kept)
+
+Date 2026-12-04.
+Tried: the tree decided as on a picture of half the size. SplitVideoEncoder.Encode sets Encoder.MinSide 2 below SplitVideoHalfBelow (60) when none is set. MinSide is already in the stream: no format change.
+- MinSide everywhere first (bytes a frame / luma dB / chroma dB / nodes weighed, HEAD -> MinSide 2 -> MinSide 4):
+  - call1 q20: 102 / 33.05 / 37.65 / 629185 -> 103 / 33.10 / 37.66 / 640171 -> 104 / 33.09.
+  - call1 q50: 462 / 39.35 / 43.35 / 4391577 -> 441 / 39.20 / 43.19 / 2983903 -> 405 / 38.84 / 1754071.
+  - call1 q70: 3120 / 47.12 / 49.03 / 13469841 -> 2066 / 44.59 / 47.04 / 5711850 -> 1308 / 40.58.
+  - call2 q50: 387 / 38.71 -> 377 / 38.54 (nodes 5075753 -> 3423803); q70: 3859 / 46.90 -> 2502 / 43.82.
+  - call3 q50: 80 / 42.55 -> 81 / 42.46 (nodes 2409656 -> 1630827); q70: 1031 / 50.08 -> 713 / 47.86.
+  - q10-20 the same (smallSplitKAt prunes there already). q70 is a ceiling of quality (-2.2 to -2.5 dB): so only below q60.
+- Below q60 (bytes / luma dB):
+  - call1: q10 71 / 32.20, q20 103 / 33.10, q30 168 / 35.29, q50 441 / 39.20.
+  - call2: q10 62 / 31.89, q20 89 / 32.44, q30 130 / 34.81, q50 377 / 38.54.
+  - call3: q10 18 / 36.68, q20 21 / 36.98, q30 29 / 39.07, q50 81 / 42.46.
+  - q70 as HEAD.
+- Photos unchanged (tests/same.sh IDENTICAL).
+- Timing (load 9.2-12.2, AABB ABAB AABB, HEAD -> it, ms a frame best / median, CPU seconds median):
+  - call1 q20: best 1.37 -> 1.36, median 1.66 -> 1.53; CPU 1.06 -> 1.04.
+  - call1 q50: best 2.84 -> 2.67 (-6%), median 3.36 -> 2.80; CPU 2.68 -> 2.31 (-14%).
+  - call3 q20: best 0.86 -> 0.85, median 0.92 -> 0.91.
+  - call3 q50: best 2.01 -> 1.92 (-4%), median 2.16 -> 2.16; CPU 1.55 -> 1.48.
+- Crops of call1 frame 150 at q10-50 (tests/tmp/crops-half): no difference seen by the user.
+- BabeCam got a box "Листья от 2×2 (split видео, ниже q60)" (on by default) and "Карта узлов (split)" (leaves and copies framed). Seen live with the switch and at the crops.
+- Kept (the user). Code commit 1c6aa63.
