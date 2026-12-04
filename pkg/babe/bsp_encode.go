@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"math"
 	"math/bits"
-	"runtime"
 	"slices"
 	"sync"
 )
@@ -849,7 +848,10 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, ki
 			// At least bspTilesPerPlanner tiles a planner: a small frame's
 			// tiles (a camera's 352 x 288: 30) on all the cores spent
 			// about half the CPU waking and parking threads.
-			workers = max(1, min(runtime.NumCPU(), len(plans)/bspTilesPerPlanner))
+			// On the fast cores only: a heavy tile on a slow one (Apple
+			// silicon's efficiency cores) took twice as long, and the
+			// frame waits for it.
+			workers = max(1, min(fastCPUs(), len(plans)/bspTilesPerPlanner))
 			ready = make([]chan struct{}, len(plans))
 			for t := range ready {
 				ready[t] = make(chan struct{})
