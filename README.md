@@ -1,5 +1,12 @@
 # Babe
 
+Try it in your browser: [pictures](https://svanichkin.github.io/babe/) against
+JPEG, WebP, AVIF and JPEG XL at equal quality or size ·
+[video](https://svanichkin.github.io/babe/video.html) against the browser's
+H.264, VP8, VP9 and AV1, live and through a simulated network ·
+[charts](https://svanichkin.github.io/babe/charts.html) of every codec, each
+shown or hidden (`scripts/site.command` runs the pages locally).
+
 **Babe** is an experimental image and video codec in Go with three modes:
 
 | Mode | Key | Format | What it is |
@@ -7,12 +14,6 @@
 | **split** | `-s` | BSP1 | an error-split binary tree of filled blocks drawn smoothly between their corners: the most compact (photos, screens, calls) |
 | **block** | `-b` | BBL1 | blocks on a grid, solid or two-tone: the fastest, about twice as fast as Go's JPEG to decode a camera frame |
 | **text** | `-t` | BTX1 | Text cells, a glyph and two colours each: the smallest pictures, from about 200 bytes |
-
-Compare it with JPEG, WebP, AVIF and JPEG XL at equal quality or size in your
-browser: https://svanichkin.github.io/Babe/, and its video with the browser's
-H.264, VP8, VP9 and AV1, live and through a simulated network:
-https://svanichkin.github.io/Babe/video.html (`scripts/site.command` runs both
-locally).
 
 Quality runs 0–100; q100 is lossless in split and block (opaque 8-bit RGB).
 Hot loops run as NEON (arm64) or SSE2 (amd64) assembly with the same results
@@ -229,13 +230,9 @@ q0–q70 (1.9–23 KB), against 0.42–0.59 and 0.73–0.92 ms for Go's JPEG. At
 keeps 1.6–3.5 dB more luma PSNR. Text goes below block's q0: 0.6–3.9 KB on
 the same frames (19.5–24.3 dB), coded in 0.13–0.50 ms and decoded in
 0.06–0.30 ms.
-Below, block, text, split and JPEG each on its own scale on four frames of
-Xiph's video calls (public domain; `tests/xiphstills.sh`, then
-`tests/ladder.sh`, best of 5 runs; the load 3–4 on 8 cores, 2026-12-01).
-Kodak and video are under [Benchmark comparison](#benchmark-comparison).
-
-<img src="docs/charts/encode-q.svg" alt="Encoding time by quality" width="49%"> <img src="docs/charts/decode-q.svg" alt="Decoding time by quality" width="49%">
-<img src="docs/charts/rd-psnr.svg" alt="Quality by size: PSNR" width="49%"> <img src="docs/charts/rd-ssim.svg" alt="Quality by size: SSIM" width="49%">
+Their curves against the other codecs are under
+[Benchmark comparison](#benchmark-comparison) and on the
+[charts page](https://svanichkin.github.io/babe/charts.html).
 
 Block experiments (each off by default): `-csolid=c` keeps a two-tone luma
 block only when it pays, `-cchroma` one chroma value per macroblock, `-cctx`
@@ -268,7 +265,7 @@ The experiments and their numbers are in
 Measured 2026-12-04 on an Apple M3 (8 cores) with a load of 3–13, much of
 it the measurement's own threads: sizes and PSNR do not depend on it, the
 times may be some tens of per cent high. All the curves, with each codec
-shown or hidden, are on the [charts page](https://svanichkin.github.io/Babe/charts.html).
+shown or hidden, are on the [charts page](https://svanichkin.github.io/babe/charts.html).
 
 ### Curves: photos and a call
 
@@ -289,7 +286,7 @@ spans 0.9–13 KB (21.1–25.0 dB) in 0.25–0.9 ms to code and 0.13–0.5 ms to
 decode.
 
 <img src="docs/charts/kodak/rd-psnr.svg" alt="Kodak: quality by size, PSNR" width="49%"> <img src="docs/charts/kodak/rd-ssim.svg" alt="Kodak: quality by size, SSIM" width="49%">
-<img src="docs/charts/kodak/encode-q.svg" alt="Kodak: encoding time by quality" width="49%"> <img src="docs/charts/kodak/decode-q.svg" alt="Kodak: decoding time by quality" width="49%">
+<img src="docs/charts/kodak/encode-size.svg" alt="Kodak: encoding time by size" width="49%"> <img src="docs/charts/kodak/decode-size.svg" alt="Kodak: decoding time by size" width="49%">
 
 Video: 300 frames of Xiph's Johnny (a video call, public domain; 352×198,
 4:2:0, 30 frames a second; `tests/xiphframes.sh`) through Babe split video,
@@ -309,7 +306,7 @@ VP9 and AV1 0.3–0.9, x265 0.8–7.9) and decodes in 0.12–5.4 ms (x264
 0.02–0.7); block video codes in 0.25–2.3 ms and decodes in 0.02–0.7 ms. The
 same against the browser's own codecs, live and through a simulated
 network, is on the
-[video page](https://svanichkin.github.io/Babe/video.html).
+[video page](https://svanichkin.github.io/babe/video.html).
 
 <img src="docs/charts/video/rd-psnr.svg" alt="Video: quality by bitrate, PSNR" width="49%"> <img src="docs/charts/video/rd-ssim.svg" alt="Video: quality by bitrate, SSIM" width="49%">
 <img src="docs/charts/video/encode.svg" alt="Video: encoding time by bitrate" width="49%"> <img src="docs/charts/video/decode.svg" alt="Video: decoding time by bitrate" width="49%">
@@ -321,7 +318,7 @@ GB82's girl (576×576, CC0) through Babe's three modes, Go's JPEG, WebP
 at its highest quality whose file fits the size (`cmd/compareimages`; RGB
 PSNR against the picture). On photos WebP and AVIF are ahead of Babe at the
 same size; split is ahead of Go's JPEG and of block. The
-[pictures page](https://svanichkin.github.io/Babe/) does the same with any
+[pictures page](https://svanichkin.github.io/babe/) does the same with any
 picture in the browser.
 
 | 6 KB |  Setting | Bytes | RGB PSNR |

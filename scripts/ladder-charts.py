@@ -5,8 +5,8 @@ dependencies).
     python3 scripts/ladder-charts.py curves.csv docs/charts [-what TEXT] [-size WxH]
     python3 scripts/ladder-charts.py video.csv docs/charts/video -video [-what TEXT]
 
-Pictures: rd-psnr.svg, rd-ssim.svg, size-q.svg, encode-q.svg and
-decode-q.svg; -what names the pictures (default "camera frames"), -size
+Pictures: rd-psnr.svg, rd-ssim.svg, size-q.svg, encode-q.svg,
+decode-q.svg, encode-size.svg and decode-size.svg; -what names the pictures (default "camera frames"), -size
 their size (default 352×288). Video (-video): rd-psnr.svg and rd-ssim.svg
 by kbit/s at 30 frames a second, encode.svg and decode.svg (ms a frame by
 kbit/s).
@@ -195,3 +195,12 @@ else:
           Q, lambda r: float(r["enc_ms"]), False, True, (0, 100), t, Q_T, ticks_in(TIME_T, t), "quality q", "ms per picture")
     chart("decode-q", "Decoding time by quality", TSUB,
           Q, lambda r: float(r["dec_ms"]), False, True, (0, 100), t, Q_T, ticks_in(TIME_T, t), "quality q", "ms per picture")
+    # By size: the codecs' quality scales differ (q of WebP, AVIF, JPEG XL,
+    # HEIC are not Babe's), their sizes do not.
+    t = span([float(r[k]) for r in rows for k in ("enc_ms", "dec_ms") if float(r[k]) > 0])
+    chart("encode-size", "Encoding time by size", TSUB,
+          BYTES, lambda r: max(float(r["enc_ms"]), t[0]), True, True, (lo, hi), t, SIZE_T, ticks_in(TIME_T, t),
+          "picture size (log scale, 1 KB = 1000 bytes)", "ms per picture")
+    chart("decode-size", "Decoding time by size", TSUB,
+          BYTES, lambda r: max(float(r["dec_ms"]), t[0]), True, True, (lo, hi), t, SIZE_T, ticks_in(TIME_T, t),
+          "picture size (log scale, 1 KB = 1000 bytes)", "ms per picture")
