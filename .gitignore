@@ -15,6 +15,9 @@
 !classic/testdata/*.png
 !samples/*.jpg
 !samples/*.png
+!samples/**/*.jpg
+!samples/**/*.png
+!samples/**/*.babe
 *.jpeg
 *._
 *.rsls
