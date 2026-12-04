@@ -5174,3 +5174,34 @@ As x264, which builds its reconstruction while coding and never decodes its own 
   - call3 q50: best 2.97 -> 2.63 (-11%), median 2.99 -> 2.71 (-9%); CPU 1.97 -> 1.88 (-5%).
 - More than the profile's about 5%: the decoding ran after the coding, alone, its whole time added to every frame.
 - Kept (the user). Code commit ea40c16.
+
+## Split video: motion's 8x8 differences by a kernel (kept)
+
+The profile that led here (2026-12-04, HEAD aeedee3, call1 q50, 300 frames, load about 7, 1.51 s, 3.06 s of samples):
+- Threads parking (runtime.pthread_cond_wait, after goroutines end: goexit0 -> stopm) 21.6%, waking (pthread_cond_signal) 5.9%, spinning (usleep) 4.6%.
+- planSplit 35.6%.
+- SplitVideoEncoder.motion 6.5% flat (0.2 s), all in its per-pixel loop, on the frame's critical path.
+- Encode's own 2.9%.
+- A pool of planners kept for the coder's life was not built: a goroutine waiting for work parks its thread the same; the parking is spent on idle cores.
+
+Tried: sad8 (|a-b| summed over rows of 8 bytes, the two strides apart): sad8NEON (arm64), sad8SSE (amd64, PSADBW), sad8Go; motion() uses it for whole 8-wide blocks.
+- Same bytes: video call1/2/3 q10-70 hashes as HEAD; amd64 (Rosetta) and purego builds as HEAD's on their arch (amd64 differs from arm64 already in HEAD).
+- Timing (load 7-10, AABB ABAB AABB; ms a frame best / median, CPU seconds median, HEAD -> new):
+  - call1 q20: best 1.52 -> 1.48 (-3%), median 1.54 -> 1.50; CPU 1.14 -> 1.12.
+  - call1 q50: best 3.52 -> 3.45 (-2%), median 3.74 -> 3.67; CPU 3.34 -> 3.35.
+  - call3 q20: best 1.02 -> 0.97 (-5%), median 1.08 -> 1.00 (-7%); CPU 0.57 -> 0.55.
+  - call3 q50: best 2.66 -> 2.63 (-1%), median 2.72 -> 2.69; CPU 1.96 -> 1.94.
+- Less than the profile promised (0.67 ms a frame): about 0.05 ms saved; the loop's time was mostly the frame's memory.
+- Kept (the user). Code commit 7c7748c.
+
+## Split video: small parallel parts in one thread (rolled back)
+
+boxSmoothPar's bands at least bspParPixels (1<<17) each, renderSplitCorners' junctions in parallel only from 2*bspParPixels: a camera's 352x288 both in one thread.
+- Same bytes (video hashes, tests/same.sh IDENTICAL).
+- Timing against the sad8 kernel (ms a frame best / median, CPU seconds median, before -> after):
+  - call1 q20: best 1.48 -> 1.50 (+1%), median 1.49 -> 1.52; CPU 1.14 -> 1.12.
+  - call1 q50: best 3.56 -> 3.58 (+1%), median 3.63 -> 3.71; CPU 3.33 -> 3.36.
+  - call3 q20: best 0.93 -> 0.94 (+1%), median 1.04 -> 0.97; CPU 0.57 -> 0.53.
+  - call3 q50: best 2.68 -> 2.76 (+3%), median 2.71 -> 2.84 (+5%); CPU 1.98 -> 1.98.
+- Slower: splitting them pays even on a small frame.
+- Rolled back (the user).
