@@ -16,6 +16,8 @@ var (
 	bmGlyphT = color.RGBA{150, 0, 255, 255}   // a block inside a block cell: of two tones
 	bmBorder = color.RGBA{0, 120, 0, 255}     // our coder's part cells along the border
 	bmCurve  = color.RGBA{255, 0, 0, 255}     // an edge curve's path
+	bmCopy   = color.RGBA{150, 150, 150, 255} // video: a block copied from the frame before
+	bmCopyMV = color.RGBA{0, 220, 220, 255}   // ... moved (or its luma offset)
 )
 
 // blockMap draws the decoded image pix enlarged (four times, less for
@@ -51,6 +53,33 @@ func (d *Decoder) blockMap(pix []byte, stride, w, h int) *image.RGBA {
 	l := d.bspChans[0]
 	if l == nil {
 		return out
+	}
+	if l.ref != nil && len(l.copied) >= w*h && len(l.copyID) >= w*h {
+		// Video: the blocks copied from the frame before, grey (moved:
+		// cyan), each the extent of its copy's pixels.
+		type ext struct{ x0, y0, x1, y1 int }
+		boxes := map[uint32]*ext{}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				i := y*w + x
+				if l.copied[i] == 0 || l.copyID[i] == 0 {
+					continue
+				}
+				id := l.copyID[i]
+				if b := boxes[id]; b == nil {
+					boxes[id] = &ext{x, y, x, y}
+				} else {
+					b.x0, b.y0, b.x1, b.y1 = min(b.x0, x), min(b.y0, y), max(b.x1, x), max(b.y1, y)
+				}
+			}
+		}
+		for id, b := range boxes {
+			c := bmCopy
+			if mv := l.sourceMV[id-1]; mv[0] != 0 || mv[1] != 0 || mv[2] != 0 {
+				c = bmCopyMV
+			}
+			frame(b.x0, b.y0, b.x1-b.x0+1, b.y1-b.y0+1, c)
+		}
 	}
 	tilesX := (w + bspTile - 1) / bspTile
 	isCell := func(x, y int) bool {

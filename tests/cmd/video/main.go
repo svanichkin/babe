@@ -21,6 +21,7 @@ import (
 	"image/color"
 	"math"
 	"os"
+	"runtime"
 	"runtime/pprof"
 	"strconv"
 	"strings"
@@ -52,6 +53,19 @@ func main() {
 		}
 		pprof.StartCPUProfile(f)
 		defer pprof.StopCPUProfile()
+	}
+	if p := os.Getenv("MEMPROF"); p != "" {
+		// MEMPROF: the allocations of the run (alloc_space) into that file.
+		runtime.MemProfileRate = 4096
+		defer func() {
+			f, err := os.Create(p)
+			if err != nil {
+				panic(err)
+			}
+			runtime.GC() // the profile is published at a collection
+			pprof.Lookup("allocs").WriteTo(f, 0)
+			f.Close()
+		}()
 	}
 	qs := os.Getenv("QS")
 	if qs == "" {
