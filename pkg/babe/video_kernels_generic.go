@@ -19,3 +19,5 @@ func sumRows(a []byte, stride, w, rows int) int { return sumRowsGo(a, stride, w,
 func tap6Row(dst, a, b, c, d, e, f []byte) { tap6RowGo(dst, a, b, c, d, e, f, 0) }
 
 func avgRow(dst, a, b []byte) { avgRowGo(dst, a, b, 0) }
+
+func sad8(a, b []byte, sa, sb, rows int) int { return sad8Go(a, b, sa, sb, rows) }

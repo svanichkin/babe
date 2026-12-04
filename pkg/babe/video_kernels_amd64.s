@@ -328,3 +328,28 @@ avgloop:
 	DECQ	CX
 	JNZ	avgloop
 	RET
+
+// func sad8SSE(a, b *byte, sa, sb, rows int) uint32
+// The sum of |a - b| over rows rows of 8 bytes, a's rows sa apart, b's sb.
+TEXT ·sad8SSE(SB), NOSPLIT, $0-44
+	MOVQ	a+0(FP), SI
+	MOVQ	b+8(FP), DI
+	MOVQ	sa+16(FP), R8
+	MOVQ	sb+24(FP), R9
+	MOVQ	rows+32(FP), CX
+	PXOR	X2, X2
+	TESTQ	CX, CX
+	JZ	sad8done
+sad8row:
+	MOVQ	(SI), X0
+	MOVQ	(DI), X1
+	PSADBW	X1, X0
+	PADDQ	X0, X2
+	ADDQ	R8, SI
+	ADDQ	R9, DI
+	DECQ	CX
+	JNZ	sad8row
+sad8done:
+	MOVQ	X2, AX
+	MOVL	AX, ret+40(FP)
+	RET

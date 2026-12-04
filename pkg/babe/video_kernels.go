@@ -213,3 +213,15 @@ func satSumGo(p []byte, W int, sat *[65 * 65]uint32, rows int) {
 		}
 	}
 }
+
+// sad8Go is sad8 in Go.
+func sad8Go(a, b []byte, sa, sb, rows int) int {
+	s := 0
+	for r := range rows {
+		ra, rb := a[r*sa:][:8], b[r*sb:][:8]
+		for x, p := range ra {
+			s += absInt(int(p) - int(rb[x]))
+		}
+	}
+	return s
+}

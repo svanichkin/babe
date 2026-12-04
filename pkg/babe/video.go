@@ -336,10 +336,15 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 			for bx := x0; bx < x1 && !moving; bx += 8 {
 				ex, ey := min(x1, bx+8), min(y1, by+8)
 				sum := 0
-				for y := by; y < ey; y++ {
-					row, prev := frame.Y[frame.YOffset(bx, y):][:ex-bx], v.camY[y*w+bx:][:ex-bx]
-					for x, p := range row {
-						sum += absInt(int(p) - int(prev[x]))
+				if ex-bx == 8 {
+					// A whole 8 wide: the kernel (video_kernels).
+					sum = sad8(frame.Y[frame.YOffset(bx, by):], v.camY[by*w+bx:], frame.YStride, w, ey-by)
+				} else {
+					for y := by; y < ey; y++ {
+						row, prev := frame.Y[frame.YOffset(bx, y):][:ex-bx], v.camY[y*w+bx:][:ex-bx]
+						for x, p := range row {
+							sum += absInt(int(p) - int(prev[x]))
+						}
 					}
 				}
 				moving = sum > SplitVideoMoveMean*(ex-bx)*(ey-by)

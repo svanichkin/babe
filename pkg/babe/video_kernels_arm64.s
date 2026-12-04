@@ -316,3 +316,31 @@ avgloop:
 	SUBS	$1, R3, R3
 	BNE	avgloop
 	RET
+
+// func sad8NEON(a, b *byte, sa, sb, rows int) uint32
+// The sum of |a - b| over rows rows of 8 bytes, a's rows sa apart, b's sb.
+// rows is at most 256: the uint16 lanes do not overflow.
+TEXT ·sad8NEON(SB), NOSPLIT, $0-44
+	MOVD	a+0(FP), R0
+	MOVD	b+8(FP), R1
+	MOVD	sa+16(FP), R2
+	MOVD	sb+24(FP), R3
+	MOVD	rows+32(FP), R4
+	VEOR	V20.B16, V20.B16, V20.B16
+	CBZ	R4, sad8done
+sad8row:
+	VLD1	(R0), [V0.B8]
+	VLD1	(R1), [V1.B8]
+	VUMAX	V0.B8, V1.B8, V2.B8
+	VUMIN	V0.B8, V1.B8, V3.B8
+	VSUB	V3.B8, V2.B8, V2.B8
+	VUADDW	V2.B8, V20.H8, V20.H8
+	ADD	R2, R0, R0
+	ADD	R3, R1, R1
+	SUBS	$1, R4, R4
+	BNE	sad8row
+sad8done:
+	VUADDLV	V20.H8, V22
+	VMOV	V22.S[0], R8
+	MOVW	R8, ret+40(FP)
+	RET

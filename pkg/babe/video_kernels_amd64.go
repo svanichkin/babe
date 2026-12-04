@@ -95,3 +95,16 @@ func avgRow(dst, a, b []byte) {
 	}
 	avgRowGo(dst, a, b, n*16)
 }
+
+//go:noescape
+func sad8SSE(a, b *byte, sa, sb, rows int) uint32
+
+// sad8 is the sum of |a - b| over rows rows (at most 256) of 8 bytes, a's
+// rows sa apart, b's sb.
+func sad8(a, b []byte, sa, sb, rows int) int {
+	if rows <= 0 {
+		return 0
+	}
+	_, _ = a[(rows-1)*sa+7], b[(rows-1)*sb+7]
+	return int(sad8SSE(&a[0], &b[0], sa, sb, rows))
+}
