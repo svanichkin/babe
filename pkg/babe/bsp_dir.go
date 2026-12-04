@@ -85,6 +85,13 @@ func (c *bspCoder) dirCell(x, y, w, h int) int {
 // dirSkips reports which cuts (across x, across y) the plan skips.
 func (c *bspCoder) dirSkips(x, y, w, h int) (skip [2]bool) {
 	cell := c.dirCell(x, y, w, h)
+	if bspOneDir > 0 && w*h <= bspOneDir && c.ch.ref != nil {
+		// Video, one cut weighed: the one the table says wins more often.
+		if bspDirShare[cell][0] >= bspDirShare[cell][1] {
+			return [2]bool{false, true}
+		}
+		return [2]bool{true, false}
+	}
 	lim := c.dirLimit * 1000
 	skip[0] = float64(bspDirShare[cell][0]) < lim
 	skip[1] = float64(bspDirShare[cell][1]) < lim
@@ -100,3 +107,6 @@ func b2i(b bool) int {
 	}
 	return 0
 }
+
+// bspOneDir: split video weighs one cut a node up to this area (dirSkips).
+var bspOneDir = 64 // the largest area (0: none)
