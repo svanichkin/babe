@@ -211,19 +211,14 @@ func BenchmarkRangeStreams(b *testing.B) {
 				}
 			}
 		}
-		for _, method := range []string{"binary", "byte"} {
+		for _, method := range []string{"byte"} {
 			packed := make([][]byte, len(streams))
 			out := make([][]byte, len(streams))
 			size := 0
 			for i, src := range streams {
 				out[i] = make([]byte, len(src))
-				if method == "binary" {
-					packed[i] = encodeRangeInto(nil, src, 0)
-					err = decodeRangeInto(out[i], packed[i], 0)
-				} else {
-					packed[i] = encodeByteRangeInto(nil, src)
-					err = decodeByteRangeInto(out[i], packed[i])
-				}
+				packed[i] = encodeByteRangeInto(nil, src)
+				err = decodeByteRangeInto(out[i], packed[i])
 				if err != nil || !bytes.Equal(src, out[i]) {
 					b.Fatalf("range round trip: %v", err)
 				}
@@ -234,11 +229,7 @@ func BenchmarkRangeStreams(b *testing.B) {
 				b.ReportAllocs()
 				for j := 0; j < b.N; j++ {
 					for i, src := range streams {
-						if method == "binary" {
-							packed[i] = encodeRangeInto(packed[i], src, 0)
-						} else {
-							packed[i] = encodeByteRangeInto(packed[i], src)
-						}
+						packed[i] = encodeByteRangeInto(packed[i], src)
 					}
 				}
 				b.ReportMetric(float64(size), "stored-bytes")
@@ -248,13 +239,7 @@ func BenchmarkRangeStreams(b *testing.B) {
 				b.ReportAllocs()
 				for j := 0; j < b.N; j++ {
 					for i, src := range packed {
-						var err error
-						if method == "binary" {
-							err = decodeRangeInto(out[i], src, 0)
-						} else {
-							err = decodeByteRangeInto(out[i], src)
-						}
-						if err != nil {
+						if err := decodeByteRangeInto(out[i], src); err != nil {
 							b.Fatal(err)
 						}
 					}

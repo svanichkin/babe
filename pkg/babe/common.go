@@ -263,24 +263,6 @@ const (
 	chCr = 2
 )
 
-// extractYCbCrPlanes converts an image.Image into three planar Y, Cb, Cr slices.
-// Each plane has size w*h and is indexed as plane[y*w + x] with 0 <= x < w and 0 <= y < h.
-//
-// For common concrete types (RGBA/NRGBA) we bypass img.At/RGBA() and read pixels
-// directly from the backing Pix slice to reduce allocations and overhead.
-func extractYCbCrPlanes(img image.Image) ([]uint8, []uint8, []uint8, int, int) {
-	b := img.Bounds()
-	w := b.Dx()
-	h := b.Dy()
-
-	yPlane := make([]uint8, w*h)
-	cbPlane := make([]uint8, w*h)
-	crPlane := make([]uint8, w*h)
-
-	extractYCbCrPlanesInto(img, yPlane, cbPlane, crPlane)
-	return yPlane, cbPlane, crPlane, w, h
-}
-
 func extractYCbCrPlanesInto(img image.Image, yPlane, cbPlane, crPlane []uint8) {
 	b := img.Bounds()
 	w := b.Dx()
@@ -899,14 +881,6 @@ func writePatternComposite(pw *bitWriter, bits uint64, bw, bh int) {
 	pw.writeBits(bits, uint8(bw*bh))
 }
 
-func encodeBlockPlane(plane []uint8, stride, height, x0, y0, bw, bh, quantStep int, pw *bitWriter) (uint8, uint8, bool, error) {
-	fg, bg, pattern, bits, err := encodeBlockBits(plane, stride, height, x0, y0, bw, bh, quantStep)
-	if pattern {
-		writePatternComposite(pw, bits, bw, bh)
-	}
-	return fg, bg, pattern, err
-}
-
 // encodeBlockBits returns a block's levels and, for a two-tone block, its
 // raster-order pattern: pixel (x,y) is bit bw*bh-1-(y*bw+x).
 func encodeBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, quantStep int) (uint8, uint8, bool, uint64, error) {
@@ -1153,16 +1127,6 @@ func simplifyPattern2(bits uint64, size int) uint64 {
 	return out
 }
 
-// encodeChannelBlock optionally replaces a low-contrast block with its
-// quantized average. This reduces chroma detail at the lower quality levels.
-func encodeChannelBlock(plane []uint8, stride, height, x0, y0, bw, bh, step int, solidThreshold int, pw *bitWriter) (uint8, uint8, bool, error) {
-	fg, bg, pattern, bits, err := encodeChannelBlockBits(plane, stride, height, x0, y0, bw, bh, step, solidThreshold)
-	if pattern {
-		writePatternComposite(pw, bits, bw, bh)
-	}
-	return fg, bg, pattern, err
-}
-
 // block encodes the block (x0, y0, bw, bh) of plane with the channel's
 // limits, writing its pattern bits to pw; with a lambda a two-tone block is
 // kept only when its error saving pays for its second value and its mask.
@@ -1310,7 +1274,8 @@ func rdSolid(plane []uint8, stride, x0, y0, bw, bh int, fg, bg uint8, bits uint6
 	return uint8(m), float64(sseS-sseT) < lambda*float64(8+n)
 }
 
-// encodeChannelBlockBits is encodeChannelBlock returning raster pattern bits.
+// encodeChannelBlockBits codes a channel's block, a low-contrast one as its
+// quantized average, and returns its raster pattern bits.
 func encodeChannelBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, step int, solidThreshold int) (uint8, uint8, bool, uint64, error) {
 	if solidThreshold <= 0 {
 		return encodeBlockBits(plane, stride, height, x0, y0, bw, bh, step)

@@ -7,43 +7,8 @@ import (
 	"image"
 	"image/color"
 	_ "image/png"
-	"math/rand"
 	"testing"
 )
-
-func TestRangeRoundTrip(t *testing.T) {
-	rng := rand.New(rand.NewSource(42))
-	for _, n := range []int{0, 1, 2, 31, 256, 4096, 65536} {
-		for kind := 0; kind < 4; kind++ {
-			src := make([]byte, n)
-			for i := range src {
-				switch kind {
-				case 0:
-					src[i] = 0
-				case 1:
-					src[i] = 255
-				case 2:
-					src[i] = byte(i)
-				case 3:
-					src[i] = byte(rng.Intn(256))
-				}
-			}
-			for _, order := range []int{0, 4, 8} {
-				packed := encodeRange(src, order)
-				got, err := decodeRange(packed, n, order)
-				if err != nil || !bytes.Equal(src, got) {
-					t.Fatalf("n=%d kind=%d order=%d: %v", n, kind, order, err)
-				}
-				if _, err := decodeRange(packed[:len(packed)-1], n, order); err == nil {
-					t.Fatal("accepted truncated range stream")
-				}
-			}
-		}
-	}
-	if _, err := decodeRange(nil, 1, 255); err == nil {
-		t.Fatal("accepted invalid model")
-	}
-}
 
 func compressionTestImage() *image.RGBA {
 	// Odd dimensions and a nonzero origin exercise both edge stripes and subimages.

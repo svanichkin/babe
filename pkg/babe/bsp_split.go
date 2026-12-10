@@ -64,10 +64,6 @@ func bspSplitStepFor(step, k int) int {
 // bspSplitChroma scales both limits for Cb and Cr.
 var bspSplitChroma = 4.0
 
-func bspSplitThreshold(q int) float64 { return bspSplitThresholdF(float64(q)) }
-
-func bspSplitMaxDiff(q int) float64 { return bspSplitMaxDiffF(float64(q)) }
-
 func bspSplitThresholdF(q float64) float64 {
 	return bspSplitA * math.Pow(2, -q/bspSplitB)
 }
@@ -503,12 +499,6 @@ func (c *bspCoder) splitError(x, y, w, h int) (float64, float64) {
 // bspSplitSmoothRadius is the radius of the window the per-pixel test
 // smooths the source with (1: 3x3; 0: no smoothing).
 var bspSplitSmoothRadius = 1
-
-// boxSmooth3 writes the mean over the bspSplitSmoothRadius window of plane
-// (clipped at the edges) into out.
-func boxSmooth3(plane []byte, w, h int, out []byte) {
-	boxSmoothRows(plane, w, h, out, 0, h)
-}
 
 // boxSmoothPar is boxSmooth3 over bands of rows in parallel.
 func boxSmoothPar(plane []byte, w, h int, out []byte, parallel bool) {

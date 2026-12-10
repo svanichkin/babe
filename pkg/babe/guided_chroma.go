@@ -58,29 +58,6 @@ func guideSplit(ch *bspChannel) bool {
 // (temporary, for measurements).
 func SetGuidedChroma(on bool) { guidedChromaOff = !on }
 
-// guidedChroma filters channels 1 and 2 of pix (Y, Cb, Cr per pixel) in place.
-// Bands only read pix and write out, so they run independently, and the
-// result does not depend on the number of workers.
-//
-// Every pixel's chroma may change, including those of 4x4 luma glyphs, whose
-// luma split otherwise preserves: colour edges at detailed luma edges are
-// exactly where single-colour chroma blocks bleed.
-func (d *Decoder) guidedChroma(pix []byte, stride, w, h int) {
-	out := d.guidedChromaOut(pix, stride, w, h)
-	if out == nil {
-		return
-	}
-	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
-		for y := y0; y < y1; y++ {
-			row := pix[y*stride:]
-			cb, cr := out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w]
-			for x := 0; x < w; x++ {
-				row[x*4+1], row[x*4+2] = cb[x], cr[x]
-			}
-		}
-	})
-}
-
 // guidedChromaOut computes the filtered chroma of pix without writing it
 // back: row y's Cb at 2yw and Cr at 2yw+w of the result (nil when off).
 func (d *Decoder) guidedChromaOut(pix []byte, stride, w, h int) []byte {

@@ -56,12 +56,7 @@ func newPaletteMap(step int, off []int8) levelMap {
 	return m
 }
 
-// fitPalette fits the offsets of the levels of step to plane.
-func fitPalette(plane []byte, step int) []int8 {
-	return fitPalettePar(plane, step, false)
-}
-
-// fitPalettePar is fitPalette, counting the histogram in parallel bands.
+// fitPalettePar fits the plane's palette, counting the histogram in parallel bands.
 func fitPalettePar(plane []byte, step int, parallel bool) []int8 {
 	bands := 1
 	if parallel {

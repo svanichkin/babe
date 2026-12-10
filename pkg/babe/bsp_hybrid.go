@@ -820,12 +820,6 @@ func encodeHybridLayer(masks []uint64, planes, recs [][]byte, w, h, q int, solid
 	return out
 }
 
-// decodeHybridLayer decodes the block layer data of a w x h image with
-// the given number of planes into recs and returns the tiles' cells.
-func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]uint64, error) {
-	return decodeHybridLayerRGB(data, recs, w, h, parallel, nil, nil)
-}
-
 // decodeHybridLayerRGB is decodeHybridLayer; a layer of our cell colour
 // coder in RGB also leaves its exact colours in rgb.
 func decodeHybridLayerRGB(data []byte, recs [][]byte, w, h int, parallel bool, rgb *[3][]byte, blocks *[]hybBlock) ([]uint64, error) {

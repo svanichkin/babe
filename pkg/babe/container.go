@@ -496,12 +496,7 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 	return dst, nil
 }
 
-// Validate the complete structure before starting the decoder's unchecked hot
-// paths or worker goroutines. Length checks alone cannot validate the number of
-// pattern/background values implied by the block size and type bitstreams.
-func validatePayload(data []byte) error { return validatePayloadExt(data, false) }
-
-// validatePayloadExt is validatePayload; ext as decompressPayloadExt's.
+// validatePayloadExt checks a payload's sizes; ext as decompressPayloadExt's.
 func validatePayloadExt(data []byte, ext bool) error {
 	h, err := parsePayloadHeader(data)
 	if err != nil {

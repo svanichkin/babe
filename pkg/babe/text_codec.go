@@ -400,23 +400,6 @@ func glyphIndexMap() map[int]byte {
 	return glyphIndexTable
 }
 
-func getChannel(rgb uint32, index int) int {
-	// rgb here actually stores Y, Cb, Cr in 3 bytes.
-	switch index {
-	case 0:
-		// Y component in the high byte
-		return int((rgb >> 16) & 0xff)
-	case 1:
-		// Cb component in the middle byte
-		return int((rgb >> 8) & 0xff)
-	case 2:
-		// Cr component in the low byte
-		return int(rgb & 0xff)
-	default:
-		return 0
-	}
-}
-
 const (
 	TextPayloadMagic                = "TEXT"
 	paletteReuseMaxMismatchRatio    = 0.05

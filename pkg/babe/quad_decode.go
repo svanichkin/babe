@@ -2,7 +2,7 @@ package babe
 
 import "encoding/binary"
 
-// Called only after validatePayload has checked every size/type/pattern count.
+// Called only after validatePayloadExt has checked every size/type/pattern count.
 // Separate planes avoid three channel workers writing the same RGBA cache lines.
 func decodeValidatedQuadPlane(data, plane []byte, w, h int) {
 	var streams [5][]byte

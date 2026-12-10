@@ -67,10 +67,6 @@ type priorTrainer struct {
 	np, n map[int][]float64
 }
 
-func newPriorTrainer() *priorTrainer {
-	return &priorTrainer{np: map[int][]float64{}, n: map[int][]float64{}}
-}
-
 func (t *priorTrainer) add(step int, m *bspModels) {
 	all := m.all()
 	if t.np[step] == nil {

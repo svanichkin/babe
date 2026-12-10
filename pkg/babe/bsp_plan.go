@@ -62,14 +62,6 @@ var bspRectBase = func() (t [7][7]int) {
 	return t
 }()
 
-// rectPos is the position index of an offset along a side of size n.
-func rectPos(off, n int) int {
-	if n == 1 {
-		return off
-	}
-	return off / (n / 2)
-}
-
 // rectID identifies the block (x, y, w, h) of the tile at (tx, ty). A side
 // 64>>a has positions at multiples of half of it (of 1 for a side of 1).
 func rectID(tx, ty, x, y, w, h int) int {
@@ -493,7 +485,7 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 		}
 		// The same with the luma moved by its mean difference (rounded to
 		// copyOffStep): costs the offset's bits. sum: the source's luma
-		// less the reference's (as copySum).
+		// less the reference's.
 		n := float64(cw * ch)
 		st := float64(copyOffStep(c.ch))
 		var src int64
@@ -890,13 +882,6 @@ func (c *bspCoder) buildCopySums(tx, ty int) {
 	}
 }
 
-// copySum is the block's sum of luma differences from the reference,
-// unmoved (m -1) or by planMVs[m].
-func (c *bspCoder) copySum(m, x, y, w, h int) int64 {
-	return int64(tableRect(c.copySums[0], c.tileX, c.tileY, x, y, w, h)) -
-		int64(tableRect(c.copySums[m+2], c.tileX, c.tileY, x, y, w, h))
-}
-
 // bspMotionQuarters: a quarter of a tile may have its own shift
 // (experimental switch).
 var bspMotionQuarters = true
@@ -927,11 +912,6 @@ func (c *bspCoder) buildCopyStatsMV(m, tx, ty int, mv [2]int) {
 		}
 		copyTable(&c.copySatMV[m][p], src, ref, c.ch.w, c.ch.h, tx, ty, whole)
 	}
-}
-
-// copySSEMV is copySSE with the reference moved by the tile's shift m.
-func (c *bspCoder) copySSEMV(m, p, x, y, w, h int) float64 {
-	return float64(tableRect(&c.copySatMV[m][p], c.tileX, c.tileY, x, y, w, h))
 }
 
 // plannedMVs sets the shifts the tile (number t) codes: those of its plan
