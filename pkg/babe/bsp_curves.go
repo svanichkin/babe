@@ -661,7 +661,7 @@ func codeCurves(sc *symCoder, level int, luma bool, cs []crvCurve, pl *crvPlanes
 	prevStart := crvQ{0, 0}
 	for i := range cs {
 		c := &cs[i]
-		statsCat = statCurveGeo
+		statKind(statCurveGeo)
 		np := int(crvUint(sc, &m.npts, uint32(max(0, len(c.p)-2)))) + 2
 		if sc.d != nil {
 			if np > W*H {
@@ -714,7 +714,7 @@ func codeCurves(sc *symCoder, level int, luma bool, cs []crvCurve, pl *crvPlanes
 		// it), then chroma by the last key's, luma by the median of the
 		// last key's, the decoded image's and that plus the last key's
 		// difference from it.
-		statsCat = statCurveCol
+		statKind(statCurveCol)
 		key := crvKeys(c.p, p.cstep)
 		var lastL, lastR, resL, resR [3]int
 		first := true

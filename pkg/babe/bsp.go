@@ -755,7 +755,7 @@ func (c *bspCoder) avail(x, y int) bool {
 
 // codeTile codes (or decodes) the tile at (x, y).
 func (c *bspCoder) codeTile(x, y int) error {
-	statsCat = statOther
+	statKind(statOther)
 	if c.kind == bspSplit {
 		c.tileX, c.tileY = x, y
 		c.noisyCells = 0

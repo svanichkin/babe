@@ -355,7 +355,7 @@ func (c *bspCoder) btcBlurFit(x, y, w, h int, v byte, k int, mask texMask, st fl
 // is textured (want, encoder), its cell size, contrast and mask, and draws
 // it; it reports whether the leaf is textured.
 func (c *bspCoder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
-	statsCat = statTexture
+	statKind(statTexture)
 	var f btcFit
 	if c.sc.e != nil && want {
 		f, _, want = c.btcBest(x, y, w, h, v, math.Inf(1), c.splitT*c.splitRate, false)
@@ -364,7 +364,7 @@ func (c *bspCoder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
 	if c.sc.bit(&c.m.btcLeaf[btcCtx(w*h)], flag) == 0 {
 		return false, nil
 	}
-	statsCat = statTexHead
+	statKind(statTexHead)
 	// The cell side: 1 or 2 pixels.
 	k := int(c.sc.bit(&c.m.btcShift[0], uint32(f.k)))
 	gx, gy, ok := btcGrid(w, h, k)
@@ -375,7 +375,7 @@ func (c *bspCoder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
 	if dq > 255 {
 		return false, errCtxStream
 	}
-	statsCat = statTexMask
+	statKind(statTexMask)
 	var mask texMask
 	s := 1 << k
 	// out is a cell outside the mask at cell coordinates (i, j): from the

@@ -969,7 +969,7 @@ func decodeHybridLayerRGB(data []byte, recs [][]byte, w, h int, parallel bool, r
 // encodeCellFlags codes the block cells (8x8 cells inside the image, in
 // raster order) a bit each in contexts of their left and top cells.
 func encodeCellFlags(masks []uint64, w, h int) []byte {
-	statsCat = statCells
+	statKind(statCells)
 	e := newCtxEncoder(nil)
 	forCellGrid(masks, w, h, func(m *bitModel, v uint32) uint32 {
 		e.encode(m, v)

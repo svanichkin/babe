@@ -512,46 +512,47 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 	out[19] = byte(bands)
 	out = append(out, palBytes...)
 	head := out
-	// build completes the file after head with the curves' section crv.
-	build := func(crv []byte) []byte {
+	// build completes the file after head with the curves' section crv
+	// (statistics of its sections if stats).
+	build := func(crv []byte, stats bool) []byte {
+		sec := func(name string, n int) {
+			if stats {
+				statSection(name, n)
+			}
+		}
 		out := append([]byte(nil), head...)
-		statSection("header", bspHeaderSize)
-		statSection("palettes", len(palBytes))
+		sec("header", bspHeaderSize)
+		sec("palettes", len(palBytes))
 		// The low bit of the block layer's length: edge curves follow it.
 		n0 := len(out)
 		out = binary.AppendUvarint(out, uint64(len(e.bspHyb))<<1|uint64(b2i(crv != nil)))
-		statSection("lengths", len(out)-n0)
+		sec("lengths", len(out)-n0)
 		out = append(out, e.bspHyb...)
 		if len(e.bspHyb) > 0 {
-			statSection("glyph layer (hybrid)", len(e.bspHyb))
+			sec("glyph layer (hybrid)", len(e.bspHyb))
 		}
 		if crv != nil {
 			n0 = len(out)
 			out = binary.AppendUvarint(out, uint64(len(crv)))
-			statSection("lengths", len(out)-n0)
+			sec("lengths", len(out)-n0)
 			out = append(out, crv...)
-			statSection("curves", len(crv))
+			sec("curves", len(crv))
 		}
 		if bands > 1 {
 			for _, s := range streams {
 				out = binary.BigEndian.AppendUint32(out, uint32(len(s)))
 			}
-			statSection("lengths", 4*len(streams))
+			sec("lengths", 4*len(streams))
 		}
 		for _, s := range streams {
 			out = append(out, s...)
-			statSection("tree streams", len(s))
+			sec("tree streams", len(s))
 		}
 		binary.BigEndian.PutUint32(out[20:], bspChecksum(out))
 		return out
 	}
-	statsOn0 := statsOn
-	if e.Curves > 0 {
-		// The first build is decoded only: no statistics.
-		statsOn = false
-	}
-	out = build(nil)
-	statsOn = statsOn0
+	// With curves, the first build is decoded only: no statistics.
+	out = build(nil, e.Curves == 0)
 	if e.Curves > 0 {
 		// The curves' colours are predicted from the planes as coded.
 		var cb, cr []byte
@@ -588,7 +589,7 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 		if curveDone != nil {
 			<-curveDone
 		}
-		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.CurveLuma, e.curveBudget, e.CurveLost, e.curveMin, e.curveCalm, e.yPlane[:w*h], cb, cr, pix, stride, w, h, pl, curveSearch))
+		out = build(encodeCurves(min(4, e.Curves), e.CurveOuter, e.CurveLuma, e.curveBudget, e.CurveLost, e.curveMin, e.curveCalm, e.yPlane[:w*h], cb, cr, pix, stride, w, h, pl, curveSearch), true)
 	}
 	return out, nil
 }

@@ -113,7 +113,7 @@ type splitSib struct {
 // splitNode codes (or decodes) the block (x, y, w, h) at depth. sib is the
 // first sibling when this is the second child.
 func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitSib, error) {
-	statsCat = statSplit
+	statKind(statSplit)
 	ch := c.ch
 	if x >= ch.w || y >= ch.h {
 		return splitSib{}, nil
@@ -125,7 +125,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 	// Video: the block may copy the reference frame, its chroma too (not
 	// under chroma shared from above, nor in a tile with hybrid cells).
 	if ch.ref != nil && !c.inherit && c.noisyCells == 0 && c.copyOK() {
-		statsCat = statCopy
+		statKind(statCopy)
 		ctx := min(depth, bspSplitDepths-1) * 3
 		if c.avail(x-1, y) && ch.copied[y*ch.w+x-1] != 0 {
 			ctx++
@@ -140,7 +140,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 		if c.sc.bit(&c.m.bcopy[ctx], v) != 0 {
 			// The tile's shifts, at its first copy; then whether this
 			// copy takes one, and which.
-			statsCat = statCopyMV
+			statKind(statCopyMV)
 			if !c.mvCoded {
 				c.mvCoded = true
 				n := int(c.sc.uint(&c.m.bmvN, uint32(len(c.tileMVs))))
@@ -160,7 +160,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 				}
 			}
 			var mv [2]int
-			statsCat = statCopyUse
+			statKind(statCopyUse)
 			if len(c.tileMVs) > 0 {
 				use, which := uint32(0), 0
 				if c.sc.e != nil && c.hasPlan() {
@@ -179,7 +179,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 				}
 			}
 			// The luma's offset.
-			statsCat = statCopyOff
+			statKind(statCopyOff)
 			off := 0
 			if c.sc.e != nil && c.hasPlan() {
 				off = int(c.planNode(index).copyOff)
@@ -214,7 +214,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			}
 			return splitSib{}, nil
 		}
-		statsCat = statSplit
+		statKind(statSplit)
 	}
 	forced := false
 	if c.noisyCells != 0 {
@@ -810,7 +810,7 @@ func (s *symCoder) signedExcl(zero, sign *bitModel, mag *uintModel, v, ex int) i
 
 // splitLeaf codes a filled block's value and draws it.
 func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitSib, error) {
-	statsCat = statLuma
+	statKind(statLuma)
 	ch, lv := c.ch, &c.ch.lv
 	// With a plan, two leaf siblings never share their levels.
 	excl := bspExcl && c.optimizeSplit && sib.state == 1
@@ -898,7 +898,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 	if res != 0 {
 		jk++
 	}
-	statsCat = statChroma
+	statKind(statChroma)
 	for n, j := range c.joint {
 		jl := &j.ch.lv
 		if c.inherit {

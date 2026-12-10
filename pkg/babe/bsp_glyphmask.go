@@ -72,7 +72,7 @@ func newGlyphMaskModel() *glyphMaskModel {
 // code codes (or decodes) the mask of nbits bits, raster order, first
 // highest.
 func (gm *glyphMaskModel) code(sc *symCoder, mask uint64, nbits int, nb glyphNb) uint64 {
-	statsCat = statGlyphMask
+	statKind(statGlyphMask)
 	g, gi := 0, 0
 	switch nbits {
 	case 4:
@@ -321,7 +321,7 @@ func (v *glyphValCoder) code(f byte, x, y, bs int) byte {
 	var k int
 	if bs >= 4 {
 		// Context-coded, in contexts of how much the neighbours differ.
-		statsCat = statGlyphVal
+		statKind(statGlyphVal)
 		ctx := 3
 		if lok && tok {
 			ctx = min(2, absInt(v.idx[l]-v.idx[t]))
@@ -366,7 +366,7 @@ func (v *glyphValCoder) code(f byte, x, y, bs int) byte {
 // codeSecond codes (or decodes) the second value b of the two-tone block of
 // side bs whose first value is f: the level steps between them less one.
 func (v *glyphValCoder) codeSecond(f, b byte, bs int) byte {
-	statsCat = statGlyphVal
+	statKind(statGlyphVal)
 	kf := v.idx[f]
 	ctx := 4*min(2, bits.Len(uint(bs))-2) + bucketOf(v.prevD)
 	d := v.sc.signed(&v.z2[ctx], &v.s2[ctx], &v.mag2[ctx], kf-v.idx[b]-1) + 1
