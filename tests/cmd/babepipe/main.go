@@ -144,7 +144,6 @@ func to444(im *image.YCbCr) *image.YCbCr {
 func splitCoders() (*babe.Encoder, *babe.Decoder) {
 	e := babe.NewEncoder()
 	e.Mode = babe.ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
 	e.NoScreen = true
 	return e, babe.NewDecoder()

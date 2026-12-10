@@ -65,7 +65,6 @@ func main() {
 		for _, q := range quals {
 			e := babe.NewEncoder()
 			e.Mode = babe.ModeSplit
-			e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 			e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
 			if _, err := e.Encode(img, q, false); err != nil {
 				fmt.Fprintln(os.Stderr, f, err)

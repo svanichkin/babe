@@ -132,7 +132,6 @@ func main() {
 func splitEncoder() *babe.Encoder {
 	e := babe.NewEncoder()
 	e.Mode = babe.ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
 	e.TextNN, e.Blend = true, true
 	e.Parallel = false
@@ -144,7 +143,6 @@ func videoCoders() (*babe.Encoder, *babe.Decoder) {
 	e := babe.NewEncoder()
 	d := babe.NewDecoder()
 	e.Mode = babe.ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
 	e.Parallel, d.Parallel = false, false
 	return e, d

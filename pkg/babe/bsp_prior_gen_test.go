@@ -83,7 +83,6 @@ func TestGenBSPPrior(t *testing.T) {
 					e := NewEncoder()
 					e.Parallel = false
 					e.Mode = ModeSplit
-					e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 					if _, err := e.Encode(img, q, false); err != nil {
 						t.Error(err)
 					}

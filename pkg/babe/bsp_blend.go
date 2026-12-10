@@ -9,9 +9,6 @@ import "math"
 //   - The tree takes the qualities 0 to blendTop, stretched to its whole
 //     scale: it reaches its finest at blendTop, where it stops gaining
 //     (about 41 dB on Kodak).
-//   - Edge curves at the low end, when asked for (BlendCurves, -curves):
-//     their budget full up to blendCurveFull, fading to none at
-//     blendCurveNone. Without a budget the curve search is skipped.
 //   - Film grain, when asked for (BlendGrain, -grain): full up to
 //     blendGrainFull, fading softly (smoothstep) to none at blendGrainNone.
 //   - Block glyph cells (the hybrid layer) above blendTop: none below it
@@ -27,28 +24,22 @@ import "math"
 //     made q96-99 the whole jump). Which cells go first hardly matters
 //     (within 0.06 dB): the tree's error is much the same in every cell.
 //
-// The ends were chosen by eye on 4.jpg against the tree's own scale: curves
-// with grain won up to q25, grain alone at q30-55, nothing at q60-70. On the
-// blend's scale (the tree's q times blendTop/99) that is curves to 23,
-// gone at 28; grain winning to 52, no better at 56. The grain fades over a
-// longer stretch, 50 to 66 (two thirds left at 56, a third at 60), so it
-// leaves the picture gradually. The curves were cut back to the low end
-// (full to 10, gone at 15): at the same bytes they lost to the tree at
-// every quality on Kodak and on 4.jpg (PSNR, SSIM and GMSD), and in video
-// they only disturb; the user kept them where small pictures need an
-// outline (an ear). Since then both curves and grain come only when asked
-// for: neither paid at the same bytes by PSNR, SSIM or GMSD.
+// The ends were chosen by eye on 4.jpg against the tree's own scale: grain
+// alone won at q30-55, nothing at q60-70. On the blend's scale (the tree's
+// q times blendTop/99) that is grain winning to 52, no better at 56. The
+// grain fades over a longer stretch, 50 to 66 (two thirds left at 56, a
+// third at 60), so it leaves the picture gradually. It comes only when
+// asked for: it did not pay at the same bytes by PSNR, SSIM or GMSD. (Edge
+// curves at the low end were removed on 2026-12-10: at the same bytes they
+// lost to the tree at every quality.)
 //
-// A means the caller set (Curves, FilmGrain, Hybrid) is left as set.
+// A means the caller set (FilmGrain, Hybrid) is left as set.
 const (
 	blendTop       = 93
-	blendCurveFull = 10
-	blendCurveNone = 15
 	blendGrainFull = 50
 	blendGrainNone = 66
-	blendCurveMin  = 10 // the least curve budget worth the search, bytes
-	blendScreenQS  = 0  // screen content: the block cells from here
-	blendScreenCC  = 0  // screen content: our colour coder from here
+	blendScreenQS  = 0 // screen content: the block cells from here
+	blendScreenCC  = 0 // screen content: our colour coder from here
 )
 
 // blendScreenTol is the candidates' tolerance of our cell colour coder on
@@ -87,8 +78,7 @@ func blendScreenTol(q int) int {
 // Screen content (cellMap.screen): text, interfaces, diagrams. From
 // blendScreenCC on all its cells are coded by our cell colour coder within
 // blendScreenTol (bsp_cellcolours.go), and it gets no grain (noise over
-// exact text) and no edge curves: their diffusion softens the letters' edges the tree keeps
-// sharp (GB82-SC -0.65 to -1.1 dB at q13-25), and the search costs ~10 ms. The tree's
+// exact text). The tree's
 // smooth leaves stop gaining on it early (GB82-SC: about 33 dB from q55 on),
 // while the block mode keeps going (40 dB at 0.7 bits a pixel, 46 at 0.95),
 // so there the block cells' share grows from blendScreenQS instead of
@@ -140,21 +130,13 @@ func blendSmooth(q, full, none int) float64 {
 // applyBlend sets the means of quality q the caller left unset and returns
 // the function that restores the Encoder's settings.
 func (e *Encoder) applyBlend(q int) func() {
-	curves, cmin, ccalm, cbudget := e.Curves, e.curveMin, e.curveCalm, e.curveBudget
 	grain, gscale := e.FilmGrain, e.grainScale
 	hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr := e.Hybrid, e.hybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen
 	e.screen = 0
 	restore := func() {
-		e.blendCurves, e.blendGrain, e.screen = false, false, 0
-		e.Curves, e.curveMin, e.curveCalm, e.curveBudget = curves, cmin, ccalm, cbudget
+		e.blendGrain, e.screen = false, 0
 		e.FilmGrain, e.grainScale = grain, gscale
 		e.Hybrid, e.hybridHF, e.HybridFlatChroma, e.HybridHalfMask, e.HybridCompact, e.hybridQ, e.HybridShare, e.blendScreen = hyb, hhf, hflat, hhalf, hcomp, hq, hshare, hscr
-	}
-	if e.Curves == 0 && e.CurveCells == 0 && e.BlendCurves {
-		if b := int(math.Round(100 * blendRamp(q, blendCurveFull, blendCurveNone))); b >= blendCurveMin {
-			e.Curves, e.curveMin, e.curveCalm, e.curveBudget = 4, 32, 60, b
-			e.blendCurves = true
-		}
 	}
 	if !e.FilmGrain && e.BlendGrain {
 		if f := blendSmooth(q, blendGrainFull, blendGrainNone); f > 0 {

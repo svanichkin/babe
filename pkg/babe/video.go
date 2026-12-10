@@ -21,8 +21,7 @@ import (
 // number before; a byte back; or two bytes) and its image less what it takes
 // from the reference's: videoSame, its header and checksum (two bytes of it
 // sent), videoSamePals, its level palettes too, videoWhole, nothing; with
-// videoNoLayers less the byte that says the image has neither block layer nor
-// curves. The reference is the frame before unless the
+// videoNoLayers less the byte that says the image has no block layer. The reference is the frame before unless the
 // sender is told otherwise: after a loss the receiver asks to recover from
 // the newest frame it has (SplitVideoDecoder.LastGood, SplitVideoEncoder.RecoverFrom),
 // and may acknowledge every frame, so that each is coded against the newest
@@ -225,7 +224,7 @@ func newest(fs []videoFrame) (uint16, bool) {
 }
 
 // SplitVideoEncoder codes frames of video. Enc carries the split settings (an
-// error-split tree: LumaSplit; a quality under 100); Dec draws the planes
+// error-split tree; a quality under 100); Dec draws the planes
 // the reference is taken from and must be set as the decoder's.
 type SplitVideoEncoder struct {
 	Enc *Encoder
@@ -770,7 +769,7 @@ func (v *SplitVideoDecoder) Decode(data []byte) (w, h int, y, cb, cr []byte, err
 // references' half resolution chroma (halfChromaAt) drawn up to the
 // luma's (valid until they are drawn again: the decoder's, or the encoder's
 // by drawCoded).
-func shownChroma(chans *[4]*bspChannel, y, cb, cr []byte) ([]byte, []byte) {
+func shownChroma(chans *[3]*bspChannel, y, cb, cr []byte) ([]byte, []byte) {
 	if len(cb) == len(y) {
 		return cb, cr
 	}

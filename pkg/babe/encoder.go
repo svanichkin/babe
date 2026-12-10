@@ -38,23 +38,6 @@ type Encoder struct {
 	// Set to false to reduce goroutine overhead and allocations.
 	Parallel bool
 
-	// LumaGlyphsOnly experimentally codes BSP1 luma with glyph leaves only
-	// (flat, mask or line), without smooth leaves.
-	LumaGlyphsOnly bool
-
-	// LumaLayers experimentally codes BSP1 luma as a smooth layer of
-	// gradients plus a separate detail layer of glyphs.
-	LumaLayers bool
-
-	// LumaSplit experimentally codes BSP1 luma as an error-split binary
-	// tree of filled blocks (bsp_split.go).
-	LumaSplit bool
-
-	// ChromaSplit experimentally codes BSP1 Cb and Cr the same way.
-	ChromaSplit bool
-	// JointSplit codes split chroma in the luma tree: one split structure,
-	// three values per leaf (needs LumaSplit, ChromaSplit and colour).
-	JointSplit bool
 	// TernaryThin also searches ternary splits across sides of 4 on thin
 	// blocks (lines one pixel wide, as in charts and screenshots). By
 	// default only sides of 8 and more are searched: faster, the same format.
@@ -65,39 +48,9 @@ type Encoder struct {
 	BTCLeaves bool
 	// BTCFine also allows one-pixel cells: more detail, sharper and noisier.
 	BTCFine bool
-	// Curves (experimental, -curves=N, 1 to 4) codes the edges as curves
-	// with their side colours, drawn over the decoded image (bsp_curves.go).
-	Curves int
-	// CurveCells (experimental, -curvecells=N) codes the cells the edge
-	// curves of level N pass through by the hybrid's block layer (glyphs);
-	// the curves are not stored.
-	CurveCells int
-	// CurveWeight (experimental, -curvew=W[:L]) weighs the tree's errors W times
-	// in the cells the edge curves (of level 4) pass through, so the tree
-	// splits finer along edges; the curves are not stored.
-	CurveWeight float64
-	// CurveWeightLevel is the level (1 to 4) of those curves (0: 4).
-	CurveWeightLevel int
-	// CurveOuter (-curveout) keeps the outer edge curves alone, those seen
-	// from the image's border, for Curves, CurveCells and CurveWeight.
-	CurveOuter bool
-	// CurveLost (experimental, -curvelost=T) keeps the edge curves only
-	// where the decoded image lost at least T levels of the luma step
-	// across the edge (0: all edges).
-	CurveLost float64
-	// CurveLuma (experimental, -curveluma) codes and draws the edge curves
-	// in luma alone, without chroma.
-	CurveLuma bool
-	// curveMin and curveCalm (the blend sets them by quality) keep the edge
-	// curves at least L pixels long turning at most D degrees per 10 pixels
-	// (0: any); curveBudget keeps the most valuable edge curves (the luma
-	// step the tree lost along them) within B bytes.
-	curveMin, curveCalm float64
-	curveBudget         int
-	// BlendCurves and BlendGrain (-curves, -grain with split): the blend
-	// adds its edge curves (below q15) and its film grain (fading out by
-	// q66); by default neither.
-	BlendCurves, BlendGrain bool
+	// BlendGrain (-grain with split): the blend adds its film grain
+	// (fading out by q66); by default none.
+	BlendGrain bool
 	// HybridBlocks (-hblock=M[:S]) sets the block layer's macroblock and
 	// small block sides (zero: by quality; see ValidHybridBlocks).
 	HybridBlocks [2]int
@@ -143,12 +96,8 @@ type Encoder struct {
 	// only their numbers (block_glyphs.go).
 	BlockGlyphs bool
 
-	// TextCellScale (-ctext=s, experimental, s > 0): the picture as one frame
-	// of text cells of about 4s x 8s pixels, never finer than 4x8 (s
-	// below 1 is 1; text.go).
-	TextCellScale float64
-	// TextDirect (-ctextdirect, experimental): with TextCellScale, the
-	// picture not resampled to the cells' pixels: the text coder reads each from the
+	// TextDirect (-ctextdirect, experimental, ModeText): the picture not
+	// resampled to the cells' pixels: the text coder reads each from the
 	// picture's pixel under it.
 	TextDirect bool
 	// BlockStepMax (experimental, 0: none) caps the block mode's
@@ -187,17 +136,10 @@ type Encoder struct {
 	// hybrid takes the share t^P of its candidate cells, the noisiest first,
 	// t the way from QS to q99, instead of a noise threshold.
 	HybridShare float64
-	// PalTest (-paltest, measurements): prints the block cells' pixels
-	// coded three more ways beside the layer (bsp_paltest.go).
-	PalTest bool
 	// ScreenTol (experimental, -screen=TY,TC): on screen content every
 	// cell is coded by our cell colour coder; ScreenTol-1 packs the luma
 	// and chroma tolerances (bytes 0 and 1); 0: off.
 	ScreenTol int
-	// Segment (experimental, -segment): on screen content our cell colour
-	// coder takes blocks from 256 down to 16 labelled by their cells
-	// (bsp_segment.go) instead of whole 64x64 tiles.
-	Segment bool
 	// CellMapOut (-cellmap=FILE): a PNG of the luma cells' kinds and
 	// which coder takes them (bsp_cellmapimg.go).
 	CellMapOut string
@@ -218,10 +160,6 @@ type Encoder struct {
 	// the decoder synthesizes on large BSP1 leaves (off: none; the noise
 	// does not match the source's, so it costs PSNR and SSIM).
 	FilmGrain bool
-	// Denoise (experimental, -denoise[=k], with FilmGrain) takes the source's
-	// noise out before coding (a bilateral filter of range k times the
-	// measured noise) and lays the grain over every leaf.
-	Denoise float64
 	// Hybrid codes noisy 8x8 BSP1 cells by the block mode itself, in a
 	// layer of their own ahead of the tree (more cells at higher
 	// qualities); the search plans and codes only the rest.
@@ -256,24 +194,20 @@ type Encoder struct {
 
 	packer payloadPacker
 
-	bspRec       []*bspChannel  // last BSP1 reconstruction, for tests
-	bspChans     [4]*bspChannel // reusable BSP1 channels
-	bspSmooth    [3][]byte      // smoothed planes of split layers
-	bspLuma      *bspChannel    // the luma channel being coded (grain)
-	grainScale   float64        // the blend's grain strength (0: full)
-	hybridQ      int            // the blend's quality for the hybrid threshold (0: the tree's)
-	lossless     bool           // split q100: every cell ours, exact in RGB
-	blendScreen  bool           // the blend's hybrid starts at blendScreenQS on screen content
-	srcImg       image.Image    // the image being encoded (our cell colour coder codes its RGB)
-	blendCurves  bool           // the blend set the curves (none on screen content)
-	blendGrain   bool           // the blend set the grain (none on screen content)
-	screen       int8           // screen content: 0 not yet told, 1 no, 2 yes
-	cellMap      *cellMap       // the luma cells' features (Encoder.cells)
-	text         textScratch    // the text's buffers (-ctext)
-	curveDecoder *Decoder       // reusable base reconstruction for curve colour prediction
-	bspDetail    []byte
-	bspHyb       []byte    // the hybrid's block layer of the current encode
-	fgOrig       [3][]byte // Denoise: the planes before the filter, for the grain
+	bspRec      []*bspChannel  // last BSP1 reconstruction, for tests
+	bspChans    [3]*bspChannel // reusable BSP1 channels
+	bspSmooth   [3][]byte      // smoothed planes of split layers
+	bspLuma     *bspChannel    // the luma channel being coded (grain)
+	grainScale  float64        // the blend's grain strength (0: full)
+	hybridQ     int            // the blend's quality for the hybrid threshold (0: the tree's)
+	lossless    bool           // split q100: every cell ours, exact in RGB
+	blendScreen bool           // the blend's hybrid starts at blendScreenQS on screen content
+	srcImg      image.Image    // the image being encoded (our cell colour coder codes its RGB)
+	blendGrain  bool           // the blend set the grain (none on screen content)
+	screen      int8           // screen content: 0 not yet told, 1 no, 2 yes
+	cellMap     *cellMap       // the luma cells' features (Encoder.cells)
+	text        textScratch    // the text's buffers (ModeText)
+	bspHyb      []byte         // the hybrid's block layer of the current encode
 }
 
 func NewEncoder() *Encoder {
@@ -775,9 +709,6 @@ func (e *Encoder) encodeOwn(img image.Image, quality int, bwmode bool) ([]byte, 
 // encode is Encode at the block mode's own quality, the chroma held at
 // chromaQ (Encoder.BlockChromaQ).
 func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int) ([]byte, error) {
-	if e.TextCellScale > 0 && e.Mode == ModeBlock && quality < 100 {
-		return e.text.encode(img, e.TextCellScale, e.TextDirect)
-	}
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
 

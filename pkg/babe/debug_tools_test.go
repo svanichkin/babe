@@ -13,7 +13,6 @@ import (
 func splitDebugEncoder() *Encoder {
 	e := NewEncoder()
 	e.Mode = ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.TextNN, e.Blend = true, true
 	e.BTCLeaves, e.BTCFine, e.Fast = true, true, true
 	return e
@@ -45,20 +44,16 @@ func TestDebugTools(t *testing.T) {
 	}
 	plain = bytes.Clone(plain)
 
-	// Statistics, the palette test, the cell map, the plan and copy logs.
+	// Statistics, the cell map, the plan and copy logs.
 	SetStats(true)
 	planned := 0
 	PlanLog = func(*PlanSample) { planned++ }
 	defer func() { SetStats(false); PlanLog = nil }()
 	e := splitDebugEncoder()
 	e.Parallel = false // statistics need sequential coding
-	e.PalTest = true
 	e.Hybrid = true
 	e.CellMapOut = filepath.Join(t.TempDir(), "cells.png")
-	stdout := os.Stdout
-	os.Stdout, _ = os.Open(os.DevNull) // the palette test prints
 	got, err := e.Encode(img, 40, false)
-	os.Stdout = stdout
 	if err != nil {
 		t.Fatal(err)
 	}

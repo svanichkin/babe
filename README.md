@@ -174,21 +174,10 @@ gives the block mode's size and quality at about its speed; on ordinary
 photos the files are larger than split at the same PSNR, but the edges
 of hair and beards stay crisper at low sizes.
 
-Edge curves are off by default: at the same bytes they lost to the tree at
-every quality measured (PSNR, SSIM and GMSD on Kodak and a portrait), and
-in video they only disturb. With split, `-curves` adds them below q15
-(100 bytes of curves up to q10, falling to none at q15), where they keep
-the outline of an ear or a nose in the smallest pictures.
-
-Edge curves (experimental, split): `-curves=N` (1 main to 4 detailed)
-finds the luma edges, codes them as curves with the colours on both sides
-(levels 1-3 as fixed steps and turns, level 4 as points; colours against
-the decoded tree) and draws them over the decoded image, which keeps the
-outlines of ears, noses and hair at the lowest sizes. Level 4 keeps curves
-with a luma step of at least 20 across them; `-curveout` keeps only the
-outer curves, those seen from the image's border. `-curvecells=N` codes the
-cells the curves pass through as block glyphs instead, and `-curvew=W[:L]`
-weighs the tree's errors there W times; neither stores the curves.
+Edge curves and the other retired experiments (`-ctext`, `-segment`,
+`-denoise`, `-paltest`, the glyph-only and layered luma trees) are kept in
+the branch `archive/before-cleanup-2026-12-10`: at the same bytes the curves
+lost to the tree at every quality measured.
 
 `-stats` prints what the file holds: its sections exactly and, inside the
 context-coded streams, each kind of symbol's share.
@@ -239,9 +228,8 @@ block only when it pays, `-cchroma` one chroma value per macroblock, `-cctx`
 context-coded streams, `-cmask` context-coded masks, `-cpred` block values
 predicted from the decoded pixels around them (files 1–14% smaller on photos,
 3–25% on screens, coding and decoding 30–65% slower), `-cglyph` two-tone 8×8
-blocks as two 4×8 tiles of the text's glyph shapes, `-ctext=s` the picture as one
-frame of text cells of about 4s×8s pixels, `-cchromaq=N` the chroma held at
-quality N below the quality.
+blocks as two 4×8 tiles of the text's glyph shapes, `-cchromaq=N` the chroma
+held at quality N below the quality.
 
 ## Text
 

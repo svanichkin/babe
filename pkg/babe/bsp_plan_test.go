@@ -9,7 +9,7 @@ import (
 
 func TestBSPPlanDropsEqualQuantizedChildren(t *testing.T) {
 	ch := newBSPChannel(64, 64, 32, 32, nil)
-	c := newBSPCoder(&symCoder{e: newCtxEncoder(nil)}, ch, 0, 64, bspSplit)
+	c := newBSPCoder(&symCoder{e: newCtxEncoder(nil)}, ch, 0, 64)
 	c.src = make([]byte, 4096)
 	for i := range c.src {
 		c.src[i] = byte(84 + (i%3)*3)
@@ -38,7 +38,6 @@ func TestBSPPlanDropsEqualQuantizedChildren(t *testing.T) {
 func TestBSPEnhancedSplitRoundTripAndReuse(t *testing.T) {
 	e, d := NewEncoder(), NewDecoder()
 	e.Mode = ModeSplit
-	e.LumaSplit, e.ChromaSplit = true, true
 	for _, dims := range []image.Point{{1, 1}, {1, 97}, {65, 1}, {7, 5}, {63, 65}, {130, 66}, {1100, 1000}} {
 		img := splitTestImage(dims.X, dims.Y)
 		for _, q := range []int{0, 10, 50, 99} {
@@ -75,18 +74,22 @@ func TestBSPEnhancedSplitRoundTripAndReuse(t *testing.T) {
 	}
 }
 
-func TestBSPRejectsEnhancedFlagWithoutSplit(t *testing.T) {
+// Luma is always an error-split tree (bit 3); the retired quadtrees (bits 1
+// and 2) and split chroma apart from the joint tree are refused.
+func TestBSPRejectsRetiredFlags(t *testing.T) {
 	e := NewEncoder()
 	e.Mode = ModeSplit
 	data, err := e.Encode(splitTestImage(32, 32), 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = bytes.Clone(data)
-	data[12] |= 32
-	binary.BigEndian.PutUint32(data[20:], bspChecksum(data))
-	if _, err := NewDecoder().Decode(data, false); err == nil {
-		t.Fatal("accepted enhanced flag without a split channel")
+	for _, set := range []struct{ and, or byte }{{^byte(8), 0}, {0xff, 2}, {0xff, 4}, {^byte(64), 0}} {
+		bad := bytes.Clone(data)
+		bad[12] = bad[12]&set.and | set.or
+		binary.BigEndian.PutUint32(bad[20:], bspChecksum(bad))
+		if _, err := NewDecoder().Decode(bad, false); err == nil {
+			t.Fatalf("flags %#x accepted", bad[12])
+		}
 	}
 }
 
@@ -94,7 +97,6 @@ func TestBSPEnhancedSplitDoesNotChangeLossless(t *testing.T) {
 	img := splitTestImage(33, 17)
 	e := NewEncoder()
 	e.Mode = ModeSplit
-	e.LumaSplit, e.ChromaSplit = true, true
 	modern, err := e.Encode(img, 100, false)
 	if err != nil {
 		t.Fatal(err)

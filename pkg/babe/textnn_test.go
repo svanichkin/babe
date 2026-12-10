@@ -10,7 +10,6 @@ import (
 func TestTextNNRoutingAndRGBPreservation(t *testing.T) {
 	e := NewEncoder()
 	e.Mode = ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.BTCLeaves, e.BTCFine, e.Fast, e.TextNN, e.FilmGrain = true, true, true, true, true
 	d := NewDecoder()
 	for _, sz := range []image.Point{{128, 64}, {131, 67}, {64, 64}} {
@@ -76,7 +75,6 @@ func TestTextNNRoutingAndRGBPreservation(t *testing.T) {
 	a = bytes.Clone(a)
 	fresh := NewEncoder()
 	fresh.Mode = ModeSplit
-	fresh.LumaSplit, fresh.ChromaSplit, fresh.JointSplit = true, true, true
 	fresh.BTCLeaves, fresh.BTCFine, fresh.Fast, fresh.FilmGrain = true, true, true, true
 	b, err := fresh.Encode(im, 20, false)
 	if err != nil || !bytes.Equal(a, b) {

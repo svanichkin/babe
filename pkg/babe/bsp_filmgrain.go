@@ -85,7 +85,6 @@ type filmGrain struct {
 	ar     [fgCoeffs]int8
 	chroma [2]uint8 // Cb and Cr strength, half units
 	tiles  []uint8  // per tile: index into fgFactors
-	all    bool     // on every leaf: the encoder took the noise out (Encoder.Denoise)
 }
 
 // estimateFilmGrain measures the texture of luma src against smooth, its
@@ -372,7 +371,7 @@ func (s *symCoder) codeFilmGrainParams(fg *filmGrain) {
 	for p := range fg.chroma {
 		fg.chroma[p] = uint8(s.direct(uint32(fg.chroma[p]), fgScaleBits))
 	}
-	fg.all = s.direct(b2u(fg.all), 1) != 0
+	s.direct(0, 1) // once grain on every leaf (a denoiser, removed): ignored
 }
 
 // codeFilmGrainTile codes the factor of the tile at (x, y) after its tree.
@@ -543,9 +542,6 @@ func (d *Decoder) addFilmGrainRows(ch *bspChannel, fg *filmGrain, color bool, st
 	var depthWt [256]int32
 	for sz := range depthWt {
 		depthWt[sz] = int32(math.Round(128 * max(0, min(1, float64(bspFGNoneDepth-(sz-1))/span))))
-		if fg.all {
-			depthWt[sz] = 128
-		}
 	}
 	// Tile factors in 1/256, padded by one tile on every side (clamped).
 	fw := tw + 2

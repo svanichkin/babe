@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-// Command presetbench measures the two visual presets used in the speed audit.
+// Command presetbench measures the visual preset (chroma blur and seam) used in the speed audit.
 // Image loading, RGBA conversion, warmup and pixel checks are not timed.
 package main
 
@@ -28,14 +28,13 @@ func main() {
 	input := flag.String("input", "4.jpg", "source image")
 	q := flag.Int("q", 20, "lossy quality, 0–99")
 	prof := flag.String("profile", "", "optional CPU profile of the selected codec phase")
-	preset := flag.String("preset", "curves", "curves or blur")
 	cold := flag.Bool("cold", false, "fresh encoder and decoder for every cycle")
 	serial := flag.Bool("serial", false, "disable codec parallel workers")
 	iterations := flag.Int("n", 20, "cycles per measured round")
 	phase := flag.String("phase", "encode", "profile phase: encode or decode")
 	n := flag.Int("rounds", 3, "complete warmed cycles, at least three")
 	flag.Parse()
-	if *n < 3 || *iterations < 1 || *q < 0 || *q > 99 || (*preset != "curves" && *preset != "blur") || (*phase != "encode" && *phase != "decode") {
+	if *n < 3 || *iterations < 1 || *q < 0 || *q > 99 || (*phase != "encode" && *phase != "decode") {
 		fmt.Fprintln(os.Stderr, "require at least three rounds and quality 0–99")
 		os.Exit(2)
 	}
@@ -50,19 +49,11 @@ func main() {
 		enc, dec := babe.NewEncoder(), babe.NewDecoder()
 		enc.Parallel, dec.Parallel = !*serial, !*serial
 		enc.Mode = babe.ModeSplit
-		enc.Mode = babe.ModeSplit
-		enc.LumaSplit = true
-		enc.ChromaSplit = true
-		enc.JointSplit = true
 		enc.Fast = true
 		enc.BTCLeaves = true
 		enc.BTCFine = true
 		enc.FilmGrain = true
-		if *preset == "curves" {
-			enc.MinSide, enc.BlendCurves = 4, true // the blend's curves
-		} else {
-			dec.ChromaBlur, dec.Seam = 6, 64
-		}
+		dec.ChromaBlur, dec.Seam = 6, 64
 		return enc, dec
 	}
 	enc, dec := newCodecs()
@@ -128,7 +119,7 @@ func main() {
 		rows = append(rows, map[string]any{"encode_ms": float64(et) / 1e6 / float64(*iterations), "decode_ms": float64(dt) / 1e6 / float64(*iterations), "cycle_ms": float64(et+dt) / 1e6 / float64(*iterations), "cpu_ms": (cpuMS(cpu1) - cpuMS(cpu0)) / float64(*iterations), "alloc_bytes": (m1.TotalAlloc - m0.TotalAlloc) / uint64(*iterations)})
 		fmt.Fprintf(os.Stderr, "round %d: %.2f + %.2f ms; %d bytes\n", r+1, float64(et)/1e6/float64(*iterations), float64(dt)/1e6/float64(*iterations), len(b))
 	}
-	check(json.NewEncoder(os.Stdout).Encode(map[string]any{"input": *input, "source_format": format, "source_type": fmt.Sprintf("%T", im), "q": *q, "preset": *preset, "cold": *cold, "serial": *serial, "iterations": *iterations, "width": img.Bounds().Dx(), "height": img.Bounds().Dy(), "bytes": len(b), "stream": fmt.Sprintf("%x", sha256.Sum256(b)), "pixels": fmt.Sprintf("%x", hash), "input_pixels": fmt.Sprintf("%x", sha256.Sum256(img.Pix)), "os": runtime.GOOS, "arch": runtime.GOARCH, "psnr": 10 * math.Log10(255*255*float64(len(img.Pix)/4*3)/math.Max(sq, 1e-9)), "rounds": rows, "go": runtime.Version(), "procs": runtime.GOMAXPROCS(0)}))
+	check(json.NewEncoder(os.Stdout).Encode(map[string]any{"input": *input, "source_format": format, "source_type": fmt.Sprintf("%T", im), "q": *q, "preset": "blur", "cold": *cold, "serial": *serial, "iterations": *iterations, "width": img.Bounds().Dx(), "height": img.Bounds().Dy(), "bytes": len(b), "stream": fmt.Sprintf("%x", sha256.Sum256(b)), "pixels": fmt.Sprintf("%x", hash), "input_pixels": fmt.Sprintf("%x", sha256.Sum256(img.Pix)), "os": runtime.GOOS, "arch": runtime.GOARCH, "psnr": 10 * math.Log10(255*255*float64(len(img.Pix)/4*3)/math.Max(sq, 1e-9)), "rounds": rows, "go": runtime.Version(), "procs": runtime.GOMAXPROCS(0)}))
 }
 func check(e error) {
 	if e != nil {

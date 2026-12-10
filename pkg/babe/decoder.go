@@ -23,7 +23,7 @@ type Decoder struct {
 	chatModels *chatModels
 	// palCarry: block video's palette streams' models, carried likewise.
 	palCarry *palCarry
-	text     textScratch // the text's buffers (-ctext)
+	text     textScratch // the text's buffers (ModeText)
 
 	// Palette, when set, is the cells' palette learnt from the stream
 	// (block_palette.go): used by the payloads coded with one, learning
@@ -35,7 +35,7 @@ type Decoder struct {
 	chat *chatState
 
 	// TextNearest (-textnearest, experimental): a picture of text cells
-	// (-ctext) drawn with each pixel the cell pixel under its centre.
+	// (ModeText) drawn with each pixel the cell pixel under its centre.
 	TextNearest bool
 
 	// Parallel enables entropy workers, per-channel decoding and RGB conversion.
@@ -90,12 +90,6 @@ type Decoder struct {
 	// comparisons).
 	NoBumpFix bool
 
-	// CurveIter and CurveBand (experimental, -crvit=N, -crvband=N) are the
-	// sweeps of the diffusion spreading the edge curves' corrections and
-	// the band it fills around them in pixels: 0 the defaults (crvIters and
-	// crvBand, 8 and 8).
-	CurveIter, CurveBand int
-
 	// ShowVertices replaces BSP1 images with error-split luma by their
 	// vertex map: the junctions the smooth rendering interpolates between, in
 	// their grey value on black.
@@ -107,7 +101,6 @@ type Decoder struct {
 	// (bsp_blockmap.go).
 	BlockMap    bool
 	BlockMapImg *image.RGBA
-	curvePaths  [][][2]float64 // the curves' paths for the block map
 
 	payload []byte
 
@@ -118,9 +111,8 @@ type Decoder struct {
 	neutral    []uint8
 	dst        *image.RGBA
 	guidedOut  []byte
-	crvRef     [3][]byte   // the planes as unpacked, for the curves
 	fgCache    fgTemplates // film grain templates of the last model
-	bspChans   [4]*bspChannel
+	bspChans   [3]*bspChannel
 	bspFlatPix [3][]uint8 // per plane when the planes are drawn in parallel, else [0]
 	bspVertex  [3][]int32
 }

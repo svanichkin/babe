@@ -255,9 +255,7 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 		var sse float64
 		node.level, sse = st.level(&c.ch.lv, area)
 		lumaSSE := sse
-		// Errors on edge curves weigh more (CurveWeight).
-		wt := c.curveWeight(x, y, cw, ch)
-		lumaLeaf := sse*wt + lam*bspLeafBits
+		lumaLeaf := sse + lam*bspLeafBits
 		btcOK := c.btcOn && btcEligible(cw, ch)
 		if btcOK {
 			lumaLeaf += lam * bspBTCFlagBits
@@ -268,7 +266,7 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			node.clevel[k], sse = cst[k].level(&j.ch.lv, area)
 			// Chroma errors weigh as in separate coding: by the ratio of the
 			// limits.
-			chromaLeaf += sse * c.splitT / j.splitT * wt
+			chromaLeaf += sse * c.splitT / j.splitT
 			if bspChromaInhDev > 0 {
 				// Only chroma that is uniform over the node may be shared.
 				n := float64(area)
@@ -287,15 +285,14 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			if area != w*h {
 				f = bspSplitFactor(area)
 			}
-			ft, fd := f/wt, f/math.Sqrt(wt)
-			test = st.exceeds(area, c.splitT*ft, c.splitD*fd)
+			test = st.exceeds(area, c.splitT*f, c.splitD*f)
 			for k, j := range c.joint {
-				test = test || bspJointChromaTest && cst[k].exceeds(area, j.splitT*ft, j.splitD*fd)
+				test = test || bspJointChromaTest && cst[k].exceeds(area, j.splitT*f, j.splitD*f)
 			}
 			if k := c.smallK; k > 0 {
 				// Below a side of 4 only where the luma errs k times what a
 				// split needs (smallSplitKAt).
-				small = st.exceeds(area, c.splitT*ft*k, c.splitD*fd*k)
+				small = st.exceeds(area, c.splitT*f*k, c.splitD*f*k)
 			}
 		}
 		if btcOK && lam > 0 {
@@ -309,15 +306,15 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			btcOK = e >= bspBTCTryLo && e < bspBTCTryHi && e >= r[0] && e < r[1]
 		}
 		if btcOK {
-			if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam/wt, c.rects != nil); ok {
-				lumaLeaf, node.btc = lumaLeaf+cost*wt, true
+			if _, cost, ok := c.btcBest(x, y, cw, ch, node.level, lumaSSE, lam, c.rects != nil); ok {
+				lumaLeaf, node.btc = lumaLeaf+cost, true
 			}
 		}
 		node.costL = lumaLeaf
 		node.cost = lumaLeaf + chromaLeaf
 		if PlanLog != nil && test && area >= planLogArea && rel == cellNone {
 			logS = new(PlanSample)
-			c.planFeatures(logS, st, x, y, w, h, cw, ch, depth, lumaSSE, chromaLeaf, lam, wt, small, btcOK, node.btc)
+			c.planFeatures(logS, st, x, y, w, h, cw, ch, depth, lumaSSE, chromaLeaf, lam, small, btcOK, node.btc)
 		}
 	}
 	if area > 1 {
@@ -467,7 +464,6 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 				best, bestY = cost, sseY
 			}
 		}
-		wt := c.curveWeight(x, y, cw, ch)
 		cwt := 1.0 // the chroma's
 		if c.ch.half != nil {
 			cwt = copyChroma
@@ -475,9 +471,9 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 		// The block in the tile's tables, found once for all of them.
 		rc := satRectOf(c.tileX, c.tileY, x, y, cw, ch)
 		sse0 := float64(rc.sum(&c.copySat[0]))
-		cost := sse0*wt + lam*bspCopyBits
+		cost := sse0 + lam*bspCopyBits
 		for k, j := range c.joint {
-			cost += float64(rc.sum(&c.copySat[k+1])) * c.splitT / j.splitT * wt * cwt
+			cost += float64(rc.sum(&c.copySat[k+1])) * c.splitT / j.splitT * cwt
 		}
 		note(cost, sse0)
 		if cost < node.cost {
@@ -502,14 +498,14 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			}
 			dv := d * st
 			sse := sseY - 2*dv*sum + n*dv*dv
-			cost := sse*wt + rest + lam*(bits+copyOffBits[int(math.Abs(d))])
+			cost := sse + rest + lam*(bits+copyOffBits[int(math.Abs(d))])
 			note(cost, sse)
 			if cost < node.cost {
 				node.copy, node.copyMV, node.copyOff, node.cost = true, int8(m+1), int8(d), cost
 			}
 		}
 		if bspCopyOffset {
-			offset(-1, sse0, cost-sse0*wt-lam*bspCopyBits, bspCopyBits, float64(src-int64(rc.sum(c.copySums[1]))))
+			offset(-1, sse0, cost-sse0-lam*bspCopyBits, bspCopyBits, float64(src-int64(rc.sum(c.copySums[1]))))
 		}
 		bits := c.mvBits
 		for m := range c.planMVs {
@@ -522,19 +518,19 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			// error none; the offset's luma error the least any offset
 			// leaves, its bits the fewest): as dear as the best, neither
 			// is weighed (the same plan, less work).
-			if sseY*wt+lam*bits >= node.cost {
+			if sseY+lam*bits >= node.cost {
 				if !bspCopyOffset {
 					continue
 				}
-				if max(0, sseY-sum*sum/n)*wt*(1-1e-9)+lam*(bits+copyOffBits[1]) >= node.cost {
+				if max(0, sseY-sum*sum/n)*(1-1e-9)+lam*(bits+copyOffBits[1]) >= node.cost {
 					continue
 				}
 			}
 			rest := 0.0
 			for k, j := range c.joint {
-				rest += float64(rc.sum(&c.copySatMV[m][k+1])) * c.splitT / j.splitT * wt * cwt
+				rest += float64(rc.sum(&c.copySatMV[m][k+1])) * c.splitT / j.splitT * cwt
 			}
-			cost := sseY*wt + rest + lam*bits
+			cost := sseY + rest + lam*bits
 			note(cost, sseY)
 			if cost < node.cost {
 				node.copy, node.copyMV, node.copyOff, node.cost = true, int8(m+1), 0, cost

@@ -167,19 +167,9 @@ func modeVariants() []variant {
 		{"split hybrid", babe.ModeSplit, func(e *babe.Encoder) {
 			e.Hybrid, e.HybridCompact, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCtxSecond = true, true, true, true, true
 		}},
-		{"split segment denoise", babe.ModeSplit, func(e *babe.Encoder) { e.Segment, e.Denoise = true, 2 }},
 		{"split grain", babe.ModeSplit, func(e *babe.Encoder) { e.Blend, e.FilmGrain = false, true }},
 		{"split blend grain", babe.ModeSplit, func(e *babe.Encoder) { e.BlendGrain = true }},
-		{"split curves", babe.ModeSplit, func(e *babe.Encoder) { e.Curves, e.CurveOuter, e.CurveLuma = 2, true, true }},
-		{"split curves 4", babe.ModeSplit, func(e *babe.Encoder) { e.Curves, e.BlendCurves = 4, true }},
-		{"split curve cells", babe.ModeSplit, func(e *babe.Encoder) { e.CurveCells = 3 }},
-		{"split curve weight", babe.ModeSplit, func(e *babe.Encoder) { e.CurveWeight, e.CurveWeightLevel = 3, 2 }},
 		{"split ternary thin", babe.ModeSplit, func(e *babe.Encoder) { e.TernaryThin = true }},
-		{"split old trees", babe.ModeSplit, func(e *babe.Encoder) { e.JointSplit, e.ChromaSplit = false, false }},
-		{"split glyph luma", babe.ModeSplit, func(e *babe.Encoder) { e.LumaSplit, e.JointSplit, e.LumaGlyphsOnly = false, false, true }},
-		{"split layers", babe.ModeSplit, func(e *babe.Encoder) { e.LumaSplit, e.JointSplit, e.LumaLayers = false, false, true }},
-		{"split cell text", babe.ModeSplit, func(e *babe.Encoder) { e.TextCellScale = 1 }},
-		{"split cell text direct", babe.ModeSplit, func(e *babe.Encoder) { e.TextCellScale, e.TextDirect = 1, true }},
 		{"text", babe.ModeText, none},
 		{"text direct", babe.ModeText, func(e *babe.Encoder) { e.TextDirect = true }},
 	}

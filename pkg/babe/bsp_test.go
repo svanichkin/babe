@@ -8,22 +8,6 @@ import (
 
 // The decoder must rebuild exactly the encoder's reconstruction.
 func TestBSPRoundTrip(t *testing.T) {
-	testBSPRoundTrip(t, false, false)
-	testBSPRoundTrip(t, true, false)
-	testBSPRoundTrip(t, false, true)
-	split = true
-	defer func() { split = false }()
-	testBSPRoundTrip(t, false, false)
-	splitColor = true
-	defer func() { splitColor = false }()
-	testBSPRoundTrip(t, false, false)
-}
-
-var splitColor bool // test toggle for error-split chroma
-
-var split bool // test toggle for error-split luma
-
-func testBSPRoundTrip(t *testing.T, glyphs, layers bool) {
 	for _, dims := range []image.Point{{1, 1}, {7, 5}, {33, 17}, {64, 64}, {130, 66}, {301, 203}, {1100, 1000}} {
 		if b := bspBands(dims.X, dims.Y); dims.X == 1100 && b < 2 {
 			t.Fatalf("expected several bands, got %d", b)
@@ -33,8 +17,6 @@ func testBSPRoundTrip(t *testing.T, glyphs, layers bool) {
 			for _, bw := range []bool{false, true} {
 				e := NewEncoder()
 				e.Mode = ModeSplit
-				e.LumaGlyphsOnly, e.LumaLayers, e.LumaSplit = glyphs, layers, split
-				e.ChromaSplit = splitColor
 				data, err := e.Encode(img, q, bw)
 				if err != nil {
 					t.Fatalf("%v q%d bw=%v: %v", dims, q, bw, err)
@@ -42,7 +24,7 @@ func testBSPRoundTrip(t *testing.T, glyphs, layers bool) {
 				if string(data[:4]) != splitMagic {
 					t.Fatalf("%v q%d: got %q, want %q", dims, q, data[:4], splitMagic)
 				}
-				var chans [4]*bspChannel
+				var chans [3]*bspChannel
 				_, _, color, err := unpackBSP(data, &chans, true, false)
 				if err != nil {
 					t.Fatalf("%v q%d bw=%v: %v", dims, q, bw, err)
@@ -51,7 +33,8 @@ func testBSPRoundTrip(t *testing.T, glyphs, layers bool) {
 					t.Fatalf("%v q%d: colour flag", dims, q)
 				}
 				for c, ch := range e.bspRec {
-					if !bytes.Equal(ch.rec[:dims.X*dims.Y], chans[c].rec[:dims.X*dims.Y]) {
+					n := ch.w * ch.h // chroma may be half size
+					if chans[c].w != ch.w || chans[c].h != ch.h || !bytes.Equal(ch.rec[:n], chans[c].rec[:n]) {
 						t.Fatalf("%v q%d bw=%v: channel %d differs", dims, q, bw, c)
 					}
 				}
@@ -117,7 +100,6 @@ func TestBSPDiagonalEdges(t *testing.T) {
 func TestBSPJointSplitRoundTrip(t *testing.T) {
 	e, d := NewEncoder(), NewDecoder()
 	e.Mode = ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	for _, dims := range []image.Point{{1, 1}, {7, 5}, {63, 65}, {130, 66}, {300, 260}} {
 		img := splitTestImage(dims.X, dims.Y)
 		for _, q := range []int{0, 20, 70} {

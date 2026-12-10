@@ -56,7 +56,6 @@ func main() {
 		if smooth {
 			// As the command line's split.
 			e.Mode = babe.ModeSplit
-			e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 			// As the command line's split: no 1:2:1 splits, textured leaves,
 			// the screen's text cells found by the text network, the means
 			// blended along the quality scale.

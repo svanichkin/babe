@@ -46,7 +46,6 @@ func run(input string, q, n int) error {
 	}
 	enc, dec := babe.NewEncoder(), babe.NewDecoder()
 	enc.Mode = babe.ModeSplit
-	enc.LumaSplit, enc.ChromaSplit, enc.JointSplit = true, true, true
 	enc.BTCLeaves, enc.BTCFine, enc.Fast, enc.Blend = true, true, true, true
 	var a, b time.Duration
 	var data []byte

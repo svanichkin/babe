@@ -24,7 +24,6 @@ type TextNNCosts struct {
 func labelEncoder() *Encoder {
 	e := NewEncoder()
 	e.Mode = ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
 	e.Blend = true
 	e.Parallel = false

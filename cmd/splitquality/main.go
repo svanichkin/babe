@@ -51,7 +51,6 @@ func run(input string, q, n int, legacy bool, output string) error {
 	}
 	enc, dec := babe.NewEncoder(), babe.NewDecoder()
 	enc.Mode = babe.ModeSplit
-	enc.LumaSplit, enc.ChromaSplit = true, true
 	enc.LegacySplit = legacy
 	var a, b time.Duration
 	var data []byte

@@ -2,8 +2,7 @@ package babe
 
 // The map of cell features: one pass over the luma plane gives each whole
 // 8x8 cell its count of values, its equal neighbours and its range; the
-// screen detector (screen), the tile rule (tiles), the segmentation
-// (Encoder.Segment) and -cellmap all read it.
+// screen detector (screen), the tile rule (tiles) and -cellmap read it.
 
 // cellFeat is one 8x8 luma cell's features.
 type cellFeat struct {
@@ -153,72 +152,6 @@ func (m *cellMap) tiles(flat, few float64) []uint64 {
 	return masks
 }
 
-// Segmentation (Encoder.Segment, -segment, experimental): instead of whole
-// 64x64 tiles, blocks from 256 down to segMinSide are labelled our coder's,
-// the tree's or unclear by their cells; unclear blocks split in four. A
-// cell is screen-like when it holds at most four values or at least
-// segEq of its neighbour pairs are equal (antialiased text on a plain
-// ground); else photo-like.
-const (
-	segPhoto   = 0.125  // at most this share of photo-like cells: our coder's
-	segScreen  = 0.0625 // at most this share of screen-like cells: the tree's
-	segEq      = 64     // equal pairs (of 112) that make a cell of many values screen-like
-	segMinSide = 16     // the smallest block, pixels
-)
-
-// segment labels the cells: the masks of our coder's, per 64x64 tile.
-func (m *cellMap) segment() []uint64 {
-	const n = bspTile / bspHybridSide
-	tilesX, tilesY := (m.w+bspTile-1)/bspTile, (m.h+bspTile-1)/bspTile
-	masks := make([]uint64, tilesX*tilesY)
-	// Prefix sums of the screen-like cells.
-	pw := m.cw + 1
-	ps := make([]int32, pw*(m.ch+1))
-	for cy := 0; cy < m.ch; cy++ {
-		var run int32
-		for cx := 0; cx < m.cw; cx++ {
-			f := m.f[cy*m.cw+cx]
-			if f.nv == 1 || f.screenLike() {
-				run++
-			}
-			ps[(cy+1)*pw+cx+1] = ps[cy*pw+cx+1] + run
-		}
-	}
-	mark := func(x0, y0, x1, y1 int) {
-		for cy := y0; cy < y1; cy++ {
-			for cx := x0; cx < x1; cx++ {
-				masks[(cy/n)*tilesX+cx/n] |= 1 << (cy%n*n + cx%n)
-			}
-		}
-	}
-	minCells := max(1, segMinSide/bspHybridSide)
-	var label func(x0, y0, side int)
-	label = func(x0, y0, side int) {
-		x1, y1 := min(m.cw, x0+side), min(m.ch, y0+side)
-		if x0 >= x1 || y0 >= y1 {
-			return
-		}
-		cells := (x1 - x0) * (y1 - y0)
-		s := int(ps[y1*pw+x1] - ps[y0*pw+x1] - ps[y1*pw+x0] + ps[y0*pw+x0])
-		switch {
-		case float64(cells-s) <= segPhoto*float64(cells):
-			mark(x0, y0, x1, y1)
-		case float64(s) <= segScreen*float64(cells):
-		case side > minCells:
-			h := side / 2
-			label(x0, y0, h)
-			label(x0+h, y0, h)
-			label(x0, y0+h, h)
-			label(x0+h, y0+h, h)
-		case 2*s >= cells:
-			mark(x0, y0, x1, y1)
-		}
-	}
-	const top = 256 / bspHybridSide
-	for y0 := 0; y0 < m.ch; y0 += top {
-		for x0 := 0; x0 < m.cw; x0 += top {
-			label(x0, y0, top)
-		}
-	}
-	return masks
-}
+// segEq is the number of equal neighbour pairs (of 112) that make a cell of
+// many values screen-like (antialiased text on a plain ground).
+const segEq = 64

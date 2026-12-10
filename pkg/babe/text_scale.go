@@ -13,7 +13,7 @@ const (
 	textMinCells = 200 // the smallest file about the same at any size (330 B on camera frames)
 )
 
-// TextScale is the scale of text cells (Encoder.TextCellScale) at quality q
+// TextScale is the scale of text cells (ModeText) at quality q
 // (0-100) of a w x h picture: from about 200 cells at q0 to the picture's
 // 4x8 blocks at q100 (the command line's -t).
 func TextScale(q, w, h int) float64 {

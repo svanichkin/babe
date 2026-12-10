@@ -14,7 +14,7 @@ func TestBSPWPFrontierMatchesDense(t *testing.T) {
 		rng := rand.New(rand.NewSource(seed))
 		ch := newBSPChannel(width, height, 16, 16, nil)
 		for _, band := range [][2]int{{0, 64}, {64, 128}, {128, 131}} {
-			c := newBSPCoder(&symCoder{}, ch, band[0], band[1], bspSplit)
+			c := newBSPCoder(&symCoder{}, ch, band[0], band[1])
 			c.initWPEdges()
 			var dense [4][]uint8
 			for k := range dense {
@@ -81,7 +81,6 @@ func TestBSPWPFrontierMatchesDense(t *testing.T) {
 func TestBSPDecodeBandBufferReuse(t *testing.T) {
 	e, d := NewEncoder(), NewDecoder()
 	e.Mode = ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	for _, dims := range [][2]int{{1100, 1000}, {33, 17}, {1100, 1000}, {63, 65}} {
 		data, err := e.Encode(splitTestImage(dims[0], dims[1]), 10, false)
 		if err != nil {

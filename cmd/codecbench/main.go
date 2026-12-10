@@ -68,7 +68,6 @@ func newCase(img *image.RGBA, codec string, q, target int) (*codecCase, error) {
 	if codec == "babe" {
 		e, d := babe.NewEncoder(), babe.NewDecoder()
 		e.Mode = babe.ModeSplit
-		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		c.encode = func() ([]byte, error) { return e.Encode(img, q, false) }
 		c.decode = func(b []byte) (*image.RGBA, error) { return d.Decode(b, false) }
 	} else {

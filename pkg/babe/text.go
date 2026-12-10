@@ -8,8 +8,7 @@ import (
 	"math"
 )
 
-// text cells below the block mode's lowest qualities (Encoder.TextCellScale,
-// -ctext=s, experimental): the picture as one frame of Babe text
+// Text cells (ModeText, -t): the picture as one frame of Babe text
 // (text_codec.go), cells of about 4s x 8s pixels, each a glyph and
 // two colours of the frame's palette (Y 6 bits, Cb and Cr 5), the fields
 // coded as the cell to the left or above, the colours' numbers against the
@@ -35,7 +34,7 @@ import (
 const textMagic = "BTX1"
 
 // TextGrid is the cells across and down of a w x h picture as text cells
-// at scale s (Encoder.TextCellScale): no more than the picture's 4x8 blocks
+// at scale s (TextScale): no more than the picture's 4x8 blocks
 // (rounded down) and the text's limits.
 func TextGrid(w, h int, s float64) (cols, rows int) { return textGrid(w, h, s) }
 

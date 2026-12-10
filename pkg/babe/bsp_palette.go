@@ -27,7 +27,7 @@ func paletteChans(flags byte, steps [3]int) (use [3]bool) {
 		if k > 0 && flags&1 == 0 {
 			continue
 		}
-		use[k] = bspKind(flags, k) == bspSplit && steps[k] >= bspPaletteMinStep
+		use[k] = bspSplitChan(flags, k) && steps[k] >= bspPaletteMinStep
 	}
 	return
 }

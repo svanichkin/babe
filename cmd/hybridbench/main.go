@@ -45,9 +45,6 @@ func main() {
 	enc, dec := babe.NewEncoder(), babe.NewDecoder()
 	enc.Mode = babe.ModeSplit
 	enc.Mode = babe.ModeSplit
-	enc.LumaSplit = true
-	enc.ChromaSplit = true
-	enc.JointSplit = true
 	enc.Fast = true
 	enc.BTCLeaves = true
 	enc.BTCFine = true

@@ -166,7 +166,6 @@ func main() {
 	txt.Mode = babe.ModeText
 	sm, smD := babe.NewEncoder(), babe.NewDecoder()
 	sm.Mode = babe.ModeSplit
-	sm.LumaSplit, sm.ChromaSplit, sm.JointSplit = true, true, true
 	sm.BTCLeaves, sm.BTCFine, sm.Fast, sm.Blend = true, true, true, true
 	sm.TextNN = true
 	codecs := []codec{

@@ -3,7 +3,7 @@ package babe
 // neuralTextCells converts the classifier's raster map to the existing
 // hybrid bit masks. Only complete 8x8 cells enter the mask; the RGB colour
 // coder also preserves partial border cells. RGB restoration protects cells from
-// smoothing, grain and curve corrections during decoding.
+// smoothing and grain during decoding.
 func (e *Encoder) neuralTextCells(y []byte, w, h int) ([]uint64, error) {
 	m, err := e.textDetector.Luma(y, w, h, w)
 	if err != nil {

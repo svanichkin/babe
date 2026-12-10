@@ -52,9 +52,9 @@ func (c *bspCoder) satSum(x, y, w, h int) (sum, sq float64) {
 
 // planFeatures fills s.F for the node (x, y) of cw x ch pixels in the image
 // (w x h planned) at depth: its plain leaf's luma error lumaSSE and chroma
-// cost chromaLeaf, the split test's outcome, the price of a bit lam and the
-// curve weight wt.
-func (c *bspCoder) planFeatures(s *PlanSample, st splitStats, x, y, w, h, cw, ch, depth int, lumaSSE, chromaLeaf, lam, wt float64, small, btcTried, btc bool) {
+// cost chromaLeaf, the split test's outcome and the price of a bit lam (feature 9,
+// once a curve weight, stays 1: the trained weights index it).
+func (c *bspCoder) planFeatures(s *PlanSample, st splitStats, x, y, w, h, cw, ch, depth int, lumaSSE, chromaLeaf, lam float64, small, btcTried, btc bool) {
 	n := float64(cw * ch)
 	mean := float64(st.sum()) / n
 	sm := float64(st.ssum()) / n
@@ -75,7 +75,7 @@ func (c *bspCoder) planFeatures(s *PlanSample, st splitStats, x, y, w, h, cw, ch
 	f[5] = lg(vr)
 	f[6] = float32(max(sm-float64(st.lo), float64(st.hi)-sm) / 16)
 	f[7] = lg(chromaLeaf / l)
-	f[8], f[9], f[10] = b2f(small), float32(wt), b2f(btcTried)
+	f[8], f[9], f[10] = b2f(small), 1, b2f(btcTried)
 	f[11] = b2f(btc)
 	// The quarters: their means against the node's and their spread.
 	hw, hh := max(1, cw/2), max(1, ch/2)

@@ -3,7 +3,6 @@ package babe
 import (
 	"image"
 	"image/color"
-	"math"
 )
 
 // Block map colours (-blockmap): what codes each part of the image.
@@ -15,7 +14,6 @@ var (
 	bmGlyphB = color.RGBA{255, 170, 255, 255} // a block inside a block cell: of one tone
 	bmGlyphT = color.RGBA{150, 0, 255, 255}   // a block inside a block cell: of two tones
 	bmBorder = color.RGBA{0, 120, 0, 255}     // our coder's part cells along the border
-	bmCurve  = color.RGBA{255, 0, 0, 255}     // an edge curve's path
 	bmCopy   = color.RGBA{150, 150, 150, 255} // video: a block copied from the frame before
 	bmCopyMV = color.RGBA{0, 220, 220, 255}   // ... moved (or its luma offset)
 )
@@ -25,8 +23,7 @@ var (
 // coded block of the luma framed in the colour of its coder: the tree's
 // leaves (smooth or textured, each its own size) and the 8x8 cells of the
 // hybrid layer (our cell colour coder's or block glyphs, these with their
-// blocks inside: light for one tone, violet for two); the edge curves
-// drawn over them in red.
+// blocks inside: light for one tone, violet for two).
 func (d *Decoder) blockMap(pix []byte, stride, w, h int) *image.RGBA {
 	const s, n = bspHybridSide, bspTile / bspHybridSide
 	z := max(2, min(4, 6000/max(w, h, 1)))
@@ -140,26 +137,6 @@ func (d *Decoder) blockMap(pix []byte, stride, w, h int) *image.RGBA {
 				if x >= wx || y >= wy {
 					frame(x, y, s, s, bmBorder)
 				}
-			}
-		}
-	}
-	// The edge curves over everything, red, two pixels wide.
-	dot := func(x, y int) {
-		for dy := 0; dy < 2; dy++ {
-			for dx := 0; dx < 2; dx++ {
-				if xx, yy := x+dx, y+dy; xx >= 0 && yy >= 0 && xx < w*z && yy < h*z {
-					out.SetRGBA(xx, yy, bmCurve)
-				}
-			}
-		}
-	}
-	for _, path := range d.curvePaths {
-		for i := 0; i+1 < len(path); i++ {
-			a, b := path[i], path[i+1]
-			n := int(max(math.Abs(b[0]-a[0]), math.Abs(b[1]-a[1]))*float64(z)) + 1
-			for k := 0; k <= n; k++ {
-				t := float64(k) / float64(n)
-				dot(int((a[0]+(b[0]-a[0])*t)*float64(z)), int((a[1]+(b[1]-a[1])*t)*float64(z)))
 			}
 		}
 	}

@@ -80,7 +80,6 @@ func main() {
 		e := babe.NewEncoder()
 		d := babe.NewDecoder()
 		e.Mode = babe.ModeSplit
-		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
 		// As BabeCam (cmd/babecam newSplitCoders, splitVideo): without
 		// NoScreen a camera's frames went to the screen layer, no copies

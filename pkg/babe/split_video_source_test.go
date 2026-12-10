@@ -9,9 +9,6 @@ import (
 func splitSourceTestEncoder() (*SplitVideoEncoder, *SplitVideoDecoder) {
 	e := NewEncoder()
 	e.Mode = ModeSplit
-	e.LumaSplit = true
-	e.ChromaSplit = true
-	e.JointSplit = true
 	e.BTCLeaves = true
 	e.BTCFine = true
 	e.Fast = true

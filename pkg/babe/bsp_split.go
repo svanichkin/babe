@@ -1,7 +1,6 @@
 package babe
 
 import (
-	"fmt"
 	"math"
 	"math/bits"
 	"runtime"
@@ -970,20 +969,6 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 		c.wpRecord(x, y, w, h, int(lv.lvl[idx]), wpPreds, wpOK)
 	}
 	return splitSib{state: 1, v: got}, nil
-}
-
-// checkSplitFlags rejects combinations of the luma mode bits.
-func checkSplitFlags(flags byte) error {
-	modes := 0
-	for _, b := range []byte{2, 4, 8} {
-		if flags&b != 0 {
-			modes++
-		}
-	}
-	if modes > 1 {
-		return fmt.Errorf("bsp: conflicting luma modes")
-	}
-	return nil
 }
 
 // bspBlock is a decoded filled block of error-split luma.

@@ -8,7 +8,6 @@ func Encoder(mode babe.Mode) *babe.Encoder {
 	e := babe.NewEncoder()
 	e.Mode = mode
 	if mode == babe.ModeSplit {
-		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		e.TextNN, e.Blend = true, true
 	}
 	e.BTCLeaves, e.BTCFine, e.Fast = true, true, true

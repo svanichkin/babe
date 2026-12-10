@@ -154,7 +154,6 @@ type split struct {
 func splitCoders() (*babe.Encoder, *babe.Decoder) {
 	e, d := babe.NewEncoder(), babe.NewDecoder()
 	e.Mode = babe.ModeSplit
-	e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 	e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
 	e.NoScreen = true // a camera's frames
 	return e, d

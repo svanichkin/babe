@@ -163,19 +163,3 @@ type symCoder struct {
 	e *ctxEncoder
 	d *ctxDecoder
 }
-
-// upscaleTap maps pixel p of an n-pixel side to the two low-resolution cells
-// that bilinear interpolation blends, with the weight of the second in units
-// of 1/(2f). Cell centres sit at (i+1/2)f; positions beyond the outer centres
-// are clamped, so the block never reads its neighbours.
-func upscaleTap(p, f, low int) (int, int, int) {
-	t := 2*p + 1 - f
-	if t < 0 {
-		return 0, 0, 0
-	}
-	i0, w := t/(2*f), t%(2*f)
-	if i0 >= low-1 {
-		return low - 1, low - 1, 0
-	}
-	return i0, i0 + 1, w
-}

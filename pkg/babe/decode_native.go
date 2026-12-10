@@ -9,7 +9,7 @@ import "image"
 // Decode's RGBA, so that whoever shows it lets the GPU convert it (Core
 // Video, Metal) and the decoder skips its last pass; else the *image.RGBA.
 // Planes: the block mode's blocks (lossy), split's BSP1
-// without curves or exact cell colours, text cells. RGBA: lossless (8-bit
+// without exact cell colours, text cells. RGBA: lossless (8-bit
 // YCbCr does not keep RGB), BSP1 with RGB
 // drawn over it, the older formats. Either is the Decoder's own, valid
 // until its next Decode.

@@ -49,25 +49,19 @@ func TestBTCGeometryAgainstBilinear(t *testing.T) {
 	}
 }
 
-func TestCurvePipelineReuse(t *testing.T) {
+func TestSplitParallelReuse(t *testing.T) {
 	makeEncoder := func(parallel bool) *Encoder {
 		e := NewEncoder()
 		e.Parallel = parallel
 		e.Mode = ModeSplit
-		e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 		e.BTCLeaves, e.BTCFine, e.Fast, e.FilmGrain = true, true, true, true
-		e.MinSide, e.Curves, e.curveMin, e.curveCalm, e.curveBudget = 4, 4, 8, 60, 100
+		e.MinSide = 4
 		return e
 	}
 	parallel := makeEncoder(true)
 	d := NewDecoder()
-	for i, w := range []int{64, 130, 63, 192, 64} {
+	for _, w := range []int{64, 130, 63, 192, 64} {
 		serial := makeEncoder(false)
-		serial.CurveLuma, parallel.CurveLuma = i%2 != 0, i%2 != 0
-		serial.CurveLost, parallel.CurveLost = 0, 0
-		if i == 3 {
-			serial.CurveLost, parallel.CurveLost = 2, 2
-		}
 		img := splitTestImage(w, w/2+7)
 		for _, bw := range []bool{false, true} {
 			want, err := serial.Encode(img, 20, bw)
@@ -80,7 +74,7 @@ func TestCurvePipelineReuse(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(want, got) {
-				t.Fatalf("w%d bw%v: search or reused base changed stream", w, bw)
+				t.Fatalf("w%d bw%v: parallel or reused encoder changed stream", w, bw)
 			}
 			d.Parallel = false
 			a, err := d.Decode(want, false)

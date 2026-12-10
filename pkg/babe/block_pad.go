@@ -15,7 +15,7 @@ const padMagic = "BBP1"
 
 // padded is whether encodePadded codes a picture of w x h at quality q.
 func (e *Encoder) padded(w, h, q int) bool {
-	return e.Mode == ModeBlock && !e.Hybrid && q != 100 && e.TextCellScale == 0 && (w%4 != 0 || h%4 != 0)
+	return e.Mode == ModeBlock && !e.Hybrid && q != 100 && (w%4 != 0 || h%4 != 0)
 }
 
 func (e *Encoder) encodePadded(img image.Image, q int, bw bool) ([]byte, error) {

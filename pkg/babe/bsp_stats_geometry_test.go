@@ -15,7 +15,6 @@ func TestBSPKeptPlanAndDirectCodingDecode(t *testing.T) {
 				bspParallelPlan = kept
 				e := NewEncoder()
 				e.Mode = ModeSplit
-				e.LumaSplit, e.ChromaSplit, e.JointSplit = true, true, true
 				data, err := e.Encode(img, q, false)
 				if err != nil {
 					t.Fatal(err)
@@ -37,7 +36,7 @@ func TestBSPKeptPlanAndDirectCodingDecode(t *testing.T) {
 func TestBSPRectStatsMatchPixels(t *testing.T) {
 	for _, dims := range [][2]int{{64, 64}, {63, 49}, {17, 1}, {1, 17}} {
 		w, h := dims[0], dims[1]
-		c := newBSPCoder(&symCoder{}, newBSPChannel(w, h, 16, 16, nil), 0, h, bspSplit)
+		c := newBSPCoder(&symCoder{}, newBSPChannel(w, h, 16, 16, nil), 0, h)
 		c.src, c.smooth = make([]byte, w*h), make([]byte, w*h)
 		for i := range c.src {
 			c.src[i], c.smooth[i] = byte(i*73+i/11), byte(i*19+i/7)

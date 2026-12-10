@@ -16,8 +16,6 @@ const (
 	statLuma
 	statChroma
 	statTexture
-	statCurveGeo
-	statCurveCol
 	statGlyphMask
 	statCells
 	statGlyphVal
@@ -32,11 +30,6 @@ const (
 	statCopyMV
 	statCopyOff
 	statCopyUse
-	statPtsShift
-	statPtsKeep
-	statPtsIdx
-	statPtsView
-	statPtsCarve
 	statChatSame
 	statChatNear
 	statChatPal
@@ -51,8 +44,6 @@ var statNames = [statKinds]string{
 	"tree: luma values",
 	"tree: chroma values",
 	"tree: textured leaves: flags",
-	"curves: geometry",
-	"curves: colours",
 	"glyphs: masks (context-coded)",
 	"glyphs: cell map",
 	"glyphs: first values (predicted)",
@@ -67,11 +58,6 @@ var statNames = [statKinds]string{
 	"video: the tiles' lists of shifts",
 	"video: copies' luma offsets",
 	"video: copies' choice of shift",
-	"pts: shifts",
-	"pts: kept / a view / new flags",
-	"pts: views' indices",
-	"pts: new views (JPEG)",
-	"pts: joined points' 8x8s dropped",
 	"chat colours: as the one before",
 	"chat colours: as above or left",
 	"chat colours: the palette (flag, index)",
