@@ -256,3 +256,30 @@ func TestDamageSplitBands(t *testing.T) {
 		}
 	}
 }
+
+// TestDamageCtxRange decodes a context range stream changed at every
+// byte to every value, cut, and into the wrong length.
+func TestDamageCtxRange(t *testing.T) {
+	src := make([]byte, 300)
+	for i := range src {
+		src[i] = byte(i * i % 7 * (i % 3) * 40) // the four contexts
+	}
+	data := encodeCtxRange(nil, src, ctxRangeCounts(src))
+	out := make([]byte, len(src))
+	if err := decodeCtxRangeInto(out, data); err != nil || !bytes.Equal(out, src) {
+		t.Fatalf("intact: %v", err)
+	}
+	if decodeCtxRangeInto(make([]byte, len(src)+40), data) == nil || decodeCtxRangeInto(out[:len(src)-40], data) == nil {
+		t.Fatal("a wrong length accepted")
+	}
+	for n := range data {
+		decodeCtxRangeInto(out, data[:n])
+	}
+	for i := range data {
+		bad := bytes.Clone(data)
+		for v := range 256 {
+			bad[i] = byte(v)
+			decodeCtxRangeInto(out, bad)
+		}
+	}
+}

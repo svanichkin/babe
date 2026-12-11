@@ -124,23 +124,6 @@ func (s *signedModel) encode(e *ctxEncoder, v int) {
 	}
 }
 
-// cost is what encode(v) costs, in 1/256 bits.
-func (s *signedModel) cost(v int) int {
-	c := bitCost(&s.zero, b2u(v == 0))
-	if v == 0 {
-		return c
-	}
-	c += bitCost(&s.sign, b2u(v < 0))
-	a := absInt(v) - 1
-	for i := 0; i < 15; i++ {
-		c += bitCost(&s.unary[i], b2u(a == i))
-		if a == i {
-			return c
-		}
-	}
-	return c + 8*256
-}
-
 func (s *signedModel) decode(d *ctxDecoder) int {
 	if d.decode(&s.zero) == 1 {
 		return 0

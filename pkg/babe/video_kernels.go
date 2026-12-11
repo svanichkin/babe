@@ -101,26 +101,12 @@ func tableRect(sat *[65 * 65]uint32, tx, ty, x, y, w, h int) uint32 {
 }
 
 // blockSAD is the sum of |src - ref moved by (dx, dy)| over the block (bx,
-// by, bw, bh), every rowStep-th row from its first, whole rows (the edge's
-// pixel outside the plane).
+// by, bw, bh: within a tile, at most 64 x 64), every rowStep-th row from
+// its first, whole rows (the edge's pixel outside the plane).
 func blockSAD(src, ref []byte, W, H, bx, by, bw, bh, dx, dy, rowStep int) int {
 	rows := (bh + rowStep - 1) / rowStep
-	if bw%16 == 0 && bw <= 64 && bx+dx >= 0 && bx+dx+bw <= W && by+dy >= 0 && by+dy+(rows-1)*rowStep < H {
+	if bw%16 == 0 && bx+dx >= 0 && bx+dx+bw <= W && by+dy >= 0 && by+dy+(rows-1)*rowStep < H {
 		return sadRows(src[by*W+bx:], ref[(by+dy)*W+bx+dx:], W*rowStep, bw, rows)
-	}
-	if bw > 64 || rows > 64 {
-		s := 0
-		for y := 0; y < bh; y += rowStep {
-			row := src[(by+y)*W+bx:]
-			for x := range bw {
-				d := int(row[x]) - int(refAt(ref, W, H, bx+x+dx, by+y+dy))
-				if d < 0 {
-					d = -d
-				}
-				s += d
-			}
-		}
-		return s
 	}
 	// At the plane's edge, or not of whole 16s: the rows made whole first
 	// (the edge's pixel outside the plane), the 16s by the kernel, the rest

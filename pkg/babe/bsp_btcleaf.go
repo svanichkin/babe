@@ -59,9 +59,6 @@ func (m *texMask) orBits(t int, v uint64, n int) {
 	}
 }
 
-// bspBTCCtx2 codes textured leaf masks in the richer contexts (btcMask2).
-const bspBTCCtx2 = true
-
 // btcStepClass is the class of a level step for btcMask2Init: 1-4, 5-8,
 // 9-16, more.
 func btcStepClass(step int) int {
@@ -387,19 +384,6 @@ func (c *bspCoder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
 	for j := 0; j < gy; j++ {
 		for i := 0; i < gx; i++ {
 			t := j*gx + i
-			if !bspBTCCtx2 {
-				left, top := 2, 2
-				if i > 0 {
-					left = int(mask.get(t - 1))
-				}
-				if j > 0 {
-					top = int(mask.get(t - gx))
-				}
-				if c.sc.bit(&c.m.btcMask[left*3+top], uint32(f.mask.get(t))) != 0 {
-					mask.set(t)
-				}
-				continue
-			}
 			at := func(di, dj int) int {
 				ii, jj := i+di, j+dj
 				if ii >= 0 && jj >= 0 && ii < gx {

@@ -292,3 +292,34 @@ func TestBlockRhombiEdge(t *testing.T) {
 		}
 	}
 }
+
+// TestTextBoxScale checks the text mode's box scaling against plain means
+// at every column width (1-6 source pixels a pixel) and a ragged one.
+func TestTextBoxScale(t *testing.T) {
+	var e TextVideoEncoder
+	for _, d := range [][2]int{{10, 10}, {20, 10}, {30, 12}, {40, 10}, {50, 10}, {60, 10}, {37, 11}} {
+		srcW, srcH, w, h := d[0], 2*d[1], 10, d[1]
+		src := make([]byte, srcW*srcH*3)
+		for i := range src {
+			src[i] = byte(i * 37 % 251)
+		}
+		out := e.boxScale(src, srcW, w, h, w, h, srcH, 0, 0)
+		for y := range h {
+			y0, y1 := y*srcH/h, max(y*srcH/h+1, (y+1)*srcH/h)
+			for x := range w {
+				x0, x1 := x*srcW/w, max(x*srcW/w+1, min(srcW, (x+1)*srcW/w))
+				for c := range 3 {
+					s, n := 0, (x1-x0)*(y1-y0)
+					for yy := y0; yy < y1; yy++ {
+						for xx := x0; xx < x1; xx++ {
+							s += int(src[(yy*srcW+xx)*3+c])
+						}
+					}
+					if want := byte((s + n/2) / n); out[(y*w+x)*3+c] != want {
+						t.Fatalf("%v (%d,%d) %d: %d, want %d", d, x, y, c, out[(y*w+x)*3+c], want)
+					}
+				}
+			}
+		}
+	}
+}

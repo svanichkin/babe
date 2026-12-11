@@ -76,11 +76,9 @@ func (e *TextVideoEncoder) boxTargets(bx []int, ny int) []boxTarget {
 	return t.tab
 }
 
-// boxCols sets each pixel of a row to the mean of its sums (boxTarget).
+// boxCols sets each pixel of a row to the mean of its sums (boxTarget; a
+// row has pixels).
 func boxCols(out []byte, sum []uint16, tab []boxTarget) {
-	if len(tab) == 0 {
-		return
-	}
 	t := tab[len(tab)-1]
 	_ = out[len(tab)*3-1]
 	_ = sum[t.off+3*t.c-1]

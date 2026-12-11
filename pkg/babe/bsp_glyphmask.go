@@ -32,25 +32,15 @@ func newGlyphMaskModel() *glyphMaskModel {
 	return gm
 }
 
-// code codes (or decodes) the mask of nbits bits, raster order, first
-// highest.
+// code codes (or decodes) the mask of nbits bits (a two-tone block of 2,
+// 4 or 8: validHybBlocks), raster order, first highest.
 func (gm *glyphMaskModel) code(sc *symCoder, mask uint64, nbits int) uint64 {
-	g, gi := 0, 0
+	g, gi := 8, 2
 	switch nbits {
 	case 4:
 		g, gi = 2, 0
 	case 16:
 		g, gi = 4, 1
-	case 64:
-		g, gi = 8, 2
-	default:
-		var v uint64
-		for k := nbits; k > 0; {
-			c := min(16, k)
-			v = v<<c | uint64(sc.direct(uint32(mask>>(k-c)&(1<<c-1)), c))
-			k -= c
-		}
-		return v
 	}
 	var bitsAt [64]uint32
 	var out uint64

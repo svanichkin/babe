@@ -243,8 +243,8 @@ type bspModels struct {
 	btcLeaf  [3]bitModel // two-tone leaf, by size class
 	btcShift [1]bitModel // textured leaf: log2 cell side
 	btcD     uintModel   // textured leaf: half difference in steps - 1
-	btcMask  [9]bitModel // two-tone leaf: mask bit by left and top bits
-	// Textured leaf mask bits (bspBTCCtx2) by the cell side and the left,
+	btcMask  [9]bitModel // retired (the masks: btcMask2); kept in place for the trained priors
+	// Textured leaf mask bits (btcMask2) by the cell side and the left,
 	// top, top-left and top-right cells (0, 1; 2: none), outside the mask
 	// from the coded pixels there against the leaf's level. Last: the
 	// priors index the models before them.
@@ -983,28 +983,22 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool) (*image.RGBA, error)
 		}
 	})
 	out := d.guidedChromaOut(pix, stride, w, h)
-	if out != nil && d.bspChans[0].cells != nil {
+	if d.bspChans[0].cells != nil {
 		// The block cells' chroma is coded per pixel: as decoded.
 		keepCellChroma(out, d.chromaPlane(1), d.chromaPlane(2), d.bspChans[0].cells, w, h)
 	}
-	if out != nil {
-		if d.yccWanted {
-			// DecodeNative: the luma plane and the filtered chroma (its rows
-			// Cb then Cr, 2w a row).
-			d.setYCCCells(d.bspChans[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], 2*w, w, h)
-			return d.dst, nil
-		}
-		// RGB straight from the luma plane and the filtered chroma.
-		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				ycc2rgba(d.bspChans[0].rec[y*w:(y+1)*w], out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w], pix[y*stride:y*stride+w*4])
-			}
-		})
-	} else {
-		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
-			ycbcrToRGB(pix, stride, w, y0, y1, color)
-		})
+	if d.yccWanted {
+		// DecodeNative: the luma plane and the filtered chroma (its rows
+		// Cb then Cr, 2w a row).
+		d.setYCCCells(d.bspChans[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], 2*w, w, h)
+		return d.dst, nil
 	}
+	// RGB straight from the luma plane and the filtered chroma.
+	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			ycc2rgba(d.bspChans[0].rec[y*w:(y+1)*w], out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w], pix[y*stride:y*stride+w*4])
+		}
+	})
 	d.pasteCCRGB(pix, stride, w, h)
 	return d.dst, nil
 }

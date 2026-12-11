@@ -596,3 +596,19 @@ func decodeChannelToPix(data []byte, imgW, imgH int, pix []byte, strideBytes int
 	}
 	return nil
 }
+
+// ycbcrToRGB converts rows yStart-yEnd of pix in place: Y, Cb, Cr to RGB,
+// or without colour Y to grey.
+func ycbcrToRGB(pix []byte, stride, imgW int, yStart, yEnd int, color bool) {
+	for y := yStart; y < yEnd; y++ {
+		row := pix[y*stride : y*stride+imgW*4]
+		for x := 0; x < imgW; x++ {
+			p := row[x*4 : x*4+4 : x*4+4]
+			if color {
+				p[0], p[1], p[2], p[3] = ycbcrPixel(p[0], p[1], p[2])
+			} else {
+				p[1], p[2], p[3] = p[0], p[0], 255
+			}
+		}
+	}
+}
