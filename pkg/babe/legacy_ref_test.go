@@ -24,7 +24,8 @@ func boxSmooth3(plane []byte, w, h int, out []byte) {
 }
 
 func encodeBlockPlane(plane []uint8, stride, height, x0, y0, bw, bh, quantStep int, pw *bitWriter) (uint8, uint8, bool, error) {
-	fg, bg, pattern, bits, err := encodeBlockBits(plane, stride, height, x0, y0, bw, bh, quantStep)
+	fg, bg, pattern, bits := encodeBlockBits(plane, stride, height, x0, y0, bw, bh, quantStep)
+	var err error
 	if pattern {
 		writePatternComposite(pw, bits, bw, bh)
 	}

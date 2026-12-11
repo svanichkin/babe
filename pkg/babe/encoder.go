@@ -1,7 +1,6 @@
 package babe
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/binary"
 	"fmt"
@@ -81,7 +80,6 @@ type Encoder struct {
 	losslessRGB *image.RGBA
 
 	raw  bytes.Buffer
-	bw   *bufio.Writer
 	comp []byte
 
 	ch [3]encoderChannelScratch
@@ -104,7 +102,6 @@ type Encoder struct {
 func NewEncoder() *Encoder {
 	e := &Encoder{}
 	e.Parallel = true
-	e.bw = bufio.NewWriter(&e.raw)
 	return e
 }
 
@@ -121,20 +118,18 @@ func (e *Encoder) ensurePlanes(w, h int) {
 	e.crPlane = e.crPlane[:n]
 }
 
-func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH int, useMacro bool, scratch *encoderChannelScratch) (uint32, []byte, []byte, []byte, []uint8, []uint8, error) {
-	if !scratch.recordCells {
-		return e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
+func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH int, scratch *encoderChannelScratch) (uint32, []byte, []byte, []byte, []uint8, []uint8) {
+	n, sz, ty, pat, fg, bg := e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, scratch)
+	if scratch.recordCells {
+		// The blocks and masks kept (the chat mode: block_chat.go); the
+		// streams are the coder's own, so they walk.
+		l := palLayout{w4, h4, fullW, fullH, macroBlock, smallBlock, scratch.merge}
+		scratch.cells, _ = layoutCells(l, sz, ty, pat, nil)
 	}
-	n, sz, ty, pat, fg, bg, err := e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
-	l := palLayout{w4, h4, fullW, fullH, macroBlock, smallBlock, scratch.merge}
-	if err == nil && scratch.recordCells {
-		// The blocks and masks kept (the chat mode: block_chat.go).
-		scratch.cells, err = layoutCells(l, sz, ty, pat, nil)
-	}
-	return n, sz, ty, pat, fg, bg, err
+	return n, sz, ty, pat, fg, bg
 }
 
-func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH int, useMacro bool, scratch *encoderChannelScratch) (uint32, []byte, []byte, []byte, []uint8, []uint8, error) {
+func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH int, scratch *encoderChannelScratch) (uint32, []byte, []byte, []byte, []uint8, []uint8) {
 	step := scratch.quantStep
 	// macro-block decision bits (only for main fullW x fullH area)
 	// Precompute an upper bound on the total block count so we can
@@ -217,7 +212,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	height := h4
 	spread := channelMacroSpread(stride, height)
 
-	if useMacro && smallBlock == 1 && macroBlock == 2 {
+	if macroBlock == 2 { // small blocks of 1
 		if scratch.merge {
 			sizeW.writeBit(false) // never merged at 2x2 macroblocks
 		}
@@ -309,7 +304,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 		typeW.flush()
 		patternW.flush()
 
-		return blockCount, scratch.sizeBuf.Bytes(), scratch.typeBuf.Bytes(), scratch.patternBuf.Bytes(), scratch.fgVals, scratch.bgVals, nil
+		return blockCount, scratch.sizeBuf.Bytes(), scratch.typeBuf.Bytes(), scratch.patternBuf.Bytes(), scratch.fgVals, scratch.bgVals
 	}
 
 	// 2x2 small blocks without a lambda take the quick path (scratch.quad).
@@ -317,25 +312,21 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	// 4x4 and 8x8 blocks the same way (scratch.square), when nothing
 	// reshapes their masks.
 	// The 4x4 and 8x8 blocks' sums and extremes, once (scratch.pyramid).
-	pyr := macroBlock == 4 || macroBlock == 8
-	if pyr {
-		scratch.pyramid(plane, stride, w4, h4, macroBlock)
-		if scratch.levels != nil {
-			b := &scratch.pyr[macroBlock/4]
-			blockLevels(b.sum, macroBlock*macroBlock, step, scratch.levels)
-			step = quantTabBase
-			if scratch.levels == &quantTabs[1] {
-				step++
-			}
-			scratch.quantStep = step
+	// Macroblocks of 4 or 8 (2 took the path above): their sums and
+	// extremes once (scratch.pyramid).
+	scratch.pyramid(plane, stride, w4, h4, macroBlock)
+	if scratch.levels != nil {
+		b := &scratch.pyr[macroBlock/4]
+		blockLevels(b.sum, macroBlock*macroBlock, step, scratch.levels)
+		step = quantTabBase
+		if scratch.levels == &quantTabs[1] {
+			step++
 		}
+		scratch.quantStep = step
 	}
 	// Merging (block_merge.go): the macroblocks planned first, then coded
 	// from the plan, the merged ones skipped.
-	planned := scratch.merge && pyr && useMacro
-	if scratch.merge && !planned {
-		sizeW.writeBit(false)
-	}
+	planned := scratch.merge
 	if planned {
 		scratch.planMerge(plane, stride, fullW, fullH, macroBlock, spread, &sizeW)
 	}
@@ -369,32 +360,17 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 				// Split: as below.
 			}
 			var useBig bool
-			switch {
-			case planned:
-			case !useMacro:
-			case pyr:
-				// canUseBigBlockChannel from the pyramid
+			if !planned {
+				// Whole when its spread fits (from the pyramid).
 				sp := blockSpread(spread, mx, my)
 				_, lo, hi := scratch.pyr[macroBlock/4].at(mx, my, macroBlock)
 				useBig = sp > 255 || sp > 0 && int32(hi)-int32(lo) < sp
-			default:
-				useBig = canUseBigBlockChannel(plane, stride, height, mx, my, blockSpread(spread, mx, my))
-			}
-			if !planned {
 				sizeW.writeBit(useBig)
 			}
 			if useBig {
 				var fg, bg uint8
 				var isPattern bool
-				var err error
-				if macroBlock == 4 || macroBlock == 8 {
-					fg, bg, isPattern = scratch.square(plane, stride, mx, my, macroBlock, &patternW)
-				} else {
-					fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, macroBlock, macroBlock, &patternW)
-				}
-				if err != nil {
-					return 0, nil, nil, nil, nil, nil, err
-				}
+				fg, bg, isPattern = scratch.square(plane, stride, mx, my, macroBlock, &patternW)
 				scratch.fgVals = append(scratch.fgVals, fg)
 				if isPattern {
 					scratch.bgVals = append(scratch.bgVals, bg)
@@ -427,14 +403,10 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 						}
 						var fg, bg uint8
 						var isPattern bool
-						var err error
 						if smallBlock == 4 {
 							fg, bg, isPattern = scratch.square(plane, stride, xx, yy, 4, pw)
 						} else {
-							fg, bg, isPattern, err = scratch.block(plane, stride, height, xx, yy, smallBlock, smallBlock, pw)
-						}
-						if err != nil {
-							return 0, nil, nil, nil, nil, nil, err
+							fg, bg, isPattern = scratch.block(plane, stride, height, xx, yy, smallBlock, smallBlock, pw)
 						}
 						scratch.fgVals = append(scratch.fgVals, fg)
 						if isPattern {
@@ -467,14 +439,10 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 			}
 			var fg, bg uint8
 			var isPattern bool
-			var err error
 			if smallBlock == 4 {
 				fg, bg, isPattern = scratch.square(plane, stride, mx, my, 4, pw)
 			} else {
-				fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
-			}
-			if err != nil {
-				return 0, nil, nil, nil, nil, nil, err
+				fg, bg, isPattern = scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
 			}
 			scratch.fgVals = append(scratch.fgVals, fg)
 			if isPattern {
@@ -503,14 +471,10 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 			}
 			var fg, bg uint8
 			var isPattern bool
-			var err error
 			if smallBlock == 4 {
 				fg, bg, isPattern = scratch.square(plane, stride, mx, my, 4, pw)
 			} else {
-				fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
-			}
-			if err != nil {
-				return 0, nil, nil, nil, nil, nil, err
+				fg, bg, isPattern = scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
 			}
 			scratch.fgVals = append(scratch.fgVals, fg)
 			if isPattern {
@@ -525,7 +489,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	typeW.flush()
 	patternW.flush()
 
-	return blockCount, scratch.sizeBuf.Bytes(), scratch.typeBuf.Bytes(), scratch.patternBuf.Bytes(), scratch.fgVals, scratch.bgVals, nil
+	return blockCount, scratch.sizeBuf.Bytes(), scratch.typeBuf.Bytes(), scratch.patternBuf.Bytes(), scratch.fgVals, scratch.bgVals
 }
 
 // channelMacroSpread is the level spread below which a macroblock is coded whole.
@@ -553,6 +517,9 @@ func channelMacroSpread(stride, height int) int32 {
 // coded without an allocation each): copy it to keep it longer.
 func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, error) {
 	b := img.Bounds()
+	if err := checkImageSize(b.Dx(), b.Dy()); err != nil {
+		return nil, err // an empty picture (the text mode's cells had none)
+	}
 	switch {
 	case e.Mode == ModeText:
 		// text cells, the quality over their scales (TextScale).
@@ -701,42 +668,20 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	}
 
 	e.raw.Reset()
-	e.bw.Reset(&e.raw)
 
 	w4 := (w / smallBlock) * smallBlock
 	h4 := (h / smallBlock) * smallBlock
-	if w4 == 0 || h4 == 0 {
-		return nil, fmt.Errorf("image too small for %dx%d blocks: %dx%d", smallBlock, smallBlock, w, h)
-	}
+	// (Never 0: sides not a multiple of 4 take small blocks of 1.)
 	fullW := (w4 / macroBlock) * macroBlock
 	fullH := (h4 / macroBlock) * macroBlock
 
-	if macroBlock < smallBlock || macroBlock%smallBlock != 0 {
-		return nil, fmt.Errorf("macroBlock (%d) must be >= smallBlock (%d) and a multiple of it",
-			macroBlock, smallBlock)
-	}
-	useMacro := macroBlock > smallBlock
-
 	// --- Write header ---
-	if _, err := e.bw.WriteString(codec); err != nil {
-		return nil, err
-	}
-	if err := writeU16BE(e.bw, uint16(smallBlock)); err != nil {
-		return nil, err
-	}
-	if err := writeU16BE(e.bw, uint16(macroBlock)); err != nil {
-		return nil, err
-	}
-	// channels mask: which Y/Cb/Cr planes are stored.
-	if err := e.bw.WriteByte(channelsMask); err != nil {
-		return nil, err
-	}
-	if err := writeU32BE(e.bw, uint32(w)); err != nil {
-		return nil, err
-	}
-	if err := writeU32BE(e.bw, uint32(h)); err != nil {
-		return nil, err
-	}
+	e.raw.WriteString(codec)
+	writeU16BE(&e.raw, uint16(smallBlock))
+	writeU16BE(&e.raw, uint16(macroBlock))
+	e.raw.WriteByte(channelsMask) // which Y/Cb/Cr planes are stored
+	writeU32BE(&e.raw, uint32(w))
+	writeU32BE(&e.raw, uint32(h))
 
 	var channels [3]encodeChannelSpec
 	chCount := 1
@@ -747,119 +692,38 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		chCount = 3
 	}
 
+	// The channels coded (in parallel: each its own scratch), then written
+	// in order: the block count and the five streams.
+	var results [3]encodeChannelResult
 	if e.Parallel {
-		// Encode channels in parallel; scratch is per-channel so it's safe to reuse.
-		var results [3]encodeChannelResult
 		var wg sync.WaitGroup
 		for i := 0; i < chCount; i++ {
 			wg.Add(1)
 			ch := channels[i]
-			go encodeChannelWorker(e, &results[i], ch.plane, w, w4, h4, fullW, fullH, useMacro, &e.ch[ch.id], &wg)
+			go encodeChannelWorker(e, &results[i], ch.plane, w, w4, h4, fullW, fullH, &e.ch[ch.id], &wg)
 		}
 		wg.Wait()
-
-		for i := 0; i < chCount; i++ {
-			res := results[i]
-			if res.err != nil {
-				return nil, res.err
-			}
-
-			// number of blocks for this channel
-			if err := writeU32BE(e.bw, res.blockCount); err != nil {
-				return nil, err
-			}
-			// write size stream for this channel
-			if err := writeU32BE(e.bw, uint32(len(res.sizeBytes))); err != nil {
-				return nil, err
-			}
-			if _, err := e.bw.Write(res.sizeBytes); err != nil {
-				return nil, err
-			}
-			// write type stream for this channel
-			if err := writeU32BE(e.bw, uint32(len(res.typeBytes))); err != nil {
-				return nil, err
-			}
-			if _, err := e.bw.Write(res.typeBytes); err != nil {
-				return nil, err
-			}
-			// write pattern stream for this channel
-			if err := writeU32BE(e.bw, uint32(len(res.patternBytes))); err != nil {
-				return nil, err
-			}
-			if _, err := e.bw.Write(res.patternBytes); err != nil {
-				return nil, err
-			}
-
-			if e.chatExt && channels[i].id == chY {
-				res.fgVals, res.bgVals = nil, nil // the chat mode's: given apart
-			}
-			if err := writeU32BE(e.bw, uint32(len(res.fgVals))); err != nil {
-				return nil, err
-			}
-			if err := writeDeltaPackedBytes(e.bw, res.fgVals); err != nil {
-				return nil, err
-			}
-
-			if err := writeU32BE(e.bw, uint32(len(res.bgVals))); err != nil {
-				return nil, err
-			}
-			if err := writeDeltaPackedBytes(e.bw, res.bgVals); err != nil {
-				return nil, err
-			}
-		}
 	} else {
-		// Encode channels sequentially (no additional goroutines).
 		for i := 0; i < chCount; i++ {
 			ch := channels[i]
-			scratch := &e.ch[ch.id]
-			blockCount, sizeBytes, typeBytes, patternBytes, fgVals, bgVals, err := e.encodeChannelReuse(ch.plane, w, w4, h4, fullW, fullH, useMacro, scratch)
-			if err != nil {
-				return nil, err
-			}
-
-			if err := writeU32BE(e.bw, blockCount); err != nil {
-				return nil, err
-			}
-			if err := writeU32BE(e.bw, uint32(len(sizeBytes))); err != nil {
-				return nil, err
-			}
-			if _, err := e.bw.Write(sizeBytes); err != nil {
-				return nil, err
-			}
-			if err := writeU32BE(e.bw, uint32(len(typeBytes))); err != nil {
-				return nil, err
-			}
-			if _, err := e.bw.Write(typeBytes); err != nil {
-				return nil, err
-			}
-			if err := writeU32BE(e.bw, uint32(len(patternBytes))); err != nil {
-				return nil, err
-			}
-			if _, err := e.bw.Write(patternBytes); err != nil {
-				return nil, err
-			}
-
-			if e.chatExt && ch.id == chY {
-				fgVals, bgVals = nil, nil // the chat mode's: given apart
-			}
-			if err := writeU32BE(e.bw, uint32(len(fgVals))); err != nil {
-				return nil, err
-			}
-			if err := writeDeltaPackedBytes(e.bw, fgVals); err != nil {
-				return nil, err
-			}
-
-			if err := writeU32BE(e.bw, uint32(len(bgVals))); err != nil {
-				return nil, err
-			}
-			if err := writeDeltaPackedBytes(e.bw, bgVals); err != nil {
-				return nil, err
-			}
+			r := &results[i]
+			r.blockCount, r.sizeBytes, r.typeBytes, r.patternBytes, r.fgVals, r.bgVals = e.encodeChannelReuse(ch.plane, w, w4, h4, fullW, fullH, &e.ch[ch.id])
 		}
 	}
-
-	if err := e.bw.Flush(); err != nil {
-		return nil, err
+	for i := 0; i < chCount; i++ {
+		res := results[i]
+		writeU32BE(&e.raw, res.blockCount)
+		for _, st := range [][]byte{res.sizeBytes, res.typeBytes, res.patternBytes} {
+			writeU32BE(&e.raw, uint32(len(st)))
+			e.raw.Write(st)
+		}
+		if e.chatExt && channels[i].id == chY {
+			res.fgVals, res.bgVals = nil, nil // the chat mode's: given apart
+		}
+		writeU32BE(&e.raw, uint32(len(res.fgVals)))
+		writeDeltaPackedBytes(&e.raw, res.fgVals)
+		writeU32BE(&e.raw, uint32(len(res.bgVals)))
+		writeDeltaPackedBytes(&e.raw, res.bgVals)
 	}
 
 	raw := e.raw.Bytes()

@@ -763,66 +763,6 @@ func blockSpread(spread int32, x, y int) int32 {
 	return whole
 }
 
-// canUseBigBlockChannel reports whether a macroblock's spread fits its threshold.
-func canUseBigBlockChannel(plane []uint8, stride, height, x0, y0 int, spread int32) bool {
-	if spread <= 0 {
-		return false
-	}
-	if stride <= 0 || height <= 0 || x0 < 0 || y0 < 0 || macroBlock <= 0 {
-		return false
-	}
-	if x0+macroBlock > stride || y0+macroBlock > height {
-		return false
-	}
-
-	if macroBlock == 2 {
-		idx0 := y0*stride + x0
-		idx1 := idx0 + stride
-
-		v0 := plane[idx0]
-		v1 := plane[idx0+1]
-		v2 := plane[idx1]
-		v3 := plane[idx1+1]
-
-		minV := v0
-		maxV := v0
-		if v1 < minV {
-			minV = v1
-		} else if v1 > maxV {
-			maxV = v1
-		}
-		if v2 < minV {
-			minV = v2
-		} else if v2 > maxV {
-			maxV = v2
-		}
-		if v3 < minV {
-			minV = v3
-		} else if v3 > maxV {
-			maxV = v3
-		}
-		return int32(maxV)-int32(minV) < spread
-	}
-
-	if spread > 255 {
-		return true // no byte range can reach it
-	}
-	// Branch-free row extremes; the early exit only needs row granularity.
-	minV := plane[y0*stride+x0]
-	maxV := minV
-	for yy := 0; yy < macroBlock; yy++ {
-		row := plane[(y0+yy)*stride+x0 : (y0+yy)*stride+x0+macroBlock]
-		for _, v := range row {
-			minV = min(minV, v)
-			maxV = max(maxV, v)
-		}
-		if int32(maxV)-int32(minV) >= spread {
-			return false
-		}
-	}
-	return true
-}
-
 // encodeBlockPlane encodes a single block for one planar channel:
 // - computes a mean-based threshold
 // - computes FG/BG levels
@@ -879,29 +819,13 @@ func writePatternComposite(pw *bitWriter, bits uint64, bw, bh int) {
 
 // encodeBlockBits returns a block's levels and, for a two-tone block, its
 // raster-order pattern: pixel (x,y) is bit bw*bh-1-(y*bw+x).
-func encodeBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, quantStep int) (uint8, uint8, bool, uint64, error) {
+func encodeBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, quantStep int) (uint8, uint8, bool, uint64) {
 	total := bw * bh
-	if total <= 0 {
-		return 0, 0, false, 0, fmt.Errorf("invalid block size")
-	}
 
 	if bw == 1 && bh == 1 {
-		if x0 < 0 || y0 < 0 || x0 >= stride {
-			return 0, 0, false, 0, fmt.Errorf("encodeBlockPlane: index out of range")
-		}
 		idx := y0*stride + x0
-		if idx < 0 || idx >= len(plane) {
-			return 0, 0, false, 0, fmt.Errorf("encodeBlockPlane: index out of range")
-		}
 		v := quantizeLevel(plane[idx], quantStep)
-		return v, v, false, 0, nil
-	}
-
-	if x0 < 0 || y0 < 0 || bw <= 0 || bh <= 0 || stride <= 0 || height <= 0 || x0+bw > stride {
-		return 0, 0, false, 0, fmt.Errorf("encodeBlockPlane: index out of range")
-	}
-	if y0+bh > height {
-		return 0, 0, false, 0, fmt.Errorf("encodeBlockPlane: index out of range")
+		return v, v, false, 0
 	}
 
 	if bw == 2 && bh == 2 {
@@ -967,21 +891,18 @@ func encodeBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, quantStep in
 
 		if fgCnt == 0 || bgCnt == 0 {
 			v := quantizeLevel(avg, quantStep)
-			return v, v, false, 0, nil
+			return v, v, false, 0
 		}
 		fg := quantizeLevel(uint8(fgSum/uint64(fgCnt)), quantStep)
 		bg := quantizeLevel(uint8(bgSum/uint64(bgCnt)), quantStep)
 		if fg == bg {
-			return fg, bg, false, 0, nil
+			return fg, bg, false, 0
 		}
-		return fg, bg, true, bits, nil
+		return fg, bg, true, bits
 	}
 
 	// Read the block once into a small stack buffer.
 	var valsBuf [64]uint8
-	if total > len(valsBuf) {
-		return 0, 0, false, 0, fmt.Errorf("encodeBlockPlane: block too large")
-	}
 	vals := valsBuf[:total]
 
 	var sum uint64
@@ -1042,25 +963,25 @@ func encodeBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, quantStep in
 	}
 	if fgCnt == 0 || bgCnt == 0 {
 		v := quantizeLevel(avg, quantStep)
-		return v, v, false, 0, nil
+		return v, v, false, 0
 	}
 	fg := quantizeLevel(uint8(fgSum/uint64(fgCnt)), quantStep)
 	bg := quantizeLevel(uint8(bgSum/uint64(bgCnt)), quantStep)
 	if fg == bg {
-		return fg, bg, false, 0, nil
+		return fg, bg, false, 0
 	}
 
-	return fg, bg, true, bits, nil
+	return fg, bg, true, bits
 }
 
 // block encodes the block (x0, y0, bw, bh) of plane with the channel's
 // limits, writing its pattern bits to pw.
-func (s *encoderChannelScratch) block(plane []uint8, stride, height, x0, y0, bw, bh int, pw *bitWriter) (uint8, uint8, bool, error) {
-	fg, bg, pattern, bits, err := encodeChannelBlockBits(plane, stride, height, x0, y0, bw, bh, s.quantStep, s.solidThreshold)
+func (s *encoderChannelScratch) block(plane []uint8, stride, height, x0, y0, bw, bh int, pw *bitWriter) (uint8, uint8, bool) {
+	fg, bg, pattern, bits := encodeChannelBlockBits(plane, stride, height, x0, y0, bw, bh, s.quantStep, s.solidThreshold)
 	if pattern {
 		writePatternComposite(pw, bits, bw, bh)
 	}
-	return fg, bg, pattern, err
+	return fg, bg, pattern
 }
 
 // quad is block for a 2x2 block without a lambda (the small blocks of 4x4
@@ -1164,12 +1085,9 @@ func pyr2Go(r0, r1 []uint8, sum []uint16, lo, hi []uint8, from int) {
 
 // encodeChannelBlockBits codes a channel's block, a low-contrast one as its
 // quantized average, and returns its raster pattern bits.
-func encodeChannelBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, step int, solidThreshold int) (uint8, uint8, bool, uint64, error) {
+func encodeChannelBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, step int, solidThreshold int) (uint8, uint8, bool, uint64) {
 	if solidThreshold <= 0 {
 		return encodeBlockBits(plane, stride, height, x0, y0, bw, bh, step)
-	}
-	if x0 < 0 || y0 < 0 || bw <= 0 || bh <= 0 || stride <= 0 || height <= 0 || x0+bw > stride || y0+bh > height || (y0+bh-1)*stride+x0+bw > len(plane) {
-		return 0, 0, false, 0, fmt.Errorf("encodeChannelBlock: index out of range")
 	}
 	var sum int
 	minV, maxV := byte(255), byte(0)
@@ -1195,7 +1113,7 @@ func encodeChannelBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, step 
 		return encodeBlockBits(plane, stride, height, x0, y0, bw, bh, step)
 	}
 	v := quantizeLevel(uint8(sum/(bw*bh)), step)
-	return v, v, false, 0, nil
+	return v, v, false, 0
 }
 
 type encoderChannelScratch struct {
@@ -1284,19 +1202,11 @@ type encodeChannelResult struct {
 	patternBytes []byte
 	fgVals       []uint8
 	bgVals       []uint8
-	err          error
 }
 
-func encodeChannelWorker(e *Encoder, dst *encodeChannelResult, plane []uint8, stride, w4, h4, fullW, fullH int, useMacro bool, scratch *encoderChannelScratch, wg *sync.WaitGroup) {
+func encodeChannelWorker(e *Encoder, dst *encodeChannelResult, plane []uint8, stride, w4, h4, fullW, fullH int, scratch *encoderChannelScratch, wg *sync.WaitGroup) {
 	defer wg.Done()
-	blockCount, sizeBytes, typeBytes, patternBytes, fgVals, bgVals, err := e.encodeChannelReuse(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
-	dst.blockCount = blockCount
-	dst.sizeBytes = sizeBytes
-	dst.typeBytes = typeBytes
-	dst.patternBytes = patternBytes
-	dst.fgVals = fgVals
-	dst.bgVals = bgVals
-	dst.err = err
+	dst.blockCount, dst.sizeBytes, dst.typeBytes, dst.patternBytes, dst.fgVals, dst.bgVals = e.encodeChannelReuse(plane, stride, w4, h4, fullW, fullH, scratch)
 }
 
 // Encoder reuses large scratch buffers across Encode calls to reduce allocations.

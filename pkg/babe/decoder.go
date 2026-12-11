@@ -1,7 +1,7 @@
 package babe
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -231,78 +231,31 @@ func decodeDelta8(prev uint8, d int8) uint8 {
 	return uint8(int16(prev) + int16(d))
 }
 
-// bitsNeeded returns how many bits are required to represent v (0..255).
-func bitsNeeded(v int) int {
-	if v <= 0 {
-		return 1
-	}
-	bits := 0
-	for v > 0 {
-		bits++
-		v >>= 1
-	}
-	if bits > 8 {
-		return 8
-	}
-	return bits
-}
-
 // writeDeltaPackedBytes delta-packs src (the layout deltaStream reads)
-// straight into w, without an intermediate slice.
-func writeDeltaPackedBytes(w *bufio.Writer, src []uint8) error {
-	n := len(src)
-	if n == 0 {
-		return nil
+// into w: the first value, then each one's delta from the one before.
+func writeDeltaPackedBytes(w *bytes.Buffer, src []uint8) {
+	if len(src) == 0 {
+		return
 	}
-	if err := w.WriteByte(src[0]); err != nil {
-		return err
-	}
-
+	w.WriteByte(src[0])
 	prev := src[0]
-	i := 1
-
 	var buf [4096]byte
-	for i < n {
+	for i := 1; i < len(src); {
 		j := 0
-		for j < len(buf) && i < n {
-			d := encodeDelta8(prev, src[i])
-			buf[j] = byte(d)
+		for ; j < len(buf) && i < len(src); i, j = i+1, j+1 {
+			buf[j] = byte(encodeDelta8(prev, src[i]))
 			prev = src[i]
-			i++
-			j++
 		}
-		if _, err := w.Write(buf[:j]); err != nil {
-			return err
-		}
+		w.Write(buf[:j])
 	}
-	return nil
 }
 
-func writeU16BE(w *bufio.Writer, v uint16) error {
-	var buf [2]byte
-	binary.BigEndian.PutUint16(buf[:], v)
-	_, err := w.Write(buf[:])
-	return err
+func writeU16BE(w *bytes.Buffer, v uint16) {
+	w.Write(binary.BigEndian.AppendUint16(nil, v))
 }
 
-func writeU32BE(w *bufio.Writer, v uint32) error {
-	var buf [4]byte
-	binary.BigEndian.PutUint32(buf[:], v)
-	_, err := w.Write(buf[:])
-	return err
-}
-
-// Global scale/bits for chroma-related packing (e.g. Cb/Cr).
-// packBits must be enough to represent the range [0 .. 255/packScale].
-const packScale = 1
-const packBits = 8 // bitsNeeded(255 / packScale) for current scale
-
-func init() {
-	// Safety check: ensure packBits is consistent with packScale.
-	expected := bitsNeeded(255 / packScale)
-	if expected != packBits {
-		panic(fmt.Sprintf("packBits (%d) mismatch bitsNeeded(255/packScale)=%d", packBits, expected))
-	}
+func writeU32BE(w *bytes.Buffer, v uint32) {
+	w.Write(binary.BigEndian.AppendUint32(nil, v))
 }
 
 // deltaStream provides on-the-fly decoding of a delta-packed byte slice

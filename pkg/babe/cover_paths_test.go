@@ -1,0 +1,166 @@
+package babe
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"math/rand"
+	"testing"
+)
+
+// mixedPicture has smooth gradients, fine noise, hard edges and flat
+// patches side by side, so every block size and corner kind occurs.
+func mixedPicture(w, h int, seed int64) *image.RGBA {
+	rng := rand.New(rand.NewSource(seed))
+	im := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var v int
+			switch (x/48 + y/40) % 4 {
+			case 0: // gradient
+				v = 40 + x*150/w + y*40/h
+			case 1: // noise
+				v = 60 + rng.Intn(140)
+			case 2: // stripes and edges
+				v = 30
+				if (x/3+y/7)%2 == 0 {
+					v = 210
+				}
+			default: // flat
+				v = 128
+			}
+			im.Set(x, y, color.RGBA{uint8(v), uint8(255 - v/2), uint8((v*7 + x) % 256), 255})
+		}
+	}
+	return im
+}
+
+// TestBlockParallelDecodeSame decodes block pictures large enough for the
+// parallel corner pass serially and in parallel: the same pixels.
+func TestBlockParallelDecodeSame(t *testing.T) {
+	img := mixedPicture(640, 520, 7)
+	for _, q := range []int{0, 8, 20, 35, 55, 80} {
+		e := NewEncoder()
+		data, err := e.Encode(img, q, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = bytes.Clone(data)
+		d := NewDecoder()
+		par, err := d.Decode(data, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		par = &image.RGBA{Pix: bytes.Clone(par.Pix), Stride: par.Stride, Rect: par.Rect}
+		s := NewDecoder()
+		s.Parallel = false
+		ser, err := s.Decode(data, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(par.Pix, ser.Pix) {
+			t.Fatalf("q%d: parallel and serial decoding differ", q)
+		}
+	}
+}
+
+// varietyImages is one picture in every image type the encoder reads, with
+// all YCbCr subsamplings and an offset sub-image.
+func varietyImages(w, h int) []image.Image {
+	src := mixedPicture(w+3, h+2, 3)
+	var out []image.Image
+	out = append(out, src.SubImage(image.Rect(2, 1, w+2, h+1)))
+	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+	nrgba := image.NewNRGBA(image.Rect(0, 0, w, h))
+	gray := image.NewGray(image.Rect(0, 0, w, h))
+	cmyk := image.NewCMYK(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := src.RGBAAt(x, y)
+			rgba.SetRGBA(x, y, c)
+			nrgba.SetNRGBA(x, y, color.NRGBA{c.R, c.G, c.B, 255})
+			gray.SetGray(x, y, color.Gray{c.R})
+			cmyk.Set(x, y, c)
+		}
+	}
+	out = append(out, rgba, nrgba, gray, cmyk)
+	for _, r := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422,
+		image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440, image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410} {
+		f := image.NewYCbCr(image.Rect(0, 0, w, h), r)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				c := src.RGBAAt(x, y)
+				yy, cb, cr := color.RGBToYCbCr(c.R, c.G, c.B)
+				f.Y[f.YOffset(x, y)] = yy
+				f.Cb[f.COffset(x, y)], f.Cr[f.COffset(x, y)] = cb, cr
+			}
+		}
+		out = append(out, f)
+		out = append(out, f.SubImage(image.Rect(1, 1, w, h)))
+	}
+	return out
+}
+
+// TestInputVariety codes every image type, size and mode, in parallel and
+// serially: both decode, and alike.
+func TestInputVariety(t *testing.T) {
+	for _, d := range [][2]int{{1, 1}, {3, 5}, {34, 18}, {131, 67}} {
+		for ii, img := range varietyImages(d[0], d[1]) {
+			for _, mode := range []Mode{ModeBlock, ModeSplit, ModeText} {
+				for _, q := range []int{0, 50, 100} {
+					var want []byte
+					for _, par := range []bool{true, false} {
+						e := NewEncoder()
+						e.Mode, e.Parallel = mode, par
+						if mode == ModeSplit {
+							e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
+						}
+						data, err := e.Encode(img, q, false)
+						if err != nil {
+							continue // q100 grey or with alpha: refused
+						}
+						if want == nil {
+							want = bytes.Clone(data)
+						} else if !bytes.Equal(want, data) {
+							t.Fatalf("%v image %d mode %d q%d: parallel and serial files differ", d, ii, mode, q)
+						}
+						dec := NewDecoder()
+						dec.Parallel = par
+						if _, err := dec.Decode(data, false); err != nil {
+							t.Fatalf("%v image %d mode %d q%d: %v", d, ii, mode, q, err)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestBlockVideoHighQuality codes block video over the whole ladder at odd
+// sizes, with and without the chat mode, the values predicted up high.
+func TestBlockVideoHighQuality(t *testing.T) {
+	for _, d := range [][2]int{{96, 64}, {70, 45}} {
+		for _, chat := range []bool{false, true} {
+			enc := NewBlockVideoEncoder(NewEncoder())
+			enc.Chat = chat
+			dec := NewBlockVideoDecoder(NewDecoder())
+			for f := 0; f < 16; f++ {
+				q := []int{100, 95, 90, 85, 80, 70, 60, 40, 20, 5, 0, 30, 88, 99, 100, 92}[f]
+				frame := sceneFrame(f, d[0], d[1], image.YCbCrSubsampleRatio420)
+				b, err := enc.EncodeLadder(frame, q)
+				if err != nil {
+					t.Fatalf("%v chat %v frame %d: %v", d, chat, f, err)
+				}
+				if len(b) == 0 {
+					continue
+				}
+				if err := dec.Decode(bytes.Clone(b)); err != nil {
+					t.Fatalf("%v chat %v frame %d: decode: %v", d, chat, f, err)
+				}
+				if !blockPlanesEqual(enc, dec) {
+					t.Fatalf("%v chat %v frame %d: differ", d, chat, f)
+				}
+			}
+		}
+	}
+}

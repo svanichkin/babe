@@ -314,7 +314,7 @@ func hybridEncodePlane(plane, rec []byte, w, h int, masks []uint64, t0, t1 int, 
 								f = quantizeLevel(plane[by*w+bx], step)
 								b = f
 							} else {
-								f, b, pat, mask, _ = encodeChannelBlockBits(plane, w, h, bx, by, bs, bs, step, solid)
+								f, b, pat, mask = encodeChannelBlockBits(plane, w, h, bx, by, bs, bs, step, solid)
 							}
 							if bs > 1 {
 								typeW.writeBit(pat)
