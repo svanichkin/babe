@@ -73,6 +73,18 @@ func damageCorpus(t *testing.T) [][]byte {
 			}
 		}
 	}
+	// Predicted values (block video's high qualities), odd sizes too.
+	for _, pic := range []image.Image{damagePhoto(70, 45, 3), damageScreen(64, 48), damagePhoto(31, 17, 4)} {
+		for _, q := range []int{80, 90, 99} {
+			e := NewEncoder()
+			e.blockPredict = true
+			data, err := e.Encode(pic, q, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, bytes.Clone(data))
+		}
+	}
 	return out
 }
 

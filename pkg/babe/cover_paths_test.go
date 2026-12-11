@@ -2,6 +2,7 @@ package babe
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"math/rand"
@@ -161,6 +162,61 @@ func TestBlockVideoHighQuality(t *testing.T) {
 					t.Fatalf("%v chat %v frame %d: differ", d, chat, f)
 				}
 			}
+		}
+	}
+}
+
+// ditherPicture has every grey level with a one-level checker on it, so
+// quantization boundaries split even whole macroblocks into two tones.
+func ditherPicture(w, h int) *image.RGBA {
+	im := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			v := (x*256/w + (x+y)%2) & 255
+			im.Set(x, y, color.RGBA{uint8(v), uint8(v), uint8(255 - v), 255})
+		}
+	}
+	return im
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("full") }
+
+// TestEncoderEdges covers qualities outside 0-100, EncodeTo's errors, an
+// empty video frame, an unknown YCbCr subsampling and two-tone macroblocks.
+func TestEncoderEdges(t *testing.T) {
+	img := mixedPicture(40, 24, 2)
+	for _, q := range []int{-5, 150} {
+		if _, err := NewEncoder().Encode(img, q, false); err != nil {
+			t.Fatalf("q%d: %v", q, err)
+		}
+	}
+	if err := NewEncoder().EncodeTo(failWriter{}, img, 50, false); err == nil {
+		t.Fatal("EncodeTo: the writer's error lost")
+	}
+	if err := NewEncoder().EncodeTo(failWriter{}, image.NewRGBA(image.Rect(0, 0, 0, 0)), 50, false); err == nil {
+		t.Fatal("EncodeTo: an empty picture accepted")
+	}
+	if _, err := NewBlockVideoEncoder(NewEncoder()).Encode(image.NewYCbCr(image.Rect(0, 0, 0, 0), image.YCbCrSubsampleRatio444), 50); err == nil {
+		t.Fatal("block video: an empty frame accepted")
+	}
+	odd := image.NewYCbCr(image.Rect(0, 0, 20, 12), image.YCbCrSubsampleRatio(42))
+	for _, par := range []bool{true, false} {
+		e := NewEncoder()
+		e.Parallel = par
+		if _, err := e.Encode(odd, 50, false); err != nil {
+			t.Fatalf("an unknown subsampling: %v", err)
+		}
+	}
+	dither := ditherPicture(256, 64)
+	for q := 0; q < 100; q += 7 {
+		data, err := NewEncoder().Encode(dither, q, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewDecoder().Decode(data, false); err != nil {
+			t.Fatalf("q%d: %v", q, err)
 		}
 	}
 }

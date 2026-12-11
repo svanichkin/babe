@@ -14,8 +14,8 @@ func decodeValidatedQuadPlane(data, plane []byte, w, h int) {
 		pos += n
 	}
 	sizes, types, patterns := newBitReader(streams[0]), newBitReader(streams[1]), newBitReader(streams[2])
-	fg, _ := newDeltaStream(streams[3], len(streams[3]))
-	bg, _ := newDeltaStream(streams[4], len(streams[4]))
+	fg := newDeltaStream(streams[3], len(streams[3]))
+	bg := newDeltaStream(streams[4], len(streams[4]))
 	fw, fh := w/2*2, h/2*2
 	for y := 0; y < fh; y += 2 {
 		row0, row1 := plane[y*w:y*w+fw], plane[(y+1)*w:(y+1)*w+fw]

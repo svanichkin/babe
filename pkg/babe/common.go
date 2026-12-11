@@ -54,7 +54,7 @@ var encodeBW bool
 //   to trade off quality vs. compression.
 
 // setBlocksForQuality configures the block sizes from the calibrated quality profile.
-func setBlocksForQuality(quality int) error {
+func setBlocksForQuality(quality int) {
 	// clamp quality to [0..100]
 	if quality < 0 {
 		quality = 0
@@ -75,8 +75,6 @@ func setBlocksForQuality(quality int) error {
 	default:
 		smallBlock, macroBlock = 4, 8
 	}
-
-	return nil
 }
 
 // bitWriter writes bits to a bytes.Buffer (msb-first in each byte).
@@ -276,9 +274,6 @@ func extractYCbCrPlanesInto(img image.Image, yPlane, cbPlane, crPlane []uint8) {
 	default:
 		// Fallback: generic path using img.At. Still parallelised by rows.
 		workers := min(runtime.NumCPU(), h)
-		if workers < 1 {
-			workers = 1
-		}
 
 		rowsPerWorker := (h + workers - 1) / workers
 
@@ -362,9 +357,6 @@ func extractYCbCrFromRGBA(src *image.RGBA, yPlane, cbPlane, crPlane []uint8, w, 
 	if workers > h {
 		workers = h
 	}
-	if workers < 1 {
-		workers = 1
-	}
 
 	rowsPerWorker := (h + workers - 1) / workers
 
@@ -415,9 +407,6 @@ func extractYCbCrFromNRGBA(src *image.NRGBA, yPlane, cbPlane, crPlane []uint8, w
 	if workers > h {
 		workers = h
 	}
-	if workers < 1 {
-		workers = 1
-	}
 
 	rowsPerWorker := (h + workers - 1) / workers
 
@@ -466,9 +455,6 @@ func extractYCbCrFromYCbCr(src *image.YCbCr, yPlane, cbPlane, crPlane []uint8, w
 	workers := runtime.NumCPU()
 	if workers > h {
 		workers = h
-	}
-	if workers < 1 {
-		workers = 1
 	}
 	rowsPerWorker := (h + workers - 1) / workers
 
@@ -666,9 +652,6 @@ func extractYCbCrFromGray(src *image.Gray, yPlane, cbPlane, crPlane []uint8, w, 
 	if workers > h {
 		workers = h
 	}
-	if workers < 1 {
-		workers = 1
-	}
 	rowsPerWorker := (h + workers - 1) / workers
 
 	var wg sync.WaitGroup
@@ -769,30 +752,6 @@ func blockSpread(spread int32, x, y int) int32 {
 // - returns whether a bi-level pattern is actually needed (FG != BG)
 // - writes pattern bits to pw only when needed
 func writePatternComposite(pw *bitWriter, bits uint64, bw, bh int) {
-	if pw == nil {
-		return
-	}
-	if bw == 6 && bh == 6 && smallBlock == 3 && macroBlock == 6 {
-		const child = 3
-		for qy := 0; qy < 2; qy++ {
-			for qx := 0; qx < 2; qx++ {
-				var sub uint64
-				for yy := 0; yy < child; yy++ {
-					for xx := 0; xx < child; xx++ {
-						srcY := qy*child + yy
-						srcX := qx*child + xx
-						srcShift := 35 - (srcY*6 + srcX)
-						sub <<= 1
-						if ((bits >> srcShift) & 1) != 0 {
-							sub |= 1
-						}
-					}
-				}
-				pw.writeBits(sub, 9)
-			}
-		}
-		return
-	}
 	if bw == 8 && bh == 8 && smallBlock == 4 && macroBlock == 8 {
 		const child = 4
 		for qy := 0; qy < 2; qy++ {

@@ -2,7 +2,6 @@ package babe
 
 import (
 	"encoding/binary"
-	"fmt"
 )
 
 // A plain block picture (no split, corners, gradients, dithering;
@@ -42,78 +41,30 @@ func (cs *channelStreams) mark(x, y, s int) {
 	}
 }
 
-// parseChannel reads the streams of a block channel's segment data.
-func parseChannel(data []byte, ext bool) (channelStreams, error) {
+// parseChannel reads the streams of a block channel's segment (checked by
+// validatePayloadExt: its lengths and counts fit).
+func parseChannel(data []byte, ext bool) channelStreams {
 	var cs channelStreams
 	pos := 0
-	u32 := func(label string) (uint32, error) {
-		if len(data)-pos < 4 {
-			return 0, fmt.Errorf("decodeChannel: truncated while reading %s", label)
-		}
-		v := binary.BigEndian.Uint32(data[pos : pos+4])
+	u32 := func() int {
+		v := int(binary.BigEndian.Uint32(data[pos:]))
 		pos += 4
-		return v, nil
+		return v
 	}
-	slice := func(label string) ([]byte, uint32, error) {
-		n, err := u32(label + " length")
-		if err != nil {
-			return nil, 0, err
-		}
-		if n > uint32(len(data)-pos) {
-			return nil, 0, fmt.Errorf("decodeChannel: truncated while reading %s", label)
-		}
-		s := data[pos : pos+int(n)]
-		pos += int(n)
-		return s, n, nil
+	slice := func() []byte {
+		n := u32()
+		s := data[pos : pos+n]
+		pos += n
+		return s
 	}
-	blockCount, err := u32("blockCount")
-	if err != nil {
-		return cs, err
+	cs.blockCount = u32()
+	cs.size, cs.typ, cs.pattern = newBitReader(slice()), newBitReader(slice()), newBitReader(slice())
+	fg, bg := slice(), slice()
+	if ext && len(fg) == 0 {
+		return cs // the values given apart (the chat mode): set by the caller
 	}
-	sizeBytes, _, err := slice("sizeStream")
-	if err != nil {
-		return cs, err
-	}
-	typeBytes, _, err := slice("typeStream")
-	if err != nil {
-		return cs, err
-	}
-	patternBytes, _, err := slice("patternStream")
-	if err != nil {
-		return cs, err
-	}
-	fgPacked, fgLen, err := slice("FG packed data")
-	if err != nil {
-		return cs, err
-	}
-	if ext && fgLen == 0 {
-		// The values given apart (the chat mode): set by the caller.
-		cs.blockCount = int(blockCount)
-		cs.size, cs.typ, cs.pattern = newBitReader(sizeBytes), newBitReader(typeBytes), newBitReader(patternBytes)
-		if _, _, err := slice("BG packed data"); err != nil {
-			return cs, err
-		}
-		return cs, nil
-	}
-	if blockCount > 0 && fgLen < blockCount {
-		return cs, fmt.Errorf("decodeChannel: FG packed data too short")
-	}
-	if cs.fg, err = newDeltaStream(fgPacked, int(blockCount)); err != nil {
-		return cs, err
-	}
-	bgPacked, bgLen, err := slice("BG packed data")
-	if err != nil {
-		return cs, err
-	}
-	if bgLen > blockCount {
-		return cs, fmt.Errorf("decodeChannel: BG packed data too long")
-	}
-	if cs.bg, err = newDeltaStream(bgPacked, int(bgLen)); err != nil {
-		return cs, err
-	}
-	cs.blockCount = int(blockCount)
-	cs.size, cs.typ, cs.pattern = newBitReader(sizeBytes), newBitReader(typeBytes), newBitReader(patternBytes)
-	return cs, nil
+	cs.fg, cs.bg = newDeltaStream(fg, cs.blockCount), newDeltaStream(bg, len(bg))
+	return cs
 }
 
 // left is the number of bits br has still to read.
@@ -135,16 +86,13 @@ var nibMask = func() (t [16]uint32) {
 }()
 
 // planeBlock fills or draws (its pattern from cs) the s x s block at (x, y)
-// of plane (w a row), its type bit read from cs (the stream's length checked
-// before: decodeChannelToPlane).
-func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
+// of plane (w a row), its type bit read from cs (the streams' lengths
+// checked before: validatePayloadExt).
+func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) {
 	t := cs.typ.readBitFast()
 	cs.mark(x, y, s)
 	fg := cs.fg.nextFast()
 	o := y*w + x
-	if o < 0 || o+(s-1)*w+s > len(plane) {
-		return fmt.Errorf("decodeChannel: index out of range")
-	}
 	if !t {
 		switch s {
 		case 8:
@@ -169,16 +117,10 @@ func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
 				}
 			}
 		}
-		return nil
-	}
-	if cs.bg.i >= cs.bg.n {
-		return fmt.Errorf("decodeChannel: BG stream truncated")
+		return
 	}
 	bg := cs.bg.nextFast()
 	fg4, bg4 := uint32(fg)*0x01010101, uint32(bg)*0x01010101
-	if cs.pattern.left() < s*s {
-		return fmt.Errorf("decodeChannel: pattern stream truncated")
-	}
 	row4 := func(dst []byte, nib uint32) {
 		m := nibMask[nib]
 		binary.LittleEndian.PutUint32(dst, fg4&m|bg4&^m)
@@ -211,10 +153,7 @@ func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
 	case s == 1:
 		plane[o] = pick(cs.pattern.readBitsFast(1))
 	default:
-		pattern, err := readPatternComposite(&cs.pattern, s, s)
-		if err != nil {
-			return err
-		}
+		pattern, _ := readPatternComposite(&cs.pattern, s, s)
 		shift := s*s - 1
 		for r := 0; r < s; r++ {
 			row := plane[o+r*w : o+r*w+s]
@@ -228,76 +167,35 @@ func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
 			}
 		}
 	}
-	return nil
 }
 
 // quadPlane decodes the main area (fullW x fullH) of a channel of 2x2
 // macroblocks of single pixels into plane (w a row) as planeBlock would
 // block by block, inline: a macroblock whole (solid, or two-tone with four
 // mask bits) or four pixels, each a type bit and a value (a set type bit:
-// a second value and a mask bit); lead: the merged groups (nil: none). It
-// returns the blocks read.
-func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead []int8) (int, error) {
-	blocks := 0
+// a second value and a mask bit).
+func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH int) {
 	for my := 0; my < fullH; my += 2 {
 		row0, row1 := plane[my*w:my*w+fullW], plane[(my+1)*w:(my+1)*w+fullW]
 		for mx := 0; mx < fullW; mx += 2 {
-			if lead != nil {
-				if l := int(lead[(my/2)*gw+mx/2]); l < 0 {
-					continue // covered by its group's leader
-				} else if l > 0 {
-					if blocks >= cs.blockCount {
-						return 0, fmt.Errorf("unexpected end of blocks in main area")
-					}
-					// A merged group: its type bit (solid) and one value.
-					cs.typ.readBitFast()
-					v := cs.fg.nextFast()
-					s := 2 * l
-					cs.mark(mx, my, s)
-					if my+s > fullH || mx+s > fullW {
-						return 0, fmt.Errorf("decodeChannel: index out of range")
-					}
-					for r := my; r < my+s; r++ {
-						row := plane[r*w+mx : r*w+mx+s]
-						for i := range row {
-							row[i] = v
-						}
-					}
-					blocks++
-					continue
-				}
-			}
 			a, b := row0[mx:mx+2:mx+2], row1[mx:mx+2:mx+2]
 			if cs.size.readBitFast() {
-				if blocks >= cs.blockCount {
-					return 0, fmt.Errorf("unexpected end of blocks in main area")
-				}
 				t := cs.typ.readBitFast()
 				fg := cs.fg.nextFast()
 				if !t {
 					a[0], a[1], b[0], b[1] = fg, fg, fg, fg
 				} else {
-					if cs.bg.i >= cs.bg.n || cs.pattern.left() < 4 {
-						return 0, fmt.Errorf("decodeChannel: pattern streams truncated")
-					}
 					c := [2]byte{cs.bg.nextFast(), fg}
 					m := cs.pattern.readBitsFast(4)
 					a[0], a[1], b[0], b[1] = c[m>>3&1], c[m>>2&1], c[m>>1&1], c[m&1]
 				}
-				blocks++
 				continue
-			}
-			if blocks+4 > cs.blockCount {
-				return 0, fmt.Errorf("unexpected end of blocks in macro grid")
 			}
 			var v [4]byte
 			for k := range v {
 				t := cs.typ.readBitFast()
 				fg := cs.fg.nextFast()
 				if t {
-					if cs.bg.i >= cs.bg.n || cs.pattern.left() < 1 {
-						return 0, fmt.Errorf("decodeChannel: pattern streams truncated")
-					}
 					bg := cs.bg.nextFast()
 					if cs.pattern.readBitsFast(1) == 0 {
 						fg = bg
@@ -306,10 +204,8 @@ func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead 
 				v[k] = fg
 			}
 			a[0], a[1], b[0], b[1] = v[0], v[1], v[2], v[3]
-			blocks += 4
 		}
 	}
-	return blocks, nil
 }
 
 // decodeChannelToPlane decodes the block channel segment data of a w x h
@@ -318,10 +214,7 @@ func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead 
 // payload's flat macroblocks merged (block_merge.go), each merged group
 // filled at once.
 func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kinds []byte, chat *chatState) (err error) {
-	cs, err0 := parseChannel(data, chat != nil)
-	if err0 != nil {
-		return err0
-	}
+	cs := parseChannel(data, chat != nil)
 	lw4, lh4 := (w/smallBlock)*smallBlock, (h/smallBlock)*smallBlock
 	l := palLayout{lw4, lh4, (lw4 / macroBlock) * macroBlock, (lh4 / macroBlock) * macroBlock, macroBlock, smallBlock, merged}
 	if chat != nil {
@@ -343,37 +236,13 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kind
 	}
 	w4, h4 := (w/smallBlock)*smallBlock, (h/smallBlock)*smallBlock
 	fullW, fullH := (w4/macroBlock)*macroBlock, (h4/macroBlock)*macroBlock
-	useMacro := macroBlock > smallBlock
 	gw := fullW / macroBlock
 	var lead []int8
-	sizeBits := gw * (fullH / macroBlock)
 	if merged {
-		if lead, err = mergeLayout(&cs.size, gw, fullH/macroBlock, nil); err != nil {
-			return err
-		}
-		if lead != nil {
-			sizeBits = 0
-			for _, l := range lead {
-				if l == 0 {
-					sizeBits++
-				}
-			}
-		}
+		lead, _ = mergeLayout(&cs.size, gw, fullH/macroBlock, nil) // checked by validatePayloadExt
 	}
-	// A size bit a macroblock, a type bit a block: checked once, then read
-	// without checks.
-	if cs.size.left() < sizeBits {
-		return fmt.Errorf("decodeChannel: size stream too short")
-	}
-	if cs.typ.left() < cs.blockCount {
-		return fmt.Errorf("decodeChannel: type stream too short")
-	}
-	blocks := 0
-	if macroBlock == 2 && smallBlock == 1 {
-		var err error
-		if blocks, err = cs.quadPlane(plane, w, fullW, fullH, gw, lead); err != nil {
-			return err
-		}
+	if macroBlock == 2 { // small blocks of 1
+		cs.quadPlane(plane, w, fullW, fullH)
 	}
 	for my := 0; my < fullH && !(macroBlock == 2 && smallBlock == 1); my += macroBlock {
 		for mx := 0; mx < fullW; mx += macroBlock {
@@ -383,9 +252,6 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kind
 				if l < 0 {
 					continue // covered by its group's leader
 				}
-			}
-			if blocks >= cs.blockCount {
-				return fmt.Errorf("unexpected end of blocks in main area")
 			}
 			if l > 0 {
 				{
@@ -400,61 +266,29 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kind
 							row[i] = v
 						}
 					}
-					blocks++
 					continue
 				}
 			}
-			big := cs.size.readBitFast()
-			if useMacro && big {
-				if err := cs.planeBlock(plane, w, mx, my, macroBlock); err != nil {
-					return err
-				}
-				blocks++
+			if cs.size.readBitFast() {
+				cs.planeBlock(plane, w, mx, my, macroBlock)
 				continue
 			}
 			for by := 0; by < macroBlock; by += smallBlock {
 				for bx := 0; bx < macroBlock; bx += smallBlock {
-					if blocks >= cs.blockCount {
-						return fmt.Errorf("unexpected end of blocks in macro grid")
-					}
-					if err := cs.planeBlock(plane, w, mx+bx, my+by, smallBlock); err != nil {
-						return err
-					}
-					blocks++
+					cs.planeBlock(plane, w, mx+bx, my+by, smallBlock)
 				}
 			}
 		}
 	}
 	for my := 0; my < fullH; my += smallBlock {
 		for mx := fullW; mx < w4; mx += smallBlock {
-			if blocks >= cs.blockCount {
-				return fmt.Errorf("unexpected end of blocks in right stripe")
-			}
-			if err := cs.planeBlock(plane, w, mx, my, smallBlock); err != nil {
-				return err
-			}
-			blocks++
+			cs.planeBlock(plane, w, mx, my, smallBlock)
 		}
 	}
 	for my := fullH; my < h4; my += smallBlock {
 		for mx := 0; mx < w4; mx += smallBlock {
-			if blocks >= cs.blockCount {
-				return fmt.Errorf("unexpected end of blocks in bottom stripe")
-			}
-			if err := cs.planeBlock(plane, w, mx, my, smallBlock); err != nil {
-				return err
-			}
-			blocks++
+			cs.planeBlock(plane, w, mx, my, smallBlock)
 		}
-	}
-	if blocks != cs.blockCount {
-		return fmt.Errorf("block count mismatch: used %d of %d", blocks, cs.blockCount)
-	}
-	if cs.fg.i != cs.fg.n {
-		return fmt.Errorf("color stream mismatch: fg used=%d expected=%d", cs.fg.i, cs.fg.n)
-	}
-	if cs.bg.i != cs.bg.n {
-		return fmt.Errorf("color stream mismatch: bg used=%d expected=%d", cs.bg.i, cs.bg.n)
 	}
 	return nil
 }

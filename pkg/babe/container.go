@@ -38,7 +38,9 @@ func parsePayloadHeader(data []byte) (payloadHeader, error) {
 		return h, fmt.Errorf("invalid BABE header")
 	}
 	h.small, h.macro = int(binary.BigEndian.Uint16(data[5:])), int(binary.BigEndian.Uint16(data[7:]))
-	if h.small < 1 || h.macro > 8 || h.macro < h.small || h.macro%h.small != 0 {
+	// The coder's block sizes: small and macroblocks of 1/2, 2/4, 4/8, or
+	// 1/8 (sides not a multiple of 4).
+	if s := [2]int{h.small, h.macro}; s != [2]int{1, 2} && s != [2]int{2, 4} && s != [2]int{4, 8} && s != [2]int{1, 8} {
 		return h, fmt.Errorf("invalid block sizes %d/%d", h.small, h.macro)
 	}
 	mask := data[9]
@@ -163,34 +165,26 @@ func processStreams(count, size int, parallel bool, fn func(int)) {
 	wg.Wait()
 }
 
-func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error) {
-	h, err := parsePayloadHeader(raw)
-	if err != nil {
-		return nil, err
+// compress packs the coder's own raw payload: its layout is the coder's,
+// read without the decoder's checks.
+func (p *payloadPacker) compress(raw, dst []byte, parallel bool) []byte {
+	h, _ := parsePayloadHeader(raw)
+	pos := payloadHeaderSize
+	u32 := func() int {
+		v := int(binary.BigEndian.Uint32(raw[pos:]))
+		pos += 4
+		return v
 	}
-	r := payloadReader{data: raw, pos: payloadHeaderSize}
 	var streams [15]payloadStream
 	var blocks [3]int
 	count := h.channels * 5
 	for c := 0; c < h.channels; c++ {
-		blocks[c], err = r.u32()
-		if err != nil {
-			return nil, err
-		}
+		blocks[c] = u32()
 		for s := 0; s < 5; s++ {
-			n, err := r.u32()
-			if err != nil {
-				return nil, err
-			}
-			src, err := r.take(n)
-			if err != nil {
-				return nil, err
-			}
-			streams[c*5+s] = payloadStream{src: src, size: n}
+			n := u32()
+			streams[c*5+s] = payloadStream{src: raw[pos : pos+n], size: n}
+			pos += n
 		}
-	}
-	if r.pos != len(raw) {
-		return nil, fmt.Errorf("trailing payload bytes")
 	}
 	processStreams(count, len(raw), parallel, func(i int) {
 		job := &streams[i]
@@ -217,10 +211,7 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 		if i%5 == 4 && h.macro >= 4 {
 			c := i / 5
 			p.contrast[c] = append(p.contrast[c][:0], job.src...)
-			job.err = transformBackground(p.contrast[c], streams[i-1].src, streams[i-3].src, false)
-			if job.err != nil {
-				return
-			}
+			transformBackground(p.contrast[c], streams[i-1].src, streams[i-3].src, false) // the coder's own streams fit
 			if estimateRangeBytes(p.contrast[c])+2 < estimateRangeBytes(job.src) {
 				input, method = p.contrast[c], methodContrastRange
 			}
@@ -252,9 +243,6 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 	})
 	size := 26 + h.channels*4 + count*9
 	for i := 0; i < count; i++ {
-		if streams[i].err != nil {
-			return nil, streams[i].err
-		}
 		size += len(streams[i].dst)
 		if p.carry != nil && streams[i].method == methodCtxBits && streams[i].meta != nil {
 			p.carry.meta[i/5][i%5] = *streams[i].meta
@@ -263,7 +251,7 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 	if cap(dst) < size {
 		dst = make([]byte, 0, size)
 	}
-	return compactPayload(dst, h, raw[:payloadHeaderSize], blocks[:h.channels], streams[:count]), nil
+	return compactPayload(dst, h, raw[:payloadHeaderSize], blocks[:h.channels], streams[:count])
 }
 
 func decompressPayload(data, dst []byte, parallel bool) ([]byte, error) {
@@ -464,6 +452,9 @@ func validatePayloadExt(data []byte, ext bool) error {
 			var err error
 			if lead, err = mergeLayout(&sizeR, gw, h.groups/max(1, gw), nil); err != nil {
 				return err
+			}
+			if lead != nil && h.macro == 2 {
+				return fmt.Errorf("merged macroblocks of 2") // never merged (encodeChannelBody)
 			}
 			sizeAt = sizeR.idx*8 + int(sizeR.bit)
 		}

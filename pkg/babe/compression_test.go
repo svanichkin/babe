@@ -153,10 +153,7 @@ func TestCorruptContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packed, err = e.packer.compress(e.raw.Bytes(), nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	packed = e.packer.compress(e.raw.Bytes(), nil, false)
 	for _, n := range []int{0, 1, 3, 4, 18, 22, 25, 26, 30, 34, 38, len(packed) - 1} {
 		if _, err := d.Decode(packed[:n], false); err == nil {
 			t.Fatalf("accepted truncation at %d", n)
@@ -192,10 +189,7 @@ func FuzzDecodeContainer(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	packed, err := e.packer.compress(e.raw.Bytes(), nil, false)
-	if err != nil {
-		f.Fatal(err)
-	}
+	packed := e.packer.compress(e.raw.Bytes(), nil, false)
 	f.Add(packed)
 	lossless, err := e.Encode(compressionTestImage(), 100, false)
 	if err != nil {

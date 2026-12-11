@@ -116,10 +116,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	if err := validatePayloadExt(payload, d.chat != nil); err != nil {
 		return nil, err
 	}
-	h, err := parsePayloadHeader(payload)
-	if err != nil {
-		return nil, err
-	}
+	h, _ := parsePayloadHeader(payload) // validated just above
 	smallBlock, macroBlock = h.small, h.macro
 	imgW, imgH := h.w, h.h
 	mask := payload[9]
@@ -133,9 +130,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 		if mask&flag == 0 {
 			continue
 		}
-		if segs[c], err = readChannelSegment(payload, &pos); err != nil {
-			return nil, err
-		}
+		segs[c] = readChannelSegment(payload, &pos)
 	}
 	lossless := mask&channelFlagLossless != 0
 	if lossless {
@@ -267,19 +262,13 @@ type deltaStream struct {
 	prev   byte
 }
 
-func newDeltaStream(packed []byte, n int) (deltaStream, error) {
+// newDeltaStream reads n values from packed (at least n bytes: the
+// callers' streams are checked or their own).
+func newDeltaStream(packed []byte, n int) deltaStream {
 	if n == 0 {
-		return deltaStream{}, nil
+		return deltaStream{}
 	}
-	if len(packed) < n {
-		return deltaStream{}, fmt.Errorf("delta stream truncated: have %d, need %d", len(packed), n)
-	}
-	return deltaStream{
-		packed: packed,
-		n:      n,
-		i:      0,
-		prev:   packed[0],
-	}, nil
+	return deltaStream{packed: packed, n: n, prev: packed[0]}
 }
 
 func (ds *deltaStream) next() (byte, error) {

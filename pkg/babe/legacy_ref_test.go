@@ -261,7 +261,7 @@ func decodeChannelToPix(data []byte, imgW, imgH int, pix []byte, strideBytes int
 	if blockCount > 0 && fgPackedLen < blockCount {
 		return fmt.Errorf("decodeChannel: FG packed data too short")
 	}
-	fgStream, err := newDeltaStream(fgPacked, int(blockCount))
+	fgStream := newDeltaStream(fgPacked, int(blockCount))
 	if err != nil {
 		return err
 	}
@@ -279,7 +279,7 @@ func decodeChannelToPix(data []byte, imgW, imgH int, pix []byte, strideBytes int
 	if bgPackedLen > blockCount {
 		return fmt.Errorf("decodeChannel: BG packed data too long")
 	}
-	bgStream, err := newDeltaStream(bgPacked, int(bgPackedLen))
+	bgStream := newDeltaStream(bgPacked, int(bgPackedLen))
 	if err != nil {
 		return err
 	}

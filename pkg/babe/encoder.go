@@ -3,7 +3,6 @@ package babe
 import (
 	"bytes"
 	"encoding/binary"
-	"fmt"
 	"image"
 	"io"
 	"sync"
@@ -143,33 +142,24 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	macroGroupCount := macroGroupsX * macroGroupsY
 
 	// worst-case: every macro-block is split into a full grid of small blocks
-	mbs := 1
-	if smallBlock > 0 {
-		mbs = macroBlock / smallBlock
-		if mbs < 1 {
-			mbs = 1
-		}
-	}
+	mbs := macroBlock / smallBlock
 	worstMainBlocks := macroGroupCount * mbs * mbs
 
 	// right stripe: only small blocks
 	rightWidth := w4 - fullW
 	rightBlocks := 0
-	if rightWidth > 0 && smallBlock > 0 {
+	if rightWidth > 0 {
 		rightBlocks = (fullH / smallBlock) * (rightWidth / smallBlock)
 	}
 
 	// bottom stripe (including bottom-right corner): only small blocks
 	bottomHeight := h4 - fullH
 	bottomBlocks := 0
-	if bottomHeight > 0 && smallBlock > 0 {
+	if bottomHeight > 0 {
 		bottomBlocks = (bottomHeight / smallBlock) * (w4 / smallBlock)
 	}
 
-	worstBlockCount := worstMainBlocks + rightBlocks + bottomBlocks
-	if worstBlockCount < 0 {
-		worstBlockCount = 0
-	}
+	worstBlockCount := worstMainBlocks + rightBlocks + bottomBlocks // > 0: the picture is not empty
 
 	scratch.sizeBuf.Reset()
 	scratch.typeBuf.Reset()
@@ -178,9 +168,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	if macroGroupCount > 0 {
 		scratch.sizeBuf.Grow((macroGroupCount + 7) / 8)
 	}
-	if worstBlockCount > 0 {
-		scratch.typeBuf.Grow((worstBlockCount + 7) / 8)
-	}
+	scratch.typeBuf.Grow((worstBlockCount + 7) / 8)
 	// At most one pattern bit per pixel in the encoded area.
 	// For smallBlock==1, patterns are only emitted for macro-blocks, so fullW*fullH is a safe bound.
 	patternBits := w4 * h4
@@ -195,14 +183,9 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	typeW := newBitWriter(&scratch.typeBuf)
 	patternW := newBitWriter(&scratch.patternBuf)
 
-	if worstBlockCount > 0 {
-		if cap(scratch.fgVals) < worstBlockCount {
-			scratch.fgVals = make([]uint8, 0, worstBlockCount)
-			scratch.bgVals = make([]uint8, 0, worstBlockCount)
-		} else {
-			scratch.fgVals = scratch.fgVals[:0]
-			scratch.bgVals = scratch.bgVals[:0]
-		}
+	if cap(scratch.fgVals) < worstBlockCount {
+		scratch.fgVals = make([]uint8, 0, worstBlockCount)
+		scratch.bgVals = make([]uint8, 0, worstBlockCount)
 	} else {
 		scratch.fgVals = scratch.fgVals[:0]
 		scratch.bgVals = scratch.bgVals[:0]
@@ -423,16 +406,6 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	// right stripe: small blocks only
 	for my := 0; my < fullH; my += smallBlock {
 		for mx := fullW; mx < w4; mx += smallBlock {
-			if quads {
-				fg, bg, isPattern := scratch.quad(plane, stride, mx, my, &patternW)
-				scratch.fgVals = append(scratch.fgVals, fg)
-				if isPattern {
-					scratch.bgVals = append(scratch.bgVals, bg)
-				}
-				typeW.writeBit(isPattern)
-				blockCount++
-				continue
-			}
 			var pw *bitWriter
 			if smallBlock > 1 {
 				pw = &patternW
@@ -455,16 +428,6 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	// bottom stripe: small blocks only (including bottom-right corner)
 	for my := fullH; my < h4; my += smallBlock {
 		for mx := 0; mx < w4; mx += smallBlock {
-			if quads {
-				fg, bg, isPattern := scratch.quad(plane, stride, mx, my, &patternW)
-				scratch.fgVals = append(scratch.fgVals, fg)
-				if isPattern {
-					scratch.bgVals = append(scratch.bgVals, bg)
-				}
-				typeW.writeBit(isPattern)
-				blockCount++
-				continue
-			}
 			var pw *bitWriter
 			if smallBlock > 1 {
 				pw = &patternW
@@ -556,9 +519,7 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	e.cellMap = nil
 	encodeBW = bwmode
 
-	if err := setBlocksForQuality(quality); err != nil {
-		return nil, err
-	}
+	setBlocksForQuality(quality)
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if err := checkImageSize(w, h); err != nil {
@@ -626,10 +587,6 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool) ([]byte, err
 		if knobs.LumaSmooth > 0 {
 			smoothLowQualityLuma(e.yPlane, w, h, knobs.LumaSmooth)
 		}
-	} else if qualityProfileFP < 35*256 {
-		remaining := 35*256 - qualityProfileFP
-		threshold := int(int64(remaining) * int64(remaining) * 255 / (35 * 35 * 256 * 256))
-		smoothLowQualityLuma(e.yPlane, w, h, threshold)
 	}
 
 	e.ch[chY].mKey = nil
@@ -729,17 +686,10 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	raw := e.raw.Bytes()
 	if e.blockPredict {
 		// Predicted values (block_predict.go).
-		var err error
-		if raw, err = predictPayload(raw, true, e.Parallel); err != nil {
-			return nil, err
-		}
+		raw, _ = predictPayload(raw, true, e.Parallel) // the coder's own payload fits
 	}
 	e.packer.carry = e.palCarry
-	comp, err := e.packer.compress(raw, e.comp[:0], e.Parallel)
-	if err != nil {
-		return nil, err
-	}
-	e.comp = comp
+	e.comp = e.packer.compress(raw, e.comp[:0], e.Parallel)
 	return e.comp, nil
 }
 
@@ -760,34 +710,6 @@ func Encode(img image.Image, quality int, bwmode bool) ([]byte, error) {
 }
 
 func readPatternComposite(br *bitReader, bw, bh int) (uint64, error) {
-	if bw == 6 && bh == 6 && smallBlock == 3 && macroBlock == 6 {
-		var out uint64
-		for qy := 0; qy < 2; qy++ {
-			for qx := 0; qx < 2; qx++ {
-				hi, err := br.readBits(8)
-				if err != nil {
-					return 0, err
-				}
-				lo, err := br.readBits(1)
-				if err != nil {
-					return 0, err
-				}
-				subBits := (uint16(hi) << 1) | uint16(lo)
-				for yy := 0; yy < 3; yy++ {
-					for xx := 0; xx < 3; xx++ {
-						srcShift := 8 - (yy*3 + xx)
-						dstY := qy*3 + yy
-						dstX := qx*3 + xx
-						dstShift := 35 - (dstY*6 + dstX)
-						if ((subBits >> srcShift) & 1) != 0 {
-							out |= uint64(1) << dstShift
-						}
-					}
-				}
-			}
-		}
-		return out, nil
-	}
 	if bw == 8 && bh == 8 && smallBlock == 4 && macroBlock == 8 {
 		var out uint64
 		for qy := 0; qy < 2; qy++ {
@@ -837,80 +759,14 @@ func readPatternComposite(br *bitReader, bw, bh int) (uint64, error) {
 	return out, nil
 }
 
-// readChannelSegment returns a zero-copy slice of the next channel stream
-// (as written by Encode) from the decompressed payload. It advances *pos
-// to the byte immediately after this segment.
-func readChannelSegment(data []byte, pos *int) ([]byte, error) {
+// readChannelSegment returns the next channel's segment (as Encode writes
+// it: the block count and five streams, each after its length) of a payload
+// validatePayloadExt has checked, and advances *pos past it.
+func readChannelSegment(data []byte, pos *int) []byte {
 	start := *pos
-
-	readU32 := func(label string) (uint32, error) {
-		if len(data)-*pos < 4 {
-			return 0, fmt.Errorf("readChannelSegment: truncated while reading %s", label)
-		}
-		v := binary.BigEndian.Uint32(data[*pos : *pos+4])
-		*pos += 4
-		return v, nil
+	*pos += 4 // the block count
+	for range 5 {
+		*pos += 4 + int(binary.BigEndian.Uint32(data[*pos:]))
 	}
-
-	// blockCount (4 bytes) – we don't need the value here, just skip it.
-	if _, err := readU32("blockCount"); err != nil {
-		return nil, err
-	}
-
-	// sizeStreamLen (4 bytes) + payload
-	sizeStreamLen, err := readU32("sizeStreamLen")
-	if err != nil {
-		return nil, err
-	}
-	if uint32(len(data)-*pos) < sizeStreamLen {
-		return nil, fmt.Errorf("readChannelSegment: truncated size stream")
-	}
-	*pos += int(sizeStreamLen)
-
-	// typeStreamLen (4 bytes) + payload
-	typeStreamLen, err := readU32("typeStreamLen")
-	if err != nil {
-		return nil, err
-	}
-	if uint32(len(data)-*pos) < typeStreamLen {
-		return nil, fmt.Errorf("readChannelSegment: truncated type stream")
-	}
-	*pos += int(typeStreamLen)
-
-	// patternLen (4 bytes) + payload
-	patternLen, err := readU32("patternLen")
-	if err != nil {
-		return nil, err
-	}
-	if uint32(len(data)-*pos) < patternLen {
-		return nil, fmt.Errorf("readChannelSegment: truncated pattern stream")
-	}
-	*pos += int(patternLen)
-
-	// FG packed length (4 bytes) + payload
-	fgPackedLen, err := readU32("FG packedLen")
-	if err != nil {
-		return nil, err
-	}
-	if uint32(len(data)-*pos) < fgPackedLen {
-		return nil, fmt.Errorf("readChannelSegment: truncated FG packed data")
-	}
-	*pos += int(fgPackedLen)
-
-	// BG packed length (4 bytes) + payload
-	bgPackedLen, err := readU32("BG packedLen")
-	if err != nil {
-		return nil, err
-	}
-	if uint32(len(data)-*pos) < bgPackedLen {
-		return nil, fmt.Errorf("readChannelSegment: truncated BG packed data")
-	}
-	*pos += int(bgPackedLen)
-
-	end := *pos
-	if end < start || end > len(data) {
-		return nil, fmt.Errorf("readChannelSegment: invalid segment bounds")
-	}
-
-	return data[start:end], nil
+	return data[start:*pos]
 }

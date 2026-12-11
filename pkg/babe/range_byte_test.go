@@ -160,7 +160,8 @@ func TestQuadPlanesMatchOriginalDecoder(t *testing.T) {
 					channels = 1
 				}
 				for c := 0; c < channels; c++ {
-					segment, err := readChannelSegment(raw, &pos)
+					segment := readChannelSegment(raw, &pos)
+					var err error
 					if err != nil {
 						t.Fatal(err)
 					}

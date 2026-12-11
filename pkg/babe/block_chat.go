@@ -489,12 +489,7 @@ func (st *chatState) chatLuma(cs *channelStreams, l palLayout) error {
 			i++
 		}
 	}
-	if cs.fg, err = newDeltaStream(palDeltas(fg), len(fg)); err != nil {
-		return err
-	}
-	if cs.bg, err = newDeltaStream(palDeltas(bg), len(bg)); err != nil {
-		return err
-	}
+	cs.fg, cs.bg = newDeltaStream(palDeltas(fg), len(fg)), newDeltaStream(palDeltas(bg), len(bg))
 	return nil
 }
 
