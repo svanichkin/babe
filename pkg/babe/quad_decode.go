@@ -73,16 +73,6 @@ func (d *Decoder) decodeQuadImage(segments [3][]byte, w, h int) {
 			decodeValidatedQuadPlane(segments[i], planes[i], w, h)
 		}
 	})
-	if d.GlyphsOnly {
-		processStreams(4, n, d.Parallel, func(i int) {
-			start, end := n*i/4, n*(i+1)/4
-			for j := start; j < end; j++ {
-				v, p := planes[0][j], d.dst.Pix[j*4:j*4+4]
-				p[0], p[1], p[2], p[3] = v, v, v, 255
-			}
-		})
-		return
-	}
 	processStreams(4, n, d.Parallel, func(i int) {
 		start, end := n*i/4, n*(i+1)/4
 		y := planes[0][start:end]

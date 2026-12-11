@@ -1,10 +1,5 @@
 package babe
 
-// TextBoxScale: a frame larger than the cells' pixels is averaged down to them
-// (each pixel the mean of the camera's pixels it covers) instead of taking
-// one camera pixel for each.
-var TextBoxScale = true
-
 // boxScale averages the part of the frame the cells take (scaled to
 // scaledW x scaledH, the cells' w x h from xOffset, yOffset) down to w x h
 // pixels, each the mean of the source pixels it covers. The rows of a

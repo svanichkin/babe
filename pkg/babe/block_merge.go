@@ -1,7 +1,6 @@
 package babe
 
 import (
-	"fmt"
 	"math"
 	"math/bits"
 )
@@ -16,9 +15,8 @@ import (
 // picture is the same. The encoder plans its macroblocks first (planMerge:
 // each whole one's values and mask, as squareCore makes them), merges a
 // channel when at least blockMergeMin of its macroblocks go, and codes
-// from the plan, skipping the merged ones. The planar decoder reads the
-// groups as they are (decodeChannelToPlane); the other paths have the
-// streams expanded back first (mergePayload).
+// from the plan, skipping the merged ones. The decoder reads the groups as
+// they are (decodeChannelToPlane). Lossless pictures are never merged.
 
 const channelFlagMerge = 1 << 6
 
@@ -106,165 +104,6 @@ func (w *bitAppender) bit(v bool) {
 	w.n++
 }
 
-// deltaValues decodes a value stream (the first value, then int8 deltas).
-func deltaValues(packed []byte, n int) ([]byte, error) {
-	if n == 0 {
-		return nil, nil
-	}
-	if len(packed) < n {
-		return nil, fmt.Errorf("block: value stream truncated")
-	}
-	v := make([]byte, n)
-	v[0] = packed[0]
-	for i := 1; i < n; i++ {
-		v[i] = decodeDelta8(v[i-1], int8(packed[i]))
-	}
-	return v, nil
-}
-
-// deltaPack codes values as a value stream.
-func deltaPack(v []byte) []byte {
-	if len(v) == 0 {
-		return nil
-	}
-	out := make([]byte, len(v))
-	out[0] = v[0]
-	for i := 1; i < len(v); i++ {
-		out[i] = byte(encodeDelta8(v[i-1], v[i]))
-	}
-	return out
-}
-
-// mergePayload expands a merged raw block payload's flat macroblocks back
-// (merging is mergeScratch.merge's).
-func mergePayload(raw []byte, forward bool) ([]byte, error) {
-	if forward {
-		return nil, fmt.Errorf("block: merging is mergeScratch's")
-	}
-	h, chans, err := splitPayload(raw, channelFlagMerge, false)
-	if err != nil {
-		return nil, err
-	}
-	if h.macro <= h.small {
-		return nil, fmt.Errorf("block: merging needs macroblocks")
-	}
-	for c := range chans {
-		if err = unmergeChannel(&h, &chans[c]); err != nil {
-			return nil, err
-		}
-	}
-	return joinPayload(raw, channelFlagMerge, chans), nil
-}
-
-// unmergeChannel expands one channel's merged macroblocks back.
-func unmergeChannel(h *payloadHeader, ch *payloadChannel) error {
-	fg, err := deltaValues(ch.st[3], ch.blocks)
-	if err != nil {
-		return err
-	}
-	gw, gh := h.fullW/h.macro, h.fullH/h.macro
-	per := (h.macro / h.small) * (h.macro / h.small)
-	sizeR, typeR := newBitReader(ch.st[0]), newBitReader(ch.st[1])
-	lead, err := mergeLayout(&sizeR, gw, gh, nil)
-	if err != nil {
-		return err
-	}
-	var size bitAppender
-	if lead == nil {
-		// Not merged: the size bits without the head bit.
-		for range gw * gh {
-			big, err := sizeR.readBit()
-			if err != nil {
-				return err
-			}
-			size.bit(big)
-		}
-		ch.st[0] = size.b
-		return nil
-	}
-	var typ bitAppender
-	vals := make([]byte, 0, ch.blocks)
-	group := make([]byte, gw*gh) // a leader's value, by its index
-	k := 0
-	next := func() (byte, error) {
-		if k >= len(fg) {
-			return 0, fmt.Errorf("block: merged values overrun")
-		}
-		k++
-		return fg[k-1], nil
-	}
-	for y := range gh {
-		for x := range gw {
-			i := y*gw + x
-			switch {
-			case lead[i] > 0:
-				if _, err := typeR.readBit(); err != nil { // the leader's
-					return err
-				}
-				v, err := next()
-				if err != nil {
-					return err
-				}
-				group[i] = v
-				size.bit(true)
-				typ.bit(false)
-				vals = append(vals, v)
-				continue
-			case lead[i] < 0:
-				// Covered: the value of its group's leader, up and to the
-				// left at a multiple of the group's side.
-				v, found := byte(0), false
-				for n := 2; n <= 8 && !found; n *= 2 {
-					lx, ly := x/n*n, y/n*n
-					if l := lead[ly*gw+lx]; int(l) == n {
-						v, found = group[ly*gw+lx], true
-					}
-				}
-				if !found {
-					return fmt.Errorf("block: a merged macroblock without a leader")
-				}
-				size.bit(true)
-				typ.bit(false)
-				vals = append(vals, v)
-				continue
-			}
-			big, err := sizeR.readBit()
-			if err != nil {
-				return err
-			}
-			size.bit(big)
-			n := 1
-			if !big {
-				n = per
-			}
-			for range n {
-				t, err := typeR.readBit()
-				if err != nil {
-					return err
-				}
-				typ.bit(t)
-				v, err := next()
-				if err != nil {
-					return err
-				}
-				vals = append(vals, v)
-			}
-		}
-	}
-	for k < len(fg) {
-		t, err := typeR.readBit()
-		if err != nil {
-			return err
-		}
-		typ.bit(t)
-		v, _ := next()
-		vals = append(vals, v)
-	}
-	ch.st[0], ch.st[1], ch.st[3] = size.b, typ.b, deltaPack(vals)
-	ch.blocks = len(vals)
-	return nil
-}
-
 // macroPlan is a macroblock's planned coding: whole, and then its values
 // and mask (squareCore's).
 type macroPlan struct {
@@ -292,13 +131,9 @@ func (s *encoderChannelScratch) planMerge(plane []uint8, stride, fullW, fullH, n
 		for mx := 0; mx < fullW; mx += n {
 			r := &s.mRes[(my/n)*gw+mx/n]
 			*r = macroPlan{}
-			if s.wholeMacro {
-				r.big = true
-			} else {
-				sp := blockSpread(spread, mx, my)
-				_, lo, hi := s.pyr[n/4].at(mx, my, n)
-				r.big = sp > 255 || sp > 0 && int32(hi)-int32(lo) < sp
-			}
+			sp := blockSpread(spread, mx, my)
+			_, lo, hi := s.pyr[n/4].at(mx, my, n)
+			r.big = sp > 255 || sp > 0 && int32(hi)-int32(lo) < sp
 			if r.big {
 				r.fg, r.bg, r.pat, r.bits = s.squareCore(plane, stride, mx, my, n)
 			}

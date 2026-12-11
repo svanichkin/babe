@@ -22,7 +22,6 @@ type payloadHeader struct {
 	small, macro, w, h, channels            int
 	w4, h4, fullW, fullH, groups, maxBlocks int
 	merged                                  bool // channelFlagMerge: the size stream holds the merge quadtree too
-	palette                                 bool // channelFlagPalette: the pattern stream holds palette indices too
 	extValues                               bool // the values given apart (the chat mode: block_chat.go): the value streams may be empty
 }
 
@@ -43,14 +42,13 @@ func parsePayloadHeader(data []byte) (payloadHeader, error) {
 		return h, fmt.Errorf("invalid block sizes %d/%d", h.small, h.macro)
 	}
 	mask := data[9]
-	if mask&channelFlagY == 0 || mask & ^byte(channelFlagY|channelFlagCb|channelFlagCr|channelFlagLossless|channelFlagPredict|channelFlagGlyph|channelFlagMerge|channelFlagPalette) != 0 {
+	if mask&channelFlagY == 0 || mask & ^byte(channelFlagY|channelFlagCb|channelFlagCr|channelFlagLossless|channelFlagPredict|channelFlagMerge) != 0 {
 		return h, fmt.Errorf("invalid channel mask %d", mask)
 	}
 	h.merged = mask&channelFlagMerge != 0
-	h.palette = mask&channelFlagPalette != 0
 	if mask&channelFlagLossless != 0 {
 		color := mask & (channelFlagCb | channelFlagCr)
-		if h.small != 1 || h.macro != 2 || (color != 0 && color != channelFlagCb|channelFlagCr) {
+		if h.small != 1 || h.macro != 2 || (color != 0 && color != channelFlagCb|channelFlagCr) || h.merged {
 			return h, fmt.Errorf("invalid lossless block sizes or channel mask")
 		}
 	}
@@ -112,11 +110,6 @@ func (h payloadHeader) checkLength(stream, n, blocks int) error {
 		valid = n == (blocks+7)/8
 	case 2:
 		valid = n <= (h.w4*h.h4+7)/8
-		if h.palette {
-			// The quality, an index a 4x4 or larger mask and the masks
-			// not in the palette.
-			valid = n <= 32+4*h.maxBlocks+(h.w4*h.h4+7)/8
-		}
 	case 3:
 		valid = n == blocks || h.extValues && n == 0
 	case 4:
@@ -135,16 +128,13 @@ type payloadStream struct {
 	size     int
 	method   byte
 	err      error
-	next     *palCarryCh // the palette stream's models after it (kept when it is taken)
-	meta     *metaCarry  // a sizes or types stream's models after it (likewise)
+	meta     *metaCarry // a sizes or types stream's models after it (kept when it is taken)
 }
 
 type payloadPacker struct {
 	buffers  [15][]byte
 	contrast [3][]byte
-	ctx      bool      // also try the context-coded methods (Encoder.BlockCtx)
-	mask     bool      // also try the context-coded masks (Encoder.BlockMask)
-	carry    *palCarry // block video's palette models carried (nil: none)
+	carry    *palCarry // block video's models carried (nil: none)
 }
 
 // Limit entropy workers to avoid oversubscribing the image conversion workers.
@@ -259,34 +249,6 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 		if job.method != methodCtxRange && len(p.buffers[i]) < len(job.src) {
 			job.dst, job.method = p.buffers[i], method
 		}
-		if h.palette && i%5 == 2 {
-			// The palette's stream by its own models (block_palette.go).
-			var carry *palCarryCh
-			if p.carry != nil {
-				carry = &p.carry.ch[i/5]
-			}
-			if c, next := encodePalStream(job.src, carry); c != nil && len(c) < len(job.dst) {
-				job.dst, job.method, job.next = c, methodPalette, next
-			}
-		}
-		if p.mask && i%5 == 2 && h.macro >= 4 && !h.palette {
-			base := i - 2
-			if c := encodeCtxMask(h, streams[base].src, streams[base+1].src, job.src, blocks[i/5]); c != nil && len(c) < len(job.dst)-len(job.dst)/cmaskGain {
-				job.dst, job.method = c, methodCtxMask
-			}
-		}
-		if p.ctx && (p.carry == nil || i%5 >= 2) {
-			var c []byte
-			m := byte(methodCtxBits)
-			if i%5 < 3 {
-				c = encodeCtxBits(job.src)
-			} else {
-				c, m = encodeCtxDelta(job.src), methodCtxDelta
-			}
-			if len(c) < len(job.dst) {
-				job.dst, job.method = c, m
-			}
-		}
 	})
 	size := 26 + h.channels*4 + count*9
 	for i := 0; i < count; i++ {
@@ -294,16 +256,6 @@ func (p *payloadPacker) compress(raw, dst []byte, parallel bool) ([]byte, error)
 			return nil, streams[i].err
 		}
 		size += len(streams[i].dst)
-		if BlockPartStats != nil {
-			BlockPartStats.Streams[i/5][i%5] += len(streams[i].dst)
-			if streams[i].method == methodPalette {
-				BlockPartStats.PalHead += palHeadLen(streams[i].dst, p.carry != nil)
-				BlockPartStats.PalStreams++
-			}
-		}
-		if p.carry != nil && streams[i].method == methodPalette && streams[i].next != nil {
-			p.carry.ch[i/5] = *streams[i].next // the models as the decoder will have them
-		}
 		if p.carry != nil && streams[i].method == methodCtxBits && streams[i].meta != nil {
 			p.carry.meta[i/5][i%5] = *streams[i].meta
 		}
@@ -343,7 +295,7 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 	var blocks [3]int
 	count := h.channels * 5
 	size := payloadHeaderSize + h.channels*4 + count*4
-	hasContrast, hasMask := false, false
+	hasContrast := false
 	// Parse and bound every stream before allocating the output or launching jobs.
 	for c := 0; c < h.channels; c++ {
 		blocks[c], err = r.u32()
@@ -383,20 +335,16 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 				if stored != n {
 					return nil, fmt.Errorf("incorrect raw stream length")
 				}
-			case methodCtxMask:
-				hasMask = true
-				if s != 2 {
-					return nil, fmt.Errorf("context-coded masks require a mask stream")
-				}
 			case methodCtxRange:
 				if s < 3 {
 					return nil, fmt.Errorf("context range coding requires a value stream")
 				}
-			case methodPalette:
-				if s != 2 {
-					return nil, fmt.Errorf("palette coding requires a mask stream")
+			case methodCtxBits:
+				// Only block video's carried sizes and types.
+				if carry == nil || s >= 2 {
+					return nil, fmt.Errorf("unsupported compression method %d", method[0])
 				}
-			case methodByteRange, methodCtxBits, methodCtxDelta:
+			case methodByteRange:
 			default:
 				return nil, fmt.Errorf("unsupported compression method %d", method[0])
 			}
@@ -432,30 +380,16 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 	processStreams(count, size, parallel, func(i int) {
 		job := &streams[i]
 		switch job.method {
-		case methodCtxMask:
-			// After the channel's size and type streams.
 		case methodRaw:
 			copy(job.dst, job.src)
 		case methodByteRange, methodContrastRange:
 			job.err = decodeByteRangeInto(job.dst, job.src)
 		case methodCtxBits:
-			if carry != nil && i%5 < 2 {
-				mc := &carry.meta[i/5][i%5]
-				mc.ready()
-				job.err = decodeRestBits(job.dst, job.src, &mc.m)
-				break
-			}
-			job.err = decodeCtxBits(job.dst, job.src)
-		case methodCtxDelta:
-			job.err = decodeCtxDelta(job.dst, job.src)
+			mc := &carry.meta[i/5][i%5]
+			mc.ready()
+			job.err = decodeRestBits(job.dst, job.src, &mc.m)
 		case methodCtxRange:
 			job.err = decodeCtxRangeInto(job.dst, job.src)
-		case methodPalette:
-			var c *palCarryCh
-			if carry != nil {
-				c = &carry.ch[i/5]
-			}
-			job.err = decodePalStream(job.dst, job.src, c)
 		default:
 			job.err = fmt.Errorf("unsupported compression method %d", job.method)
 		}
@@ -465,19 +399,7 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 			return nil, streams[i].err
 		}
 	}
-	if hasMask {
-		processStreams(h.channels, size, parallel, func(c int) {
-			i := c*5 + 2
-			if streams[i].method == methodCtxMask {
-				streams[i].err = decodeCtxMask(streams[i].dst, streams[i].src, h, streams[i-2].dst, streams[i-1].dst, blocks[c])
-			}
-		})
-		for c := 0; c < h.channels; c++ {
-			if err := streams[c*5+2].err; err != nil {
-				return nil, err
-			}
-		}
-	}
+
 	if hasContrast {
 		// The inverse predictors read only their own channel's streams. Parallelize
 		// substantial payloads after entropy workers have completed the dependencies.
@@ -591,7 +513,7 @@ func validatePayloadExt(data []byte, ext bool) error {
 				return err
 			}
 		}
-		if count != blocks || !(h.extValues && len(streams[3]) == 0) && len(streams[4]) != patterns || !h.palette && len(streams[2]) != (patternBits+7)/8 {
+		if count != blocks || !(h.extValues && len(streams[3]) == 0) && len(streams[4]) != patterns || len(streams[2]) != (patternBits+7)/8 {
 			return fmt.Errorf("inconsistent channel streams")
 		}
 	}

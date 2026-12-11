@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"github.com/svanichkin/Babe/internal/textmap"
 	"image"
 	"io"
 	"sync"
@@ -38,132 +37,34 @@ type Encoder struct {
 	// Set to false to reduce goroutine overhead and allocations.
 	Parallel bool
 
-	// TernaryThin also searches ternary splits across sides of 4 on thin
-	// blocks (lines one pixel wide, as in charts and screenshots). By
-	// default only sides of 8 and more are searched: faster, the same format.
-	TernaryThin bool
 	// BTCLeaves lets textured BSP1 luma leaves carry a two-tone texture: a
 	// mask of 2 x 2 pixel cells, enlarged smoothly by the decoder, around the
 	// leaf's value.
 	BTCLeaves bool
 	// BTCFine also allows one-pixel cells: more detail, sharper and noisier.
 	BTCFine bool
-	// BlendGrain (-grain with split): the blend adds its film grain
-	// (fading out by q66); by default none.
-	BlendGrain bool
-	// HybridBlocks (-hblock=M[:S]) sets the block layer's macroblock and
-	// small block sides (zero: by quality; see ValidHybridBlocks).
-	HybridBlocks [2]int
-	// BlockChroma (experimental) codes the block mode's chroma as one
-	// solid value per macroblock: no two-tone chroma blocks.
-	BlockChroma bool
-	// BlockSolidLuma (experimental, 0: off; block mode and the block
-	// cells of Hybrid) keeps a block luma block
-	// two-tone only when its squared error saving exceeds c·step² per bit
-	// of its second value and mask.
-	BlockSolidLuma float64
-	// BlockCtx (experimental) also packs the block streams with
-	// adaptive context models: bits by the bits before them, values by the
-	// magnitude of the one before (each stream keeps its smallest packing).
-	BlockCtx bool
-	// BlockMask (-cmask) also tries the masks of 4x4 and larger blocks
-	// context coded (method 22: the place in the mask and the neighbouring
-	// pixels' mask bits), keeping the smaller packing.
-	BlockMask bool
-	// Cells, when set, counts the masks of the block pictures coded
-	// (block_cells.go); the files are not changed.
-	Cells *CellStats
-	// Palette, when set, codes the masks by this palette learnt from the
-	// stream (block_palette.go; its decoder's: BlockVideoEncoder), not the
-	// built-in one.
-	Palette *AdaptivePalette
 	// recordLuma keeps the luma's blocks and masks (the chat mode:
 	// block_chat.go) in e.ch[chY].cells; chatExt leaves the luma's values
 	// out of the payload (given apart).
 	recordLuma, chatExt bool
 	// photo: a picture, or block video's (encodeOwn), not a layer of another's.
 	photo bool
-	// BlockPalette (experimental) writes 4x4 and 8x8 masks as indices
-	// into the palette of cells learnt from calls (block_palette.go).
-	BlockPalette bool
-	// BlockPredict (-cpred, experimental) stores the block mode's block
+	// blockPredict (block video, from blockVideoPredictFrom) stores the block mode's block
 	// values as differences from the median of the decoded pixels at each
 	// block's corner, the second value of a two-tone block from its first
 	// (block_predict.go).
-	BlockPredict bool
-	// BlockGlyphs (-cglyph, experimental) draws the block mode's
-	// two-tone 8x8 blocks with two tiles of the text's glyphs, the file holding
-	// only their numbers (block_glyphs.go).
-	BlockGlyphs bool
+	blockPredict bool
 
-	// TextDirect (-ctextdirect, experimental, ModeText): the picture not
-	// resampled to the cells' pixels: the text coder reads each from the
-	// picture's pixel under it.
-	TextDirect bool
-	// BlockStepMax (experimental, 0: none) caps the block mode's
-	// luma and chroma quantization steps (the steps are the encoder's
-	// alone: the values go into the file as they are).
-	BlockStepMax [2]int
-	// BlockChromaQ (experimental, 0: none) holds the chroma back: below
-	// the quality, the chroma's quantization step and its solid blocks'
-	// threshold are this quality's (the encoder's alone, as the steps). From
-	// the block q15 to q21 the bytes go to the chroma alone while the
-	// luma stays at the 4x4 blocks' (docs/BSP1_EXPERIMENTS.md).
-	BlockChromaQ int
-	// BlockKnobs (measurements, cmd/blockscale): the block mode's
-	// parameters by hand instead of its scale's at the quality.
-	BlockKnobs *BlockKnobs
-	// HybridHalfMask stores the masks of the hybrid's block mode's blocks of 4
-	// and 8 pixels at half resolution (a bit per 2x2 square). The command
-	// line's -hybrid turns it on, with HybridFlatChroma and HybridCompact.
-	HybridHalfMask bool
-	// HybridFlatChroma codes the chroma of the hybrid's
-	// block cells as one solid value per macroblock.
-	HybridFlatChroma bool
-	// HybridCompact codes the hybrid's cell map a bit per
-	// cell in contexts and its stream lengths shorter. It also stores the
-	// second level as within-block contrast and omits implied flat-chroma
-	// streams. These flags require an updated hybrid decoder.
-	HybridCompact bool
-	// HybridCtxSecond (-h2ctx, experimental) codes the second values of the
-	// hybrid's two-tone blocks context coded with the first values.
-	HybridCtxSecond bool
-	// hybridHF (the blend sets it) is the hybrid's noise threshold from A at
-	// q0 to B at q99 as B + (A-B)(1-t^P), t = q/99: P > 1 keeps it near A
-	// longer (1: straight; 0: the default); QS its quality from.
-	hybridHF [4]float64
-	// HybridShare (experimental, -hybshare=P), with hybridHF's QS: the
-	// hybrid takes the share t^P of its candidate cells, the noisiest first,
-	// t the way from QS to q99, instead of a noise threshold.
-	HybridShare float64
-	// ScreenTol (experimental, -screen=TY,TC): on screen content every
-	// cell is coded by our cell colour coder; ScreenTol-1 packs the luma
-	// and chroma tolerances (bytes 0 and 1); 0: off.
-	ScreenTol int
-	// CellMapOut (-cellmap=FILE): a PNG of the luma cells' kinds and
-	// which coder takes them (bsp_cellmapimg.go).
-	CellMapOut string
-
-	// TextNN routes learned text/graphics cells through the exact colour coder.
-	// Experimental; the photo tree handles the remaining cells.
-	TextNN bool
-	// TextNNThreshold is the score threshold (1..255); zero uses 160.
-	TextNNThreshold int
-	textDetector    textmap.Detector
-	// Blend (split unless -noblend) fades the means in and out along the
+	// Blend (split) fades the means in and out along the
 	// quality scale (bsp_blend.go).
 	Blend bool
 	// Fast plans BSP1 without ternary (1:2:1) splits: about 1.5x faster
 	// encoding for about 3-8% more bytes.
 	Fast bool
-	// FilmGrain measures the source's grain and codes a model of it, which
-	// the decoder synthesizes on large BSP1 leaves (off: none; the noise
-	// does not match the source's, so it costs PSNR and SSIM).
-	FilmGrain bool
-	// Hybrid codes noisy 8x8 BSP1 cells by the block mode itself, in a
+	// hybrid codes noisy 8x8 BSP1 cells by the block mode itself, in a
 	// layer of their own ahead of the tree (more cells at higher
 	// qualities); the search plans and codes only the rest.
-	Hybrid bool
+	hybrid bool
 	// palCarry: block video's palette streams' models carried from picture
 	// to picture (BlockVideoEncoder's; nil: none).
 	palCarry *palCarry
@@ -173,13 +74,6 @@ type Encoder struct {
 	// splitVideo: the encoder of a SplitVideoEncoder (its frames stay
 	// split's at q100: the next frame copies their planes).
 	splitVideo bool
-	// MinSide (2, 4, 8, 16 or 32) keeps BSP1 luma blocks from splitting into a
-	// side below it: the smallest blocks are leaves, textured where that
-	// pays (experimental; 0: down to single pixels).
-	MinSide int
-
-	// LegacySplit keeps the earlier BSP1 split decisions and reconstruction.
-	LegacySplit bool
 
 	yPlane      []uint8
 	cbPlane     []uint8
@@ -194,20 +88,17 @@ type Encoder struct {
 
 	packer payloadPacker
 
-	bspRec      []*bspChannel  // last BSP1 reconstruction, for tests
-	bspChans    [3]*bspChannel // reusable BSP1 channels
-	bspSmooth   [3][]byte      // smoothed planes of split layers
-	bspLuma     *bspChannel    // the luma channel being coded (grain)
-	grainScale  float64        // the blend's grain strength (0: full)
-	hybridQ     int            // the blend's quality for the hybrid threshold (0: the tree's)
-	lossless    bool           // split q100: every cell ours, exact in RGB
-	blendScreen bool           // the blend's hybrid starts at blendScreenQS on screen content
-	srcImg      image.Image    // the image being encoded (our cell colour coder codes its RGB)
-	blendGrain  bool           // the blend set the grain (none on screen content)
-	screen      int8           // screen content: 0 not yet told, 1 no, 2 yes
-	cellMap     *cellMap       // the luma cells' features (Encoder.cells)
-	text        textScratch    // the text's buffers (ModeText)
-	bspHyb      []byte         // the hybrid's block layer of the current encode
+	bspRec    []*bspChannel  // last BSP1 reconstruction, for tests
+	bspChans  [3]*bspChannel // reusable BSP1 channels
+	bspSmooth [3][]byte      // smoothed planes of split layers
+	bspLuma   *bspChannel    // the luma channel being coded
+	hybridQ   int            // the blend's quality for the hybrid layer (0: the tree's)
+	lossless  bool           // split q100: every cell ours, exact in RGB
+	srcImg    image.Image    // the image being encoded (our cell colour coder codes its RGB)
+	screen    int8           // screen content: 0 not yet told, 1 no, 2 yes
+	cellMap   *cellMap       // the luma cells' features (Encoder.cells)
+	text      textScratch    // the text's buffers (ModeText)
+	bspHyb    []byte         // the hybrid's block layer of the current encode
 }
 
 func NewEncoder() *Encoder {
@@ -231,7 +122,7 @@ func (e *Encoder) ensurePlanes(w, h int) {
 }
 
 func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH int, useMacro bool, scratch *encoderChannelScratch) (uint32, []byte, []byte, []byte, []uint8, []uint8, error) {
-	if !scratch.palOn && !scratch.recordCells {
+	if !scratch.recordCells {
 		return e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
 	}
 	n, sz, ty, pat, fg, bg, err := e.encodeChannelBody(plane, stride, w4, h4, fullW, fullH, useMacro, scratch)
@@ -239,11 +130,6 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 	if err == nil && scratch.recordCells {
 		// The blocks and masks kept (the chat mode: block_chat.go).
 		scratch.cells, err = layoutCells(l, sz, ty, pat, nil)
-	}
-	if err == nil && scratch.palOn {
-		// The palettes (block_palette.go): the masks as ever, then the
-		// stream rewritten by the channel's layout.
-		pat, err = scratch.palTransform(l, sz, ty, pat, encQuality)
 	}
 	return n, sz, ty, pat, fg, bg, err
 }
@@ -375,22 +261,12 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 				minV := min(v0, v1, v2, v3)
 				maxV := max(v0, v1, v2, v3)
 
-				useBig := scratch.wholeMacro || int32(maxV)-int32(minV) < blockSpread(spread, mx, my)
+				useBig := int32(maxV)-int32(minV) < blockSpread(spread, mx, my)
 				sizeW.writeBit(useBig)
 
-				if useBig && scratch.wholeMacro {
-					// One solid value for the 2x2 block.
-					scratch.fgVals = append(scratch.fgVals, quantizeLevel(byte((uint32(v0)+uint32(v1)+uint32(v2)+uint32(v3))/4), step))
-					typeW.writeBit(false)
-					blockCount++
-				} else if useBig {
+				if useBig {
 					fg, bg, bits := quadLevels(v0, v1, v2, v3, step)
 					isPattern := fg != bg
-					if isPattern && scratch.lambda > 0 {
-						if v, solid := rdSolid(plane, stride, mx, my, 2, 2, fg, bg, bits, step, scratch.lambda); solid {
-							fg, bg, isPattern = v, v, false
-						}
-					}
 
 					scratch.fgVals = append(scratch.fgVals, fg)
 					if isPattern {
@@ -437,10 +313,9 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	}
 
 	// 2x2 small blocks without a lambda take the quick path (scratch.quad).
-	quads := smallBlock == 2 && scratch.lambda == 0
+	quads := smallBlock == 2
 	// 4x4 and 8x8 blocks the same way (scratch.square), when nothing
 	// reshapes their masks.
-	squares := !encodeDither && !encodePattern2 && !scratch.glyph && scratch.lambda == 0
 	// The 4x4 and 8x8 blocks' sums and extremes, once (scratch.pyramid).
 	pyr := macroBlock == 4 || macroBlock == 8
 	if pyr {
@@ -457,7 +332,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 	}
 	// Merging (block_merge.go): the macroblocks planned first, then coded
 	// from the plan, the merged ones skipped.
-	planned := scratch.merge && pyr && squares && useMacro
+	planned := scratch.merge && pyr && useMacro
 	if scratch.merge && !planned {
 		sizeW.writeBit(false)
 	}
@@ -484,7 +359,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 				if r.big {
 					scratch.fgVals = append(scratch.fgVals, r.fg)
 					if r.pat {
-						scratch.writeMask(&patternW, r.bits, macroBlock)
+						patternW.writeBits(r.bits, uint8(macroBlock*macroBlock))
 						scratch.bgVals = append(scratch.bgVals, r.bg)
 					}
 					typeW.writeBit(r.pat)
@@ -497,8 +372,6 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 			switch {
 			case planned:
 			case !useMacro:
-			case scratch.wholeMacro:
-				useBig = true
 			case pyr:
 				// canUseBigBlockChannel from the pyramid
 				sp := blockSpread(spread, mx, my)
@@ -514,7 +387,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 				var fg, bg uint8
 				var isPattern bool
 				var err error
-				if squares && (macroBlock == 4 || macroBlock == 8) {
+				if macroBlock == 4 || macroBlock == 8 {
 					fg, bg, isPattern = scratch.square(plane, stride, mx, my, macroBlock, &patternW)
 				} else {
 					fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, macroBlock, macroBlock, &patternW)
@@ -555,7 +428,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 						var fg, bg uint8
 						var isPattern bool
 						var err error
-						if squares && smallBlock == 4 {
+						if smallBlock == 4 {
 							fg, bg, isPattern = scratch.square(plane, stride, xx, yy, 4, pw)
 						} else {
 							fg, bg, isPattern, err = scratch.block(plane, stride, height, xx, yy, smallBlock, smallBlock, pw)
@@ -595,7 +468,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 			var fg, bg uint8
 			var isPattern bool
 			var err error
-			if squares && smallBlock == 4 {
+			if smallBlock == 4 {
 				fg, bg, isPattern = scratch.square(plane, stride, mx, my, 4, pw)
 			} else {
 				fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
@@ -631,7 +504,7 @@ func (e *Encoder) encodeChannelBody(plane []uint8, stride, w4, h4, fullW, fullH 
 			var fg, bg uint8
 			var isPattern bool
 			var err error
-			if squares && smallBlock == 4 {
+			if smallBlock == 4 {
 				fg, bg, isPattern = scratch.square(plane, stride, mx, my, 4, pw)
 			} else {
 				fg, bg, isPattern, err = scratch.block(plane, stride, height, mx, my, smallBlock, smallBlock, pw)
@@ -683,7 +556,7 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 	switch {
 	case e.Mode == ModeText:
 		// text cells, the quality over their scales (TextScale).
-		return e.text.encode(img, TextScale(quality, b.Dx(), b.Dy()), e.TextDirect)
+		return e.text.encode(img, TextScale(quality, b.Dx(), b.Dy()))
 	}
 	if e.Mode == ModeSplit && quality >= 100 && !bwmode && !e.splitVideo {
 		// A photograph without transparency: the lossless photo coder (not
@@ -703,12 +576,11 @@ func (e *Encoder) Encode(img image.Image, quality int, bwmode bool) ([]byte, err
 func (e *Encoder) encodeOwn(img image.Image, quality int, bwmode bool) ([]byte, error) {
 	e.photo = true
 	defer func() { e.photo = false }()
-	return e.encode(img, quality, bwmode, e.BlockChromaQ)
+	return e.encode(img, quality, bwmode)
 }
 
-// encode is Encode at the block mode's own quality, the chroma held at
-// chromaQ (Encoder.BlockChromaQ).
-func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int) ([]byte, error) {
+// encode is Encode at the block mode's own quality.
+func (e *Encoder) encode(img image.Image, quality int, bwmode bool) ([]byte, error) {
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
 
@@ -725,18 +597,15 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	if err := checkImageSize(w, h); err != nil {
 		return nil, err
 	}
-	// The block mode's own scale (blockScale, or BlockKnobs by
+	// The block mode's own scale (blockScale, or blockKnobs by
 	// hand); the split and hybrid modes keep the first curve.
-	scaled := e.Mode != ModeSplit && !e.Hybrid && encQuality != 100
-	var knobs BlockKnobs
+	scaled := e.Mode != ModeSplit && !e.hybrid && encQuality != 100
+	var knobs blockKnobs
 	photoTone := 0
 	scaleSpread = -1
 	if scaled {
 		knobs = blockScale(encQuality)
-		if e.BlockKnobs != nil {
-			knobs = *e.BlockKnobs
-		}
-		if e.photo && e.BlockKnobs == nil {
+		if e.photo {
 			knobs, photoTone = photoKnobs(encQuality, knobs)
 		}
 		smallBlock, macroBlock = knobs.Macro/2, knobs.Macro
@@ -755,43 +624,13 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 	if scaled {
 		yStep, cStep, chromaSolid = knobs.YStep, knobs.CStep, knobs.ChromaSolid
 	}
-	if cq := chromaQ; cq > 0 && cq < encQuality && encQuality != 100 {
-		if scaled {
-			kc := blockScale(cq)
-			cStep, chromaSolid = kc.CStep, kc.ChromaSolid
-		} else {
-			_, cStep = quantStepsForQuality(cq)
-			chromaSolid = max(0, (40*256-profileForQuality(cq))/40)
-		}
-	}
-	if m := e.BlockStepMax[0]; m > 0 {
-		yStep = min(yStep, m)
-	}
-	if m := e.BlockStepMax[1]; m > 0 {
-		cStep = min(cStep, m)
-	}
 	e.ch[chY].quantStep = yStep
 	e.ch[chCb].quantStep = cStep
 	e.ch[chCr].quantStep = cStep
 	e.ch[chY].solidThreshold = 0
 	e.ch[chY].toneMin = photoTone
-	for c := range e.ch {
-		e.ch[c].glyph = e.BlockGlyphs && encQuality != 100
-	}
 	e.ch[chCb].solidThreshold = chromaSolid
 	e.ch[chCr].solidThreshold = e.ch[chCb].solidThreshold
-	// BlockSolidLuma: two-tone luma blocks must pay c·step² per bit.
-	e.ch[chY].lambda = 0
-	if encQuality != 100 {
-		e.ch[chY].lambda = e.BlockSolidLuma * float64(yStep*yStep)
-	}
-	for _, c := range []int{chCb, chCr} {
-		// BlockChroma: one solid value per chroma macroblock.
-		e.ch[c].wholeMacro = e.BlockChroma && encQuality != 100
-		if e.ch[c].wholeMacro {
-			e.ch[c].solidThreshold = 256
-		}
-	}
 
 	// split q100 is lossless by its own means: the tree with every cell
 	// (the part cells along the border too) coded by our cell colour coder
@@ -845,23 +684,13 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		channelsMask |= channelFlagLossless
 	}
 	// Flat macroblocks merged (block_merge.go): the plain block mode's.
-	merge := encQuality != 100 && !e.BlockPredict && !e.BlockGlyphs && macroBlock > smallBlock &&
-		e.Mode != ModeSplit && !e.Hybrid
+	merge := encQuality != 100 && !e.blockPredict && macroBlock > smallBlock &&
+		e.Mode != ModeSplit && !e.hybrid
 	if merge {
 		channelsMask |= channelFlagMerge
 	}
-	// The cells' palette (block_palette.go).
-	palOn := (e.BlockPalette || e.Palette != nil) && encQuality != 100 && smallBlock >= 2 && e.Mode != ModeSplit && !e.Hybrid && !e.BlockPredict && !e.BlockGlyphs
-	if palOn {
-		channelsMask |= channelFlagPalette
-	}
 	for c := range e.ch {
 		e.ch[c].recordCells = e.recordLuma && c == chY
-		e.ch[c].palOn = palOn
-		e.ch[c].palAdaptive = e.Palette != nil
-		if palOn {
-			e.ch[c].pal = palTabs(encQuality, c, smallBlock == 4 && macroBlock == 8, e.Palette)
-		}
 	}
 	for c := range e.ch {
 		e.ch[c].merge = merge
@@ -1033,24 +862,11 @@ func (e *Encoder) encode(img image.Image, quality int, bwmode bool, chromaQ int)
 		return nil, err
 	}
 
-	e.packer.ctx = e.BlockCtx
-	e.packer.mask = e.BlockMask
 	raw := e.raw.Bytes()
-	if e.Cells != nil && encQuality != 100 && !e.Hybrid {
-		e.Cells.hand(raw, encQuality)
-	}
-	if e.BlockPredict {
+	if e.blockPredict {
 		// Predicted values (block_predict.go).
 		var err error
 		if raw, err = predictPayload(raw, true, e.Parallel); err != nil {
-			return nil, err
-		}
-	}
-	if e.BlockGlyphs && encQuality != 100 {
-		// Glyph tiles (block_glyphs.go), after the values' pass: that
-		// one reads the masks as they are.
-		var err error
-		if raw, err = glyphPayload(raw, true, e.Parallel); err != nil {
 			return nil, err
 		}
 	}

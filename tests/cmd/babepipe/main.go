@@ -175,16 +175,10 @@ func enc(kind, qs, wh, inPath, outPath string) error {
 		}
 	case "block":
 		e := babe.NewEncoder()
-		e.BlockPalette = true
 		v := babe.NewBlockVideoEncoder(e)
-		v.UseAcknowledgedPalette()
 		v.Chat = true
 		code = func(f *image.YCbCr) ([]byte, error) {
-			b, err := v.EncodeLadder(f, q)
-			if err == nil && b != nil {
-				err = v.AcknowledgePaletteFrame(b) // the receiver's word, at once
-			}
-			return b, err
+			return v.EncodeLadder(f, q)
 		}
 	default:
 		return fmt.Errorf("codec %q", kind)
@@ -252,7 +246,6 @@ func dec(kind, inPath, outPath string) error {
 		sd = babe.NewSplitVideoDecoder(d)
 	case "block":
 		bd = babe.NewBlockVideoDecoder(babe.NewDecoder())
-		bd.UseAcknowledgedPalette()
 	default:
 		return fmt.Errorf("codec %q", kind)
 	}

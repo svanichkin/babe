@@ -20,17 +20,6 @@ type channelStreams struct {
 	fg, bg             deltaStream
 	kinds              []byte // the luma's block sizes by 4x4 cell (block_rhomb.go), nil: not kept
 	kw                 int    // kinds' row
-	// The palettes (block_palette.go, usePalette): on, the next two-tone
-	// block, the masks the indices give (palOK) by two-tone block, the
-	// masks drawn, the layout's scratch, the adaptive palette and channel.
-	palOn    bool
-	palK     int
-	palPre   []uint64
-	palOK    []bool
-	palMasks []uint64
-	palW     palWork
-	palAP    *AdaptivePalette
-	palC     int
 }
 
 // mark records the s x s block at (x, y) in cs.kinds: by 4x4 cell its size
@@ -187,48 +176,6 @@ func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) error {
 	}
 	bg := cs.bg.nextFast()
 	fg4, bg4 := uint32(fg)*0x01010101, uint32(bg)*0x01010101
-	if cs.palOn && (s == 2 || s == 4 || s == 8) {
-		// By the palettes (block_palette.go): the mask in the stream's
-		// order, given by an index or read as ever.
-		m, err := cs.palMask(s)
-		if err != nil {
-			return err
-		}
-		row := func(dst []byte, nib uint64) {
-			mm := nibMask[nib&15]
-			binary.LittleEndian.PutUint32(dst, fg4&mm|bg4&^mm)
-		}
-		switch {
-		case s == 2:
-			pick := func(bit uint64) byte {
-				if bit != 0 {
-					return fg
-				}
-				return bg
-			}
-			plane[o], plane[o+1] = pick(m>>3&1), pick(m>>2&1)
-			plane[o+w], plane[o+w+1] = pick(m>>1&1), pick(m&1)
-		case s == 4:
-			for r := range 4 {
-				row(plane[o+r*w:], m>>(12-4*r))
-			}
-		case smallBlock == 4 && macroBlock == 8:
-			for q := range 4 {
-				qo := o + (q>>1)*4*w + (q&1)*4
-				sub := m >> (48 - 16*q)
-				for r := range 4 {
-					row(plane[qo+r*w:], sub>>(12-4*r))
-				}
-			}
-		default:
-			for r := range 8 {
-				b := m >> (56 - 8*r)
-				row(plane[o+r*w:], b>>4)
-				row(plane[o+r*w+4:], b)
-			}
-		}
-		return nil
-	}
 	if cs.pattern.left() < s*s {
 		return fmt.Errorf("decodeChannel: pattern stream truncated")
 	}
@@ -330,21 +277,11 @@ func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead 
 				if !t {
 					a[0], a[1], b[0], b[1] = fg, fg, fg, fg
 				} else {
-					if cs.bg.i >= cs.bg.n || !cs.palOn && cs.pattern.left() < 4 {
+					if cs.bg.i >= cs.bg.n || cs.pattern.left() < 4 {
 						return 0, fmt.Errorf("decodeChannel: pattern streams truncated")
 					}
 					c := [2]byte{cs.bg.nextFast(), fg}
-					var m uint8
-					if cs.palOn {
-						// By the palettes (block_palette.go).
-						pm, err := cs.palMask(2)
-						if err != nil {
-							return 0, err
-						}
-						m = uint8(pm)
-					} else {
-						m = cs.pattern.readBitsFast(4)
-					}
+					m := cs.pattern.readBitsFast(4)
 					a[0], a[1], b[0], b[1] = c[m>>3&1], c[m>>2&1], c[m>>1&1], c[m&1]
 				}
 				blocks++
@@ -380,7 +317,7 @@ func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH, gw int, lead 
 // lossless 2x2 macroblocks of 1x1 blocks: decodeQuadImage's); merged: the
 // payload's flat macroblocks merged (block_merge.go), each merged group
 // filled at once.
-func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kinds []byte, palette bool, c int, ap *AdaptivePalette, chat *chatState) (err error) {
+func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kinds []byte, chat *chatState) (err error) {
 	cs, err0 := parseChannel(data, chat != nil)
 	if err0 != nil {
 		return err0
@@ -396,19 +333,9 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kind
 		pat := cs.pattern.data
 		defer func() {
 			if err == nil {
-				var drawn []uint64
-				if cs.palOn {
-					drawn = cs.palMasks
-				}
-				chat.cells, err = layoutCells(l, cs.size.data, cs.typ.data, pat, drawn)
+				chat.cells, err = layoutCells(l, cs.size.data, cs.typ.data, pat, nil)
 			}
 		}()
-	}
-	if palette {
-		if err := cs.usePalette(c, l, ap); err != nil {
-			return err
-		}
-		defer cs.palNote() // learnt from, once drawn
 	}
 	if kinds != nil {
 		cs.kinds, cs.kw = kinds, (w+3)/4
@@ -535,14 +462,7 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kind
 // decodePlainPlanes decodes a plain block picture's channel segments
 // (cb, cr nil when absent) into d's planes, blurs the chroma (r > 0) and
 // converts them into pix (RGBA, stride a row).
-func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged, palette bool, pix []byte, stride int) error {
-	var ap *AdaptivePalette
-	if palette {
-		ap = d.Palette
-	}
-	if d.GlyphsOnly {
-		segs[1], segs[2] = nil, nil // the luma alone, as grey
-	}
+func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged bool, pix []byte, stride int) error {
 	for c := range 3 {
 		d.planes[c] = grow(d.planes[c], w*h)
 	}
@@ -574,7 +494,7 @@ func (d *Decoder) decodePlainPlanes(segs [3][]byte, w, h, r int, merged, palette
 		if c == 0 {
 			chat = d.chat
 		}
-		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged, kinds, palette, c, ap, chat); errs[c] != nil {
+		if errs[c] = decodeChannelToPlane(segs[c], w, h, d.planes[c], merged, kinds, chat); errs[c] != nil {
 			return
 		}
 		if kinds != nil && !d.blockVideo {

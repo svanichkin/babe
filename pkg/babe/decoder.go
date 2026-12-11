@@ -2,7 +2,6 @@ package babe
 
 import (
 	"bufio"
-	"cmp"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -21,30 +20,17 @@ type Decoder struct {
 	// chatModels: block video's chat colours' models, carried from picture
 	// to picture (a keyframe starts them anew: BlockVideoDecoder).
 	chatModels *chatModels
-	// palCarry: block video's palette streams' models, carried likewise.
+	// palCarry: block video's sizes and types streams' models, carried likewise.
 	palCarry *palCarry
 	text     textScratch // the text's buffers (ModeText)
-
-	// Palette, when set, is the cells' palette learnt from the stream
-	// (block_palette.go): used by the payloads coded with one, learning
-	// from each.
-	Palette *AdaptivePalette
 
 	// The chat mode (block_chat.go): the colour part of the picture being
 	// decoded (nil: none), the luma's blocks.
 	chat *chatState
 
-	// TextNearest (-textnearest, experimental): a picture of text cells
-	// (ModeText) drawn with each pixel the cell pixel under its centre.
-	TextNearest bool
-
 	// Parallel enables entropy workers, per-channel decoding and RGB conversion.
 	// Set to false to reduce goroutine overhead and allocations.
 	Parallel bool
-
-	// GlyphsOnly renders the stored first channel as grayscale for inspection.
-	// In lossless mode the first channel is G, not luminance.
-	GlyphsOnly bool
 
 	// Ref is the reference frame's Y, Cb and Cr planes for a frame of video
 	// (SplitVideoDecoder): blocks the frame copies come from them. Nil: a
@@ -53,12 +39,8 @@ type Decoder struct {
 	cut     *image.RGBA // a padded picture cut (block_pad.go)
 	refHalf bool        // the shifts of Ref by quarter pixels (bsp_halfpel.go)
 
-	// BlockChromaBlur is the radius of the box blurring the block
-	// mode's chroma at macroblocks of 4 and 8 (block_chroma_blur.go): 0
-	// blockChromaBlurDefault, a negative value none.
-	BlockChromaBlur int
-	cblurPlanes     [2][]byte
-	planes          [3][]byte // a plain block picture's Y, Cb, Cr (decode_planes.go)
+	cblurPlanes [2][]byte
+	planes      [3][]byte // a plain block picture's Y, Cb, Cr (decode_planes.go)
 
 	// DecodeNative's (decode_native.go): asked for, handed over by a
 	// decoder, the picture, the text's planes, a grey chroma.
@@ -72,35 +54,11 @@ type Decoder struct {
 	rhombSrc            [3][]byte // the luma's band as decoded (block_rhomb.go)
 	blockKinds          []byte    // the luma's block sizes by 4x4 cell (block_rhomb.go)
 
-	// ChromaBlur sets the radius of the box blurring the decoded chroma of
-	// error-split (BSP1) images, whose coarse levels leave coloured
-	// rectangles: 0 by the chroma level step (three quarters of it, up to
-	// 6), a negative value none.
-	ChromaBlur int
+	// noChromaBlur: the decoded chroma of error-split (BSP1) images is not
+	// blurred (split video).
+	noChromaBlur bool
 
 	drawn drawnPlanes // DecodePlanes' last, for Picture
-
-	// Seam is the largest step across the border of a textured leaf or
-	// block cell (BSP1) smoothed as a seam; larger steps are edges. 0
-	// means the default (four level steps of the tree, at most 64), a
-	// negative value none.
-	Seam int
-
-	// NoBumpFix leaves out the correction of the bumped luma (bumpFix;
-	// comparisons).
-	NoBumpFix bool
-
-	// ShowVertices replaces BSP1 images with error-split luma by their
-	// vertex map: the junctions the smooth rendering interpolates between, in
-	// their grey value on black.
-	ShowVertices bool
-	// NoGrain (measurements): no film grain laid over the image.
-	NoGrain bool
-	// BlockMap (-blockmap): BlockMapImg gets the decoded image enlarged
-	// with every coded block framed in its coder's colour
-	// (bsp_blockmap.go).
-	BlockMap    bool
-	BlockMapImg *image.RGBA
 
 	payload []byte
 
@@ -111,7 +69,6 @@ type Decoder struct {
 	neutral    []uint8
 	dst        *image.RGBA
 	guidedOut  []byte
-	fgCache    fgTemplates // film grain templates of the last model
 	bspChans   [3]*bspChannel
 	bspFlatPix [3][]uint8 // per plane when the planes are drawn in parallel, else [0]
 	bspVertex  [3][]int32
@@ -124,7 +81,7 @@ func NewDecoder() *Decoder {
 func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) {
 	d.drawn = drawnPlanes{}
 	if len(compData) >= 4 && string(compData[:4]) == textMagic {
-		return d.text.decode(compData, d.TextNearest, d)
+		return d.text.decode(compData, d)
 	}
 	if len(compData) >= 4 && string(compData[:4]) == padMagic {
 		return d.decodePadded(compData)
@@ -146,28 +103,11 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	merged := false
 	if isBlock && payload[9]&channelFlagMerge != 0 {
 		// Merged flat macroblocks (block_merge.go): the planar path reads
-		// them as they are, the lossless 2x2 quad path has them expanded
-		// back.
-		h, err := parsePayloadHeader(payload)
-		if err != nil {
-			return nil, fmt.Errorf("decode payload: %w", err)
-		}
-		if h.small == 1 && h.macro == 2 && payload[9]&channelFlagLossless != 0 {
-			if payload, err = mergePayload(payload, false); err != nil {
-				return nil, fmt.Errorf("decode payload: %w", err)
-			}
-		} else {
-			merged = true
-		}
-	}
-	if isBlock && payload[9]&channelFlagGlyph != 0 {
-		// Glyph tiles (Encoder.BlockGlyphs): back to the masks.
-		if payload, err = glyphPayload(payload, false, d.Parallel); err != nil {
-			return nil, fmt.Errorf("decode payload: %w", err)
-		}
+		// them as they are (never lossless: parsePayloadHeader).
+		merged = true
 	}
 	if isBlock && payload[9]&channelFlagPredict != 0 {
-		// Predicted values (Encoder.BlockPredict): back to the plain
+		// Predicted values (Encoder.blockPredict): back to the plain
 		// streams the decoding below reads.
 		if payload, err = predictPayload(payload, false, d.Parallel); err != nil {
 			return nil, fmt.Errorf("decode payload: %w", err)
@@ -208,18 +148,11 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 	// Through planes (decode_planes.go); the chroma blurred at macroblocks
 	// of 4 and 8.
 	r := 0
-	if macroBlock == 4 || macroBlock == 8 {
-		r = cmp.Or(d.BlockChromaBlur, blockChromaBlurDefault)
+	if (macroBlock == 4 || macroBlock == 8) && !d.blockVideo {
+		r = blockChromaBlurDefault
 	}
-	palette := mask&channelFlagPalette != 0
-	if palette && d.Palette != nil {
-		d.Palette.forget()
-	}
-	if err := d.decodePlainPlanes(segs, imgW, imgH, r, merged, palette, dst.Pix, dst.Stride); err != nil {
+	if err := d.decodePlainPlanes(segs, imgW, imgH, r, merged, dst.Pix, dst.Stride); err != nil {
 		return nil, err
-	}
-	if palette && d.Palette != nil {
-		d.Palette.commit() // learnt from this payload (block_palette.go)
 	}
 	return dst, nil
 }
@@ -246,102 +179,18 @@ func ycbcrPixel(y, cb, cr byte) (byte, byte, byte, byte) {
 	return uint8(max(0, min(255, R))), uint8(max(0, min(255, G))), uint8(max(0, min(255, B))), 255
 }
 
-func ycbcrToRGB(pix []byte, stride, imgW int, yStart, yEnd int, hasCb, hasCr bool) {
-	if hasCb && hasCr {
-		for y := yStart; y < yEnd; y++ {
-			row := pix[y*stride : y*stride+imgW*4]
-			for x := 0; x < imgW; x++ {
-				p := row[x*4 : x*4+4 : x*4+4]
-				p[0], p[1], p[2], p[3] = ycbcrPixel(p[0], p[1], p[2])
-			}
-		}
-		return
-	}
-
-	if hasCb {
-		for y := yStart; y < yEnd; y++ {
-			rowOff := y * stride
-			for x := 0; x < imgW; x++ {
-				o := rowOff + x*4
-				Y := int32(pix[o+0])
-				Cb := int32(pix[o+1]) - 128
-
-				R := Y
-				G := Y - ((22554*Cb + 32768) >> 16)
-				B := Y + ((116130*Cb + 32768) >> 16)
-
-				if R < 0 {
-					R = 0
-				} else if R > 255 {
-					R = 255
-				}
-				if G < 0 {
-					G = 0
-				} else if G > 255 {
-					G = 255
-				}
-				if B < 0 {
-					B = 0
-				} else if B > 255 {
-					B = 255
-				}
-
-				pix[o+0] = uint8(R)
-				pix[o+1] = uint8(G)
-				pix[o+2] = uint8(B)
-				pix[o+3] = 255
-			}
-		}
-		return
-	}
-
-	if hasCr {
-		for y := yStart; y < yEnd; y++ {
-			rowOff := y * stride
-			for x := 0; x < imgW; x++ {
-				o := rowOff + x*4
-				Y := int32(pix[o+0])
-				Cr := int32(pix[o+2]) - 128
-
-				R := Y + ((91881*Cr + 32768) >> 16)
-				G := Y - ((46802*Cr + 32768) >> 16)
-				B := Y
-
-				if R < 0 {
-					R = 0
-				} else if R > 255 {
-					R = 255
-				}
-				if G < 0 {
-					G = 0
-				} else if G > 255 {
-					G = 255
-				}
-				if B < 0 {
-					B = 0
-				} else if B > 255 {
-					B = 255
-				}
-
-				pix[o+0] = uint8(R)
-				pix[o+1] = uint8(G)
-				pix[o+2] = uint8(B)
-				pix[o+3] = 255
-			}
-		}
-		return
-	}
-
-	// Y only.
+// ycbcrToRGB converts rows yStart-yEnd of pix in place: Y, Cb, Cr to RGB,
+// or without colour Y to grey.
+func ycbcrToRGB(pix []byte, stride, imgW int, yStart, yEnd int, color bool) {
 	for y := yStart; y < yEnd; y++ {
-		rowOff := y * stride
+		row := pix[y*stride : y*stride+imgW*4]
 		for x := 0; x < imgW; x++ {
-			o := rowOff + x*4
-			Y := pix[o+0]
-			pix[o+0] = Y
-			pix[o+1] = Y
-			pix[o+2] = Y
-			pix[o+3] = 255
+			p := row[x*4 : x*4+4 : x*4+4]
+			if color {
+				p[0], p[1], p[2], p[3] = ycbcrPixel(p[0], p[1], p[2])
+			} else {
+				p[1], p[2], p[3] = p[0], p[0], 255
+			}
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package babe
 
 import (
+	"bytes"
 	"image"
 	"testing"
 )
@@ -8,8 +9,6 @@ import (
 func TestBlockVideoLowQualityDetectsChange(t *testing.T) {
 	enc := NewBlockVideoEncoder(NewEncoder())
 	dec := NewBlockVideoDecoder(NewDecoder())
-	enc.UseAdaptivePalette()
-	dec.UseAdaptivePalette()
 	frame := image.NewYCbCr(image.Rect(0, 0, 64, 48), image.YCbCrSubsampleRatio444)
 	for i := range frame.Y {
 		frame.Y[i] = 32
@@ -44,7 +43,6 @@ func TestBlockVideoLowQualityDetectsChange(t *testing.T) {
 func TestBlockVideoStaticCameraDoesNotRetransmit(t *testing.T) {
 	for _, ratio := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio420} {
 		enc := NewBlockVideoEncoder(NewEncoder())
-		enc.UseAdaptivePalette()
 		enc.NoRefresh = true // the refresh after a keyframe recodes what stands: not this test's
 		frame := image.NewYCbCr(image.Rect(0, 0, 65, 49), ratio)
 		for i := range frame.Y {
@@ -98,9 +96,7 @@ func TestBlockVideoAccumulatesCameraChanges(t *testing.T) {
 func TestBlockVideoMatchesCameraReference(t *testing.T) {
 	enc := NewBlockVideoEncoder(NewEncoder())
 	dec := NewBlockVideoDecoder(NewDecoder())
-	enc.UseAdaptivePalette()
-	dec.UseAdaptivePalette()
-	first := paletteFrame(0, 64, 64)
+	first := testFrame(0, 64, 64)
 	for y := 0; y < 64; y++ {
 		for x := 0; x < 64; x++ {
 			i := y*64 + x
@@ -159,8 +155,6 @@ func TestBlockVideoMatchesCameraReference(t *testing.T) {
 func TestBlockVideoCameraReferenceBrightnessCopy(t *testing.T) {
 	enc := NewBlockVideoEncoder(NewEncoder())
 	dec := NewBlockVideoDecoder(NewDecoder())
-	enc.UseAcknowledgedPalette()
-	dec.UseAcknowledgedPalette()
 	first := image.NewYCbCr(image.Rect(0, 0, 128, 96), image.YCbCrSubsampleRatio444)
 	for y := 0; y < 96; y++ {
 		for x := 0; x < 128; x++ {
@@ -175,9 +169,6 @@ func TestBlockVideoCameraReferenceBrightnessCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = dec.Decode(b); err != nil {
-		t.Fatal(err)
-	}
-	if err = enc.AcknowledgePaletteFrame(b); err != nil {
 		t.Fatal(err)
 	}
 	next := image.NewYCbCr(first.Rect, image.YCbCrSubsampleRatio444)
@@ -243,4 +234,24 @@ func TestBlockVideoCameraReferenceBrightnessCopy(t *testing.T) {
 	if !blockPlanesEqual(enc, dec) {
 		t.Fatal("decoder differs")
 	}
+}
+
+func testFrame(n, w, h int) *image.YCbCr {
+	f := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio444)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i := y*w + x
+			f.Y[i] = byte((x*23 + y*11 + n*37 + (x*y)%61) % 256)
+			f.Cb[i] = byte(80 + (x*3+n*7)%90)
+			f.Cr[i] = byte(90 + (y*5+n*9)%90)
+		}
+	}
+	return f
+}
+
+// blockPlanesEqual says whether the coder's picture and the decoder's are
+// the same planes (what the next frames are predicted from): the decoder
+// smooths the picture it shows (blockVideoSmooth), the coder not.
+func blockPlanesEqual(enc *BlockVideoEncoder, dec *BlockVideoDecoder) bool {
+	return bytes.Equal(enc.dec.y, dec.y) && bytes.Equal(enc.dec.cb, dec.cb) && bytes.Equal(enc.dec.cr, dec.cr)
 }

@@ -8,7 +8,7 @@ func Encoder(mode babe.Mode) *babe.Encoder {
 	e := babe.NewEncoder()
 	e.Mode = mode
 	if mode == babe.ModeSplit {
-		e.TextNN, e.Blend = true, true
+		e.Blend = true
 	}
 	e.BTCLeaves, e.BTCFine, e.Fast = true, true, true
 	return e

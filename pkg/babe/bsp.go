@@ -21,7 +21,7 @@ import (
 //	12 flags (1): bit 0 chroma channels stored; bit 3 luma is an
 //	   error-split tree (always set); bits 4 and 6 Cb and Cr in the luma
 //	   tree (both set exactly when bit 0 is); bit 5 the current split
-//	   decisions (clear: the older ones, Encoder.LegacySplit); bit 7
+//	   decisions (always set; the older ones are retired); bit 7
 //	   palettes. Bits 1 and 2 (glyph-only and layered luma quadtrees) are
 //	   retired and rejected.
 //	13 level steps Y, Cb, Cr (3), 16 gradient steps Y, Cb, Cr (3)
@@ -50,14 +50,10 @@ type bspChannel struct {
 	ccCells    bool         // the cells are coded by our cell colour coder: exact, no seams
 	ccRGB      [3][]byte    // luma: their exact R, G, B (nil: coded in Y, Cb, Cr)
 	ccBorder   bool         // luma: ccRGB also holds the part cells along the border
-	hybData    []byte       // luma: the block layer as coded (-blockmap reads its blocks)
-	hybPlanes  int          // luma: the planes the layer codes
 	w, h       int
 	lv, gl     levelMap // levels and gradient corner levels
 	rec        []byte
-	size       []uint8   // log2(leaf side)+1 per decoded pixel, 0 before
-	grain      []uint8   // error-split luma: grain amplitude per tile
-	fg         filmGrain // error-split luma: film grain model
+	size       []uint8 // log2(leaf side)+1 per decoded pixel, 0 before
 	// Video (SplitVideoEncoder): the reference frame's plane (nil: a picture
 	// alone). A block of an error-split tree may then copy it (a bit before
 	// its split flag); copied marks those pixels.
@@ -68,7 +64,6 @@ type bspChannel struct {
 	halfBuf  *halfPlanes
 	half     *halfPlanes // the reference between the pixels (bsp_halfpel.go)
 	copyID   []uint32    // the copy each pixel is of (its corner, 1+y*w+x; 0: none)
-	copyMV   [][3]int8   // CopyLog: a copy's shift and offset, at its corner
 	sourceMV [][3]int16  // copied pixels' source displacement and luma offset
 	// Joint chroma at half resolution (sub 1): the channel holds a pixel
 	// for each 2x2 of the luma, at its even corner (own, at); full is the
@@ -207,10 +202,6 @@ func newBSPChannel(w, h, step, gstep int, ch *bspChannel) *bspChannel {
 	ch.w, ch.h, ch.lv, ch.gl = w, h, newLevelMap(step), newLevelMap(gstep)
 	ch.rec = grow(ch.rec, w*h)
 	ch.size = grow(ch.size, w*h)
-	ch.grain = grow(ch.grain, ((w+bspTile-1)/bspTile)*((h+bspTile-1)/bspTile))
-	clear(ch.grain)
-	ch.fg = filmGrain{tiles: grow(ch.fg.tiles, len(ch.grain))}
-	clear(ch.fg.tiles)
 	clear(ch.size)
 	return ch
 }
@@ -274,7 +265,7 @@ type bspModels struct {
 	boff     [bspSplitDepths]bitModel
 	boffSign [1]bitModel
 	boffMag  uintModel
-	// Hybrid block cells: the cell flags by left and top cells, luma
+	// hybrid block cells: the cell flags by left and top cells, luma
 	// blocks' modes, levels, contrasts and mask bits by size class, chroma.
 }
 
@@ -395,8 +386,6 @@ type bspCoder struct {
 	blocks         []bspBlock // decoded error-split leaves, in band order
 	keepBlocks     bool       // encoding, the leaves kept as decoding (split video)
 	splitPlan      *bspPlan
-	optimizeSplit  bool
-	ternSide8      bool    // the plan searches ternary splits of sides >= 8 only
 	dirQ           int     // the direction table's quality bucket
 	dirLimit       float64 // the direction table's least share of a searched cut
 	dirMinArea     int     // and the least area of a node it decides for
@@ -412,12 +401,9 @@ type bspCoder struct {
 	wpWeights      *[511]uint64
 	inherit        bool // joint chroma of the leaves is inh
 	inh            [2]int
-	cbRes          int // the leaf's Cb correction (Cr contexts)
-	grainOn        bool
-	fgOn           bool       // film grain: a factor follows each tile
+	cbRes          int        // the leaf's Cb correction (Cr contexts)
 	btcOn          bool       // leaves may be textured (BTC)
 	btcFine        bool       // encoder: textures may have one-pixel cells
-	minSide        int        // no block splits into a side below this (0, 1: none)
 	noisyCells     uint64     // hybrid: the tile's block 8x8 cells
 	noisyMasks     []uint64   // hybrid: every tile's block cells (nil: none)
 	fast           bool       // encoder: no ternary splits
@@ -451,7 +437,6 @@ func (c *bspCoder) avail(x, y int) bool {
 
 // codeTile codes (or decodes) the tile at (x, y).
 func (c *bspCoder) codeTile(x, y int) error {
-	statKind(statOther)
 	c.tileX, c.tileY = x, y
 	c.noisyCells = 0
 	c.tileMVs, c.mvCoded = c.tileMVs[:0], false
@@ -461,7 +446,7 @@ func (c *bspCoder) codeTile(x, y int) error {
 	if c.tilePlans != nil {
 		c.tilePlan = c.tilePlans[(y/bspTile)*((c.ch.w+bspTile-1)/bspTile)+x/bspTile]
 		c.tilePlanPos = 0
-	} else if c.sc.e != nil && c.optimizeSplit {
+	} else if c.sc.e != nil {
 		if c.splitPlan == nil {
 			c.usePlan(getBSPPlan())
 		}
@@ -469,20 +454,12 @@ func (c *bspCoder) codeTile(x, y int) error {
 		c.tileX, c.tileY = x, y
 		c.preparePlanStats(x, y)
 		c.planSplit(x, y, bspTile, bspTile, 0, 0)
-		if bspChromaInherit && len(c.joint) > 0 && !bspJointPlan {
-			c.planChroma(x, y, bspTile, bspTile, 0)
-		}
+
 	}
 	if c.sc.e != nil && c.hasPlan() && c.ch.ref != nil {
 		c.plannedMVs((y/bspTile)*((c.ch.w+bspTile-1)/bspTile) + x/bspTile)
 	}
 	_, err := c.splitNode(x, y, bspTile, bspTile, 0, 0, splitSib{})
-	if err == nil && c.grainOn {
-		err = c.codeGrain(x, y)
-	}
-	if err == nil && c.fgOn {
-		c.codeFilmGrainTile(x, y)
-	}
 	return err
 }
 func bspBands(w, h int) int {
@@ -505,10 +482,11 @@ func unpackBSP(data []byte, chans *[3]*bspChannel, parallel, half bool, refs ...
 		return 0, 0, false, err
 	}
 	flags := data[12]
-	// Luma an error-split tree (bit 3), with colour the joint tree (bits 4
-	// and 6). The other trees (bits 1 and 2: glyph leaves, a smooth and a
-	// detail layer; split chroma apart) were removed on 2026-12-10.
-	if flags&(2|4) != 0 || flags&8 == 0 || flags&80 != 0 && flags&80 != 80 || flags&1 != 0 != (flags&80 == 80) {
+	// Luma an error-split tree (bit 3) with the current split decisions
+	// (bit 5), with colour the joint tree (bits 4 and 6). The other trees
+	// (bits 1 and 2: glyph leaves, a smooth and a detail layer; split
+	// chroma apart) and the earlier decisions were removed on 2026-12-10.
+	if flags&(2|4) != 0 || flags&(8|32) != 8|32 || flags&80 != 0 && flags&80 != 80 || flags&1 != 0 != (flags&80 == 80) {
 		return 0, 0, false, fmt.Errorf("bsp: invalid or unsupported flags")
 	}
 	color = flags&1 != 0
@@ -625,7 +603,7 @@ func unpackBSP(data []byte, chans *[3]*bspChannel, parallel, half bool, refs ...
 			}
 		}
 		chans[0].ccRGB = [3][]byte{}
-		if masks, err = decodeHybridLayerRGB(hybData, recs, w, h, parallel, &chans[0].ccRGB, nil); err != nil {
+		if masks, err = decodeHybridLayerRGB(hybData, recs, w, h, parallel, &chans[0].ccRGB); err != nil {
 			return 0, 0, false, err
 		}
 		for k := 1; k < len(recs); k++ {
@@ -633,7 +611,6 @@ func unpackBSP(data []byte, chans *[3]*bspChannel, parallel, half bool, refs ...
 				downCells(ch.rec, ch.full, masks, w, h, ch.w)
 			}
 		}
-		chans[0].hybData, chans[0].hybPlanes = hybData, len(recs)
 	}
 	cc := len(hybData) >= 3 && hybData[2] == 64
 	if chans[0] != nil {
@@ -697,19 +674,19 @@ func unpackBSP(data []byte, chans *[3]*bspChannel, parallel, half bool, refs ...
 		est := min(w*(min(h, r1*bspTile)-r0*bspTile), 4*len(own))
 		cd.blocks = reserveBlocks(chans[c].bandBlocks[b], est)
 		applyPrior(cd.m, chans[c].lv.step)
-		cd.optimizeSplit = flags&32 != 0
-		cd.grainOn = bspGrain > 0
 		{
-			// Every band says whether there is grain; the first holds the
-			// model.
-			cd.fgOn = cd.sc.codeFilmGrainOn(false)
-			cd.btcOn = cd.sc.direct(0, 1) != 0
-			cd.minSide = minSideOf(cd.sc.direct(0, minSideBits))
-			cd.noisyMasks = masks
-			if cd.fgOn && b == 0 {
-				cd.sc.codeFilmGrainParams(&chans[c].fg)
-				chans[c].fg.on = true
+			// Every band says whether there is film grain (retired: never).
+			if cd.sc.direct(0, 1) != 0 {
+				errs[i] = errCtxStream
+				return
 			}
+			cd.btcOn = cd.sc.direct(0, 1) != 0
+			if cd.sc.direct(0, minSideBits) != 0 {
+				// A least block side (Encoder.MinSide, retired).
+				errs[i] = errCtxStream
+				return
+			}
+			cd.noisyMasks = masks
 		}
 		if flags&64 != 0 {
 			for k := 1; k <= 2; k++ {
@@ -802,9 +779,9 @@ func (d *Decoder) decodeBSP(data []byte) (*image.RGBA, error) {
 }
 
 // DecodePlanes decodes a lossy split image (BSP1) into copies of
-// its Y, Cb and Cr planes as drawn, before the RGB stages (guided chroma,
-// film grain): what a video coder keeps as its reference
-// (cmd/babecam). Without colour Cb and Cr are 128.
+// its Y, Cb and Cr planes as drawn, before the RGB stages (guided
+// chroma): what a video coder keeps as its reference. Without colour Cb
+// and Cr are 128.
 func (d *Decoder) DecodePlanes(data []byte) (w, h int, y, cb, cr []byte, err error) {
 	w, h, y, cb, cr, err = d.decodePlanes(data, func(n int) []byte { return make([]byte, n) })
 	if err == nil && len(cb) != w*h {
@@ -885,7 +862,7 @@ type drawnPlanes struct {
 }
 
 // Picture is the image DecodePlanes drew last, through the RGB stages
-// (guided chroma, film grain) as Decode shows it: a frame of video
+// (guided chroma) as Decode shows it: a frame of video
 // shown as the picture would be, its planes (the next frame's reference)
 // as they were. Once a frame: the stages work on the drawn planes.
 func (d *Decoder) Picture() (*image.RGBA, error) {
@@ -912,18 +889,14 @@ func (d *Decoder) bspDraw(data []byte) (w, h int, color bool, err error) {
 // encoder left them, Encoder.splitVideo) from data's header.
 func (d *Decoder) bspDrawUnpacked(data []byte, w, h int, color bool) {
 	// The planes of a small image are drawn in parallel, each with its own
-	// scratch (a large one's blocks are, one plane at a time: luma last,
-	// its vertex map is the one -vertices shows).
+	// scratch (a large one's blocks are, one plane at a time, luma last).
 	plane := func(c, s int) {
 		if c == 0 || color {
 			d.renderSplitCorners(d.bspChans[c], data[12]&32 != 0, s)
-			if c > 0 && d.ChromaBlur >= 0 {
+			if c > 0 && !d.noChromaBlur {
 				// Coarse chroma levels leave coloured rectangles: blurred
 				// by three quarters of the level step (up to 6).
 				r := min(6, d.bspChans[c].lv.step*3/4)
-				if d.ChromaBlur > 0 {
-					r = d.ChromaBlur
-				}
 				ch := d.bspChans[c]
 				if ch.sub != 0 {
 					r = (r + 1) / 2 // its pixels twice as large
@@ -949,9 +922,6 @@ func (d *Decoder) bspDrawUnpacked(data []byte, w, h int, color bool) {
 			plane(c, 0)
 		}
 	}
-	if bspGrain > 0 {
-		addGrain(d.bspChans[0])
-	}
 	// Copied blocks are the reference exactly: the drawing and the chroma
 	// blur above must not move them, or a still picture would blur frame
 	// after frame.
@@ -962,9 +932,8 @@ func (d *Decoder) bspDrawUnpacked(data []byte, w, h int, color bool) {
 					ch.rec[i] = ch.copyVal[i]
 				}
 			}
-			if bspCopyDeblock {
-				deblockCopies(ch)
-			}
+			deblockCopies(ch)
+
 		}
 	}
 	// Joint chroma at half resolution: drawn up to the picture's, the
@@ -994,14 +963,10 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool) (*image.RGBA, error)
 		d.dst = image.NewRGBA(image.Rect(0, 0, w, h))
 	}
 	pix, stride := d.dst.Pix, d.dst.Stride
-	guided := color && !d.GlyphsOnly && guideSplit(d.bspChans[0])
+	guided := color && guideSplit(d.bspChans[0])
 	if !guided {
-		// One pass from the planes: grain into them, then RGB.
-		if d.GlyphsOnly {
-			color = false
-		}
-		d.addFilmGrainPlanes(d.bspChans[0], d.bspChans[1], d.bspChans[2], &d.bspChans[0].fg, color)
-		if d.yccWanted && !d.bspOverlays() {
+		// One pass from the planes to RGB.
+		if d.yccWanted {
 			// DecodeNative: the planes as they are.
 			cb, cr := d.greyChroma(w*h), d.greyChroma(w*h)
 			if color {
@@ -1024,13 +989,7 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool) (*image.RGBA, error)
 				ycc2rgba(ys, d.chromaPlane(1)[y*w:(y+1)*w], d.chromaPlane(2)[y*w:(y+1)*w], row)
 			}
 		})
-		if d.ShowVertices && len(d.bspChans[0].blocks) != 0 {
-			d.drawVertices(pix, stride, w, h)
-		}
 		d.pasteCCRGB(pix, stride, w, h)
-		if d.BlockMap {
-			d.BlockMapImg = d.blockMap(pix, stride, w, h)
-		}
 		return d.dst, nil
 	}
 	parallelRows(d.Parallel, w, h, func(y0, y1 int) {
@@ -1039,23 +998,13 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool) (*image.RGBA, error)
 			planes2rgba(d.bspChans[0].rec[y*w:(y+1)*w], d.chromaPlane(1)[y*w:(y+1)*w], d.chromaPlane(2)[y*w:(y+1)*w], pix[y*stride:y*stride+w*4])
 		}
 	})
-	if d.GlyphsOnly {
-		color = false // luma only, as grey
-	}
 	out := d.guidedChromaOut(pix, stride, w, h)
 	if out != nil && d.bspChans[0].cells != nil {
 		// The block cells' chroma is coded per pixel: as decoded.
 		keepCellChroma(out, d.chromaPlane(1), d.chromaPlane(2), d.bspChans[0].cells, w, h)
 	}
-	grain := d.bspChans[0].fg.on && bspFilmGrain > 0 && !d.NoGrain
-	if out != nil && (!grain || color) {
-		if grain {
-			// The grain into the luma plane and the filtered chroma.
-			d.addFilmGrainRows(d.bspChans[0], &d.bspChans[0].fg, true, 1, func(y int) (yr, cbr, crr []byte) {
-				return d.bspChans[0].rec[y*w : (y+1)*w], out[2*y*w : 2*y*w+w], out[2*y*w+w : 2*y*w+2*w]
-			})
-		}
-		if d.yccWanted && !d.bspOverlays() {
+	if out != nil {
+		if d.yccWanted {
 			// DecodeNative: the luma plane and the filtered chroma (its rows
 			// Cb then Cr, 2w a row).
 			d.setYCCCells(d.bspChans[0].rec[:w*h], out[:2*w*h], out[w:2*w*h], 2*w, w, h)
@@ -1068,37 +1017,15 @@ func (d *Decoder) bspRGB(data []byte, w, h int, color bool) (*image.RGBA, error)
 			}
 		})
 	} else {
-		if out != nil {
-			parallelRows(d.Parallel, w, h, func(y0, y1 int) {
-				for y := y0; y < y1; y++ {
-					row := pix[y*stride:]
-					cb, cr := out[2*y*w:2*y*w+w], out[2*y*w+w:2*y*w+2*w]
-					for x := 0; x < w; x++ {
-						row[x*4+1], row[x*4+2] = cb[x], cr[x]
-					}
-				}
-			})
-		}
-		d.addFilmGrain(pix, stride, d.bspChans[0], &d.bspChans[0].fg, color)
 		parallelRows(d.Parallel, w, h, func(y0, y1 int) {
-			ycbcrToRGB(pix, stride, w, y0, y1, color, color)
+			ycbcrToRGB(pix, stride, w, y0, y1, color)
 		})
 	}
 	d.pasteCCRGB(pix, stride, w, h)
-	if d.BlockMap {
-		d.BlockMapImg = d.blockMap(pix, stride, w, h)
-	}
 	return d.dst, nil
 }
 
 // pasteCCRGB writes our cell colour coder's exact RGB cells over the image.
-// bspOverlays reports whether a drawn BSP1 picture gets more drawn over
-// its RGB (-vertices, -blockmap): then DecodeNative hands over the
-// RGBA. (The cells' exact colours go into the planes: setYCCCells.)
-func (d *Decoder) bspOverlays() bool {
-	return d.ShowVertices || d.BlockMap
-}
-
 // setYCCCells hands over the planes y, cb, cr (cb and cr cStride a row) of
 // a w x h picture as DecodeNative's, with our cell colour coder's exact
 // RGB cells (pasteCCRGB's) in them as Y, Cb, Cr (rgba2ycc's rounding:
@@ -1106,7 +1033,7 @@ func (d *Decoder) bspOverlays() bool {
 // reference): the cells go into a copy of them.
 func (d *Decoder) setYCCCells(y, cb, cr []byte, cStride, w, h int) {
 	l := d.bspChans[0]
-	if l == nil || l.ccRGB[0] == nil || l.cells == nil || d.GlyphsOnly {
+	if l == nil || l.ccRGB[0] == nil || l.cells == nil {
 		d.setYCC(y, cb, cr, w, cStride, w, h)
 		return
 	}
@@ -1125,33 +1052,10 @@ func (d *Decoder) setYCCCells(y, cb, cr []byte, cStride, w, h int) {
 
 func (d *Decoder) pasteCCRGB(pix []byte, stride, w, h int) {
 	l := d.bspChans[0]
-	if l == nil || l.ccRGB[0] == nil || l.cells == nil || d.GlyphsOnly {
+	if l == nil || l.ccRGB[0] == nil || l.cells == nil {
 		return
 	}
 	pasteCellRGB(pix, stride, l.ccRGB, l.cells, w, h, l.ccBorder)
-}
-
-// drawVertices replaces the image by the vertex map of error-split luma: a
-// black background and, at each junction (the pixel whose top-left corner
-// it is, clamped to the image), its value in grey.
-func (d *Decoder) drawVertices(pix []byte, stride, w, h int) {
-	for y := 0; y < h; y++ {
-		row := pix[y*stride : y*stride+w*4]
-		for x := 0; x < w; x++ {
-			row[x*4], row[x*4+1], row[x*4+2], row[x*4+3] = 0, 0, 0, 255
-		}
-	}
-	for vy := 0; vy <= h; vy++ {
-		for vx := 0; vx <= w; vx++ {
-			v := d.bspVertex[0][vy*(w+1)+vx]
-			if v == 0 {
-				continue
-			}
-			o := min(vy, h-1)*stride + min(vx, w-1)*4
-			g := byte((int(v) - 1 + 32) / 64)
-			pix[o], pix[o+1], pix[o+2] = g, g, g
-		}
-	}
 }
 
 // bspChecksum covers the header fields and everything after the checksum.

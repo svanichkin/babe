@@ -68,19 +68,6 @@ func absInt(v int) int {
 	return v
 }
 
-func bucketOf(v int) int {
-	switch {
-	case v <= 0:
-		return 0
-	case v == 1:
-		return 1
-	case v <= 3:
-		return 2
-	default:
-		return 3
-	}
-}
-
 // runParallel runs fn(0..n-1) on up to GOMAXPROCS goroutines.
 func runParallel(n int, parallel bool, fn func(int)) {
 	workers := 1

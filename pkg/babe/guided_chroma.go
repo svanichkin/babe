@@ -16,8 +16,7 @@ import (
 // Tuned on rate against RGB and chroma PSNR at qualities 0-20.
 var (
 	guidedChromaRadius         = 3
-	guidedChromaEps    float32 = 10    // squared luma units; damps a in flat areas
-	guidedChromaOff            = false // tests only
+	guidedChromaEps    float32 = 10 // squared luma units; damps a in flat areas
 )
 
 const guidedChromaBand = 64 // output rows per independent band
@@ -54,16 +53,9 @@ func guideSplit(ch *bspChannel) bool {
 	return side >= bspGuideSideLo && side < bspGuideSideHi
 }
 
-// SetGuidedChroma turns the luma-guided chroma filter on or off
-// (temporary, for measurements).
-func SetGuidedChroma(on bool) { guidedChromaOff = !on }
-
 // guidedChromaOut computes the filtered chroma of pix without writing it
 // back: row y's Cb at 2yw and Cr at 2yw+w of the result (nil when off).
 func (d *Decoder) guidedChromaOut(pix []byte, stride, w, h int) []byte {
-	if guidedChromaOff {
-		return nil
-	}
 	n := w * h
 	d.guidedOut = grow(d.guidedOut, 2*n)
 	out := d.guidedOut

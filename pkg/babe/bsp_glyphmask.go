@@ -1,7 +1,5 @@
 package babe
 
-import "math/bits"
-
 // Context-coded glyph masks (block layer flag 16).
 // A mask of g x g bits (g 2 or 4; others go as they are) is coded bit by bit
 // in raster order, each in the context of its position and its left, top,
@@ -13,45 +11,10 @@ import "math/bits"
 const glyphMaskTrust = 24
 
 type glyphMaskModel struct {
-	// [g 2 or 4][position][neighbours, plus 16 when some come from the
-	// neighbouring cells' masks]
+	// [g 2 or 4][position][neighbours; the upper 16, once the neighbouring
+	// cells' half masks, unused]
 	m  [2][16][32]bitModel
 	m8 [64][16]bitModel // full masks of 8x8 blocks: adaptive only
-}
-
-// glyphNb holds the half masks of the cells left of and above a cell's
-// (-1: none, or not a two-tone 8x8 glyph).
-type glyphNb struct{ left, top int32 }
-
-// glyphCellMap keeps the half masks of the 8x8 glyphs of tile rows coded
-// together, for their neighbours' contexts.
-type glyphCellMap struct {
-	cx, cy0, rows int
-	m             []int32
-}
-
-func newGlyphCellMap(w, t0, t1, tilesX int) *glyphCellMap {
-	r0, r1 := t0/tilesX, (t1-1)/tilesX
-	g := &glyphCellMap{cx: (w + 7) / 8, cy0: r0 * bspTile / 8, rows: (r1 - r0 + 1) * bspTile / 8}
-	g.m = make([]int32, g.cx*g.rows)
-	for i := range g.m {
-		g.m[i] = -1
-	}
-	return g
-}
-
-func (g *glyphCellMap) at(cx, cy int) int32 {
-	if cx < 0 || cy < g.cy0 || cy >= g.cy0+g.rows || cx >= g.cx {
-		return -1
-	}
-	return g.m[(cy-g.cy0)*g.cx+cx]
-}
-
-func (g *glyphCellMap) set(cx, cy int, v int32) { g.m[(cy-g.cy0)*g.cx+cx] = v }
-
-// nb is the neighbours of the cell at pixel (x, y).
-func (g *glyphCellMap) nb(x, y int) glyphNb {
-	return glyphNb{g.at(x/8-1, y/8), g.at(x/8, y/8-1)}
 }
 
 func newGlyphMaskModel() *glyphMaskModel {
@@ -71,8 +34,7 @@ func newGlyphMaskModel() *glyphMaskModel {
 
 // code codes (or decodes) the mask of nbits bits, raster order, first
 // highest.
-func (gm *glyphMaskModel) code(sc *symCoder, mask uint64, nbits int, nb glyphNb) uint64 {
-	statKind(statGlyphMask)
+func (gm *glyphMaskModel) code(sc *symCoder, mask uint64, nbits int) uint64 {
 	g, gi := 0, 0
 	switch nbits {
 	case 4:
@@ -94,24 +56,15 @@ func (gm *glyphMaskModel) code(sc *symCoder, mask uint64, nbits int, nb glyphNb)
 	var out uint64
 	for i := 0; i < g*g; i++ {
 		x, y := i%g, i/g
-		used := uint32(0)
 		at := func(dx, dy int) uint32 {
 			xx, yy := x+dx, y+dy
-			switch {
-			case g == 4 && xx < 0 && yy >= 0 && nb.left >= 0:
-				used = 16
-				return uint32(nb.left) >> (15 - (yy*4 + 3)) & 1
-			case g == 4 && yy < 0 && xx >= 0 && xx < 4 && nb.top >= 0:
-				used = 16
-				return uint32(nb.top) >> (15 - (3*4 + xx)) & 1
-			case xx < 0 || yy < 0 || xx >= g:
+			if xx < 0 || yy < 0 || xx >= g {
 				return 0
 			}
 			return bitsAt[yy*g+xx]
 		}
 		ctx := at(-1, 0) | at(0, -1)<<1 | at(-1, -1)<<2 | at(1, -1)<<3
-		ctx |= used
-		m := &gm.m8[i][ctx&15]
+		m := &gm.m8[i][ctx]
 		if gi < 2 {
 			m = &gm.m[gi][i][ctx]
 		}
@@ -120,47 +73,6 @@ func (gm *glyphMaskModel) code(sc *symCoder, mask uint64, nbits int, nb glyphNb)
 		out = out<<1 | uint64(b)
 	}
 	return out
-}
-
-// glyphSnap is the most mask bits (of 16) a half mask of an 8x8 glyph may
-// change to become one of the palette's.
-const glyphSnap = 3
-
-// snapGlyph replaces the half mask code of the 8x8 glyph at (x, y) by the
-// nearest palette mask within glyphSnap bits, with its two values refitted.
-func snapGlyph(plane []byte, w, x, y int, f, b byte, code, mask uint64, step int) (byte, byte, bool, uint64, uint64) {
-	best, bd := -1, glyphSnap+1
-	for i, p := range glyphMaskPalette {
-		if d := bits.OnesCount16(uint16(code) ^ p); d < bd {
-			best, bd = i, d
-			if d == 0 {
-				break
-			}
-		}
-	}
-	if best < 0 || bd == 0 {
-		return f, b, true, code, mask
-	}
-	code = uint64(glyphMaskPalette[best])
-	mask = expandHalfMask(code, 8)
-	var s [2]int
-	var n [2]int
-	for j := 0; j < 8; j++ {
-		for i, v := range plane[(y+j)*w+x : (y+j)*w+x+8] {
-			k := int(mask >> (63 - (j*8 + i)) & 1)
-			s[k], n[k] = s[k]+int(v), n[k]+1
-		}
-	}
-	if n[0] == 0 || n[1] == 0 {
-		v := quantizeLevel(byte((s[0]+s[1])/64), step)
-		return v, v, false, 0, 0
-	}
-	f = quantizeLevel(byte((s[1]+n[1]/2)/n[1]), step)
-	b = quantizeLevel(byte((s[0]+n[0]/2)/n[0]), step)
-	if f == b {
-		return f, f, false, 0, 0
-	}
-	return f, b, true, code, mask
 }
 
 // glyphValues codes the block layer's first values (and flat chroma) as
@@ -321,7 +233,6 @@ func (v *glyphValCoder) code(f byte, x, y, bs int) byte {
 	var k int
 	if bs >= 4 {
 		// Context-coded, in contexts of how much the neighbours differ.
-		statKind(statGlyphVal)
 		ctx := 3
 		if lok && tok {
 			ctx = min(2, absInt(v.idx[l]-v.idx[t]))
@@ -361,15 +272,4 @@ func (v *glyphValCoder) code(f byte, x, y, bs int) byte {
 	}
 	v.prev = v.lv[k]
 	return v.lv[k]
-}
-
-// codeSecond codes (or decodes) the second value b of the two-tone block of
-// side bs whose first value is f: the level steps between them less one.
-func (v *glyphValCoder) codeSecond(f, b byte, bs int) byte {
-	statKind(statGlyphVal)
-	kf := v.idx[f]
-	ctx := 4*min(2, bits.Len(uint(bs))-2) + bucketOf(v.prevD)
-	d := v.sc.signed(&v.z2[ctx], &v.s2[ctx], &v.mag2[ctx], kf-v.idx[b]-1) + 1
-	v.prevD = absInt(d - 1)
-	return v.lv[max(0, min(len(v.lv)-1, kf-d))]
 }

@@ -94,10 +94,8 @@ unless that would leave too large an error, in which case it is halved and
 each half is treated the same way, down to single pixels. Every block chooses
 whether to split into left and right or top and bottom halves, so long thin
 blocks can follow edges and strands of hair. Sides of 8 and more can also be
-split 1:2:1 (quarter, half, quarter); `-thin` also tries this across sides
-of 4 on thin blocks, which helps one-pixel lines in charts and screenshots
-but encodes more slowly. Without `-thin`, split skips the 1:2:1 splits
-and lets textured leaves (16 to 1024 pixels) carry a two-tone mask of one-
+split 1:2:1 (quarter, half, quarter) by the full search; the command line
+skips the 1:2:1 splits and lets textured leaves (16 to 1024 pixels) carry a two-tone mask of one-
 or two-pixel cells, enlarged smoothly: about 7% fewer bytes for the same
 SSIM and a quarter faster encoding than the full search without textures.
 The tree is coded in horizontal bands that decode in parallel; the encoder
@@ -105,12 +103,7 @@ chooses about one band per 8 KB of expected stream (from a sample of the
 planned tiles), at least one per half megapixel and at most 16, so large
 files at high qualities decode up to about 40% faster for about 0.6% more
 bytes. Hot loops run as NEON (arm64) or SSE2 (amd64) assembly with the
-same results as the Go code; other architectures and `-tags purego` use Go. Film grain is off by default (it lowers PSNR and SSIM): with split,
-`-grain` codes a model of the source's grain, full up to q50 and fading out
-by q66 (without split at every quality); `-grain=X` also sets its
-strength. `-minside=N` (2 to 32, experimental) keeps luma blocks from
-splitting below N pixels: faster, but the quality stops growing above
-about q60.
+same results as the Go code; other architectures and `-tags purego` use Go.
 
 Textured leaves code their masks bit by bit in contexts of the neighbouring
 cells, at the leaf's border from the pixels already decoded outside it,
@@ -119,8 +112,7 @@ files at the same pixels, most at q0-14. The decoder smooths small steps
 (up to 64 levels) across the borders of textured leaves and block cells,
 and blurs coarse chroma by three quarters of its level step (up to 6
 pixels; none from about q30), which hides the coloured rectangles of large
-chroma leaves; `-cblur=N` sets that radius (`-1` none) and `-seam=N` the
-seam threshold (`-1` none), both when decoding.
+chroma leaves.
 
 The encoder does not try a split direction that a
 table of the full search's choices (by block shape, how much each cut
@@ -143,44 +135,23 @@ around it), and draws every block as a gradient through the vertices on its
 sides, so blocks join without steps or seams (where two neighbouring
 blocks differ by at most 16 levels, their shared side passes through their
 mean instead, so they do not join through a band of their surroundings); single pixels stay as they
-are. Colour edges are finally aligned with luma. `-glyphs-only` shows only
-luma and `-vertices` the vertex map.
+are. Colour edges are finally aligned with luma.
 See [docs/BSP1_EXPERIMENTS.md](docs/BSP1_EXPERIMENTS.md) for what was measured.
-
-Learned text/graphics routing is on by default in `-s` below q93
-(`-notextnn` turns it off; `-textnn=N` sets its threshold).
-It marks 8×8 cells for the cell colour coder (coded within the quality's
-tolerance, as screens are) and leaves the rest with the photo tree. Inspect the map with
-`go run ./cmd/textmap -input 4.jpg -out /tmp/4-textnn`.
-See [training, limitations and timings](docs/TEXTNN.md).
 
 With split, q0-q10 reach below the rest of the scale for very small
 files: the split thresholds keep growing at the coarsest level steps, so a
 320×320 portrait takes about 170 bytes at q0, 250 at q4 and 500 at q10;
 q10-q100 cover the earlier q0-q100.
 
-`-hybrid` (experimental) codes noisy 8×8 cells with the block mode
-itself, in a layer of its own ahead of the tree (more cells count as noisy
-at higher qualities); the search plans and codes only the rest. The cells'
-masks are kept at half resolution, their chroma is one value per
-macroblock and the cell map is context coded (each also as its own key:
-`-hmask`, `-hcchroma`, `-hcompact`). The masks are context coded with
-learnt starting probabilities and the neighbouring cells' masks; 8×8 masks
-within 3 bits of one of 256 frequent masks take that mask; first values are
-predicted from the decoded pixels around (2-16% smaller files).
-`-hblock=M[:S]` sets the layer's block sides (8, 4 or 2, S dividing M),
-`-nohmask` keeps full-resolution masks. On the 40 MP benchmark photo q61 it
-gives the block mode's size and quality at about its speed; on ordinary
-photos the files are larger than split at the same PSNR, but the edges
-of hair and beards stay crisper at low sizes.
+On screen content the blend codes the 8×8 cells with the block mode itself,
+in a layer of its own ahead of the tree; the search plans and codes only the
+rest. The layer's masks are context coded with learnt starting
+probabilities; first values are predicted from the decoded pixels around.
 
-Edge curves and the other retired experiments (`-ctext`, `-segment`,
-`-denoise`, `-paltest`, the glyph-only and layered luma trees) are kept in
-the branch `archive/before-cleanup-2026-12-10`: at the same bytes the curves
-lost to the tree at every quality measured.
-
-`-stats` prints what the file holds: its sections exactly and, inside the
-context-coded streams, each kind of symbol's share.
+Edge curves, film grain, the text network, the block palette and the
+other retired experiments, their keys, tools and records are kept in the
+branch `archive/before-cleanup-2026-12-10`; BabeCam works only with that
+branch.
 
 ## Block
 
@@ -222,14 +193,6 @@ the same frames (19.5–24.3 dB), coded in 0.13–0.50 ms and decoded in
 Their curves against the other codecs are under
 [Benchmark comparison](#benchmark-comparison) and on the
 [charts page](https://svanichkin.github.io/babe/charts.html).
-
-Block experiments (each off by default): `-csolid=c` keeps a two-tone luma
-block only when it pays, `-cchroma` one chroma value per macroblock, `-cctx`
-context-coded streams, `-cmask` context-coded masks, `-cpred` block values
-predicted from the decoded pixels around them (files 1–14% smaller on photos,
-3–25% on screens, coding and decoding 30–65% slower), `-cglyph` two-tone 8×8
-blocks as two 4×8 tiles of the text's glyph shapes, `-cchromaq=N` the chroma
-held at quality N below the quality.
 
 ## Text
 
@@ -373,8 +336,7 @@ peak RSS is the largest individual process peak in the cycle.
 JPEG XL used distance 0 at efforts 1 and 5; WebP used lossless mode, quality 75,
 method 4; PNG used Go's PNG encoder followed by OxiPNG `-o2`. These settings
 affect both size and speed. Times include process startup and PPM input/output;
-the image and settings differ from the JPEG comparison below. See
-[methodology and per-round results](docs/performance.md#lossless-cli-comparison).
+the image and settings differ from the JPEG comparison below.
 
 ## License
 

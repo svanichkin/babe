@@ -5,11 +5,10 @@
 // bytes a frame, the luma's PSNR and the SHA-256 of all packets and
 // reconstructed planes, to compare builds.
 // MODE=block: the block mode's video as BabeCam codes it (the ladder, the
-// chat mode, the acknowledged palette): bytes, the luma's PSNR of the
+// chat mode): bytes, the luma's PSNR of the
 // decoder's picture, the hash of the packets and the pictures, and the
 // encoding's and the decoding's time a frame (the best of RUNS passes,
-// default 5; the RGBA for the PSNR not timed; PREDICT: the ladder q from
-// which the values are predicted, babe.BlockVideoPredictFrom). Recorded calls are private:
+// default 5; the RGBA for the PSNR not timed). Recorded calls are private:
 // never committed.
 package main
 
@@ -81,7 +80,7 @@ func main() {
 		d := babe.NewDecoder()
 		e.Mode = babe.ModeSplit
 		e.BTCLeaves, e.BTCFine, e.Fast, e.Blend = true, true, true, true
-		// As BabeCam (cmd/babecam newSplitCoders, splitVideo): without
+		// As BabeCam: without
 		// NoScreen a camera's frames went to the screen layer, no copies
 		// under it (call1 q0 1162 B a frame, not 35).
 		e.NoScreen = true
@@ -118,30 +117,14 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 	if v, err := strconv.Atoi(os.Getenv("RUNS")); err == nil && v > 0 {
 		runs = v
 	}
-	if v, err := strconv.Atoi(os.Getenv("STORE")); err == nil {
-		babe.BlockVideoStoreBelow = v // the tile store below this ladder q (0: none)
-	}
-	if os.Getenv("SMOOTH") == "0" {
-		babe.BlockVideoSmooth = false // the picture shown as decoded
-	}
-	if v, err := strconv.Atoi(os.Getenv("PREDICT")); err == nil {
-		babe.BlockVideoPredictFrom = v // the values predicted from this ladder q up
-	}
 	for _, s := range strings.Fields(qs) {
 		q, _ := strconv.Atoi(s)
 		bestE, bestD := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
 		var line string
 		for r := 0; r < runs; r++ {
 			e := babe.NewEncoder()
-			e.BlockPalette = true
-			e.BlockCtx = os.Getenv("CTX") == "1" // the context-coded streams too (experiment)
-			if v, err := strconv.Atoi(os.Getenv("NEAR")); err == nil {
-				babe.PalNearBits = v // a cell's mask as a palette entry within this many bits (experiment)
-			}
 			ve := babe.NewBlockVideoEncoder(e)
 			vd := babe.NewBlockVideoDecoder(babe.NewDecoder())
-			ve.UseAcknowledgedPalette()
-			vd.UseAcknowledgedPalette()
 			ve.Chat = true
 			hs := sha256.New()
 			b, ps := 0, 0.0
@@ -159,9 +142,6 @@ func blockVideo(frames []*image.YCbCr, qs string) {
 					err = vd.Decode(pk)
 					td += time.Since(t0)
 					if err != nil {
-						panic(err)
-					}
-					if err := ve.AcknowledgePaletteFrame(pk); err != nil {
 						panic(err)
 					}
 				}

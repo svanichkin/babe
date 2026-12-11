@@ -209,10 +209,7 @@ func (t *areaTaps) hsum3(acc *[3][]uint16, o []byte) {
 }
 
 // encode codes img as text cells of about 4s x 8s.
-//
-// direct (Encoder.TextDirect, -ctextdirect, experimental): nothing
-// resampled, each cell pixel the picture's pixel under its centre.
-func (z *textScratch) encode(img image.Image, s float64, direct bool) ([]byte, error) {
+func (z *textScratch) encode(img image.Image, s float64) ([]byte, error) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	// The picture as planes of Y, Cb, Cr, brought to the cells' pixels as
@@ -229,25 +226,6 @@ func (z *textScratch) encode(img image.Image, s float64, direct bool) ([]byte, e
 		runParallel(textBands, true, func(b int) {
 			lo, hi := band(b, textBands, h)
 			interleave3(z.out[3*lo*w:3*hi*w], yp[lo*w:hi*w], cbp[lo*w:hi*w], crp[lo*w:hi*w])
-		})
-		data = z.out
-	case direct:
-		// Each cell pixel the picture's pixel under its centre.
-		z.out = grow(z.out, 3*cw*ch)
-		xs := make([]int, cw)
-		for x := range xs {
-			xs[x] = min(w-1, (2*x+1)*w/(2*cw))
-		}
-		runParallel(textBands, true, func(b int) {
-			lo, hi := band(b, textBands, ch)
-			for y := lo; y < hi; y++ {
-				r := min(h-1, (2*y+1)*h/(2*ch)) * w
-				o := z.out[3*y*cw : 3*(y+1)*cw]
-				for x, sx := range xs {
-					i, p := r+sx, o[3*x:3*x+3:3*x+3]
-					p[0], p[1], p[2] = yp[i], cbp[i], crp[i]
-				}
-			}
 		})
 		data = z.out
 	default:
@@ -297,12 +275,10 @@ var textPatterns = func() (p [256]uint32) {
 // decode draws text cells and brings them to the picture's size, each
 // pixel the cell pixel at its corner (a file with cells finer than the
 // picture, which the encoder no longer makes, is drawn the same way).
-//
-// nearest (Decoder.TextNearest, -textnearest, experimental): the cell pixel
-// under each pixel's centre.
+
 // decode draws text cells of data into RGBA, or into d's planes when d
 // asks for them (DecodeNative; the RGBA returned then is empty).
-func (z *textScratch) decode(data []byte, nearest bool, d *Decoder) (*image.RGBA, error) {
+func (z *textScratch) decode(data []byte, d *Decoder) (*image.RGBA, error) {
 	if len(data) < 13 {
 		return nil, fmt.Errorf("block: truncated %s", textMagic)
 	}
@@ -368,7 +344,7 @@ func (z *textScratch) decode(data []byte, nearest bool, d *Decoder) (*image.RGBA
 		}
 	})
 	if ycc {
-		z.textYCC(d, cols, rows, w, h, nearest)
+		z.textYCC(d, cols, rows, w, h)
 		return &image.RGBA{Rect: image.Rect(0, 0, w, h)}, nil
 	}
 	cw, ch := cols*4, rows*8
@@ -389,11 +365,8 @@ func (z *textScratch) decode(data []byte, nearest bool, d *Decoder) (*image.RGBA
 	xs := make([]int, w)
 	for x := range w {
 		xs[x] = x * cw / w
-		if nearest {
-			xs[x] = (2*x + 1) * cw / (2 * w)
-		}
 	}
-	same := cw == w && !nearest // the cells' pixels are the picture's
+	same := cw == w // the cells' pixels are the picture's
 	for b := range z.rows {
 		z.rows[b] = grow(z.rows[b], cw)
 	}
@@ -402,9 +375,6 @@ func (z *textScratch) decode(data []byte, nearest bool, d *Decoder) (*image.RGBA
 		row, last := z.rows[b], -1
 		for y := lo; y < hi; y++ {
 			sy := y * ch / h
-			if nearest {
-				sy = (2*y + 1) * ch / (2 * h)
-			}
 			o := out.Pix[y*out.Stride : y*out.Stride+4*w]
 			if sy == last {
 				copy(o, out.Pix[(y-1)*out.Stride:])

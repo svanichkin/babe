@@ -478,7 +478,6 @@ type TextVideoEncoder struct {
 
 	// Cell hold (see holdShapes): holdBits is the per-pixel threshold.
 	holdBits   int
-	holdDebug  bool // tint held cells lilac (-video-hold-debug)
 	held       []bool
 	holdAge    []uint16 // frames each cell has been held for
 	prevGlyphs []byte
@@ -1351,7 +1350,7 @@ func (e *TextVideoEncoder) buildCellData(frame TextVideoFrame, cols, rows int, b
 		rowOff[y] = sy * srcW * 3
 	}
 	data := frame.Data
-	if TextBoxScale && scale < 1 && (srcW/w+2)*(srcH/h+2) <= 266 {
+	if scale < 1 && (srcW/w+2)*(srcH/h+2) <= 266 {
 		data = e.boxScale(frame.Data, srcW, w, h, scaledW, scaledH, srcH, xOffset, yOffset)
 		for x := range xOff {
 			sx := x
@@ -1855,7 +1854,7 @@ func (e *TextVideoEncoder) holdShapes(glyphs []byte, fg, bg []paletteColor) {
 				continue
 			}
 			l := limit
-			if TextHoldAge > 0 && int(age[i]) >= TextHoldAge {
+			if int(age[i]) >= textHoldAge {
 				l /= 2
 			}
 			if cellDifference(glyphPatterns[p], e.prevFg[i], e.prevBg[i], glyphPatterns[g], fg[i], bg[i]) > l {
@@ -1873,40 +1872,16 @@ func (e *TextVideoEncoder) holdShapes(glyphs []byte, fg, bg []paletteColor) {
 	e.prevFg = append(e.prevFg[:0], fg...)
 	e.prevBg = append(e.prevBg[:0], bg...)
 	e.prevCells = n
-	if e.holdDebug {
-		// Tint after storing the real colours, so the hold itself is unchanged.
-		for i, h := range held {
-			if h {
-				fg[i], bg[i] = tintLilac(fg[i]), tintLilac(bg[i])
-			}
-		}
-	}
 }
 
-// holdDebugLilac is lilac (RGB 200,160,230) in the codec's YCbCr.
-var holdDebugLilac = paletteColor{180, 156, 142}
-
-// tintLilac mixes a cell colour halfway towards lilac.
-func tintLilac(c paletteColor) paletteColor {
-	for k := 0; k < 3; k++ {
-		c[k] = byte((int(c[k]) + int(holdDebugLilac[k])) / 2)
-	}
-	return c
-}
-
-// SetHoldDebug tints cells kept by the hold lilac, to see how many there are.
-func (e *TextVideoEncoder) SetHoldDebug(on bool) {
-	e.holdDebug = on
-}
-
-// TextHoldAge: a cell held for HoldAge frames is kept only while it differs by
+// textHoldAge: a cell held for HoldAge frames is kept only while it differs by
 // less than half the threshold (0: no such limit), so the stale cells a slow
 // change leaves behind get sent in the end. On a recorded call (44x18 cells)
 // 5, 8 and 15 frames gave the same quality for the bytes, 30 less; tried
 // too and dropped: a per-pixel limit and a lower threshold beside a cell
 // that changed (no better for the bytes, the tails beside a moving head
 // stayed).
-var TextHoldAge = 8
+var textHoldAge = 8
 
 // cellDifference is the summed colour difference over the 32 pixels of two
 // cells, each drawn as fg on its pattern's set bits and bg elsewhere.
@@ -1988,7 +1963,6 @@ func (e *TextVideoEncoder) Restart() {
 		emptyFg:   e.emptyFg[:0],
 
 		holdBits:   e.holdBits,
-		holdDebug:  e.holdDebug,
 		held:       e.held,
 		prevGlyphs: e.prevGlyphs[:0],
 		prevFg:     e.prevFg[:0],

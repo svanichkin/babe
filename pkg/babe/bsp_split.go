@@ -8,7 +8,7 @@ import (
 	"sync"
 )
 
-// Error-split luma (BSP1 flag bit 3, experimental). Each 64x64 tile is a
+// Error-split luma (BSP1 flag bit 3). Each 64x64 tile is a
 // binary tree: a block is filled with one value unless filling it would
 // leave too large an error, in which case it is halved across its longer
 // side (64x64 -> 64x32 -> 32x32 -> ... -> 1x1) and each half is treated
@@ -32,11 +32,6 @@ import (
 var bspSplitA, bspSplitB = 6400.0, 12.0
 var bspSplitDA, bspSplitDB = 26.0, 20.0
 var bspSplitSizePow = -0.5
-
-// bspSplitSmallCap caps that factor so that blocks under 8x8 (4x4 down to
-// 2x1) are not let off much more lightly than 8x8 and keep small details;
-// 0 disables the cap.
-var bspSplitSmallCap = 0.0
 
 // bspSplitStepScale scales the level step into the step of filled block
 // values (stored as the header's gradient step). The vertex rendering blends
@@ -87,12 +82,8 @@ var bspLowStretch = 32.0
 
 const bspSplitDepths = 13 // 64x64 to 1x1 in halvings
 
-// Experiments on the coding of error-split trees.
+// The coding of error-split trees.
 var (
-	bspExcl = true // a leaf never repeats its leaf sibling (with a plan)
-	// bspExclLuma makes joint leaf siblings differ in luma: the plan drops
-	// children with equal luma, and luma excludes the sibling's.
-	bspExclLuma = true
 	// bspLumaRDQ is the estimated bits of a nonzero luma correction: a leaf
 	// keeps the predicted luma unless the error saved pays for them.
 	bspLumaRDQ = 4.0
@@ -108,7 +99,6 @@ type splitSib struct {
 // splitNode codes (or decodes) the block (x, y, w, h) at depth. sib is the
 // first sibling when this is the second child.
 func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitSib, error) {
-	statKind(statSplit)
 	ch := c.ch
 	if x >= ch.w || y >= ch.h {
 		return splitSib{}, nil
@@ -120,7 +110,6 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 	// Video: the block may copy the reference frame, its chroma too (not
 	// under chroma shared from above, nor in a tile with hybrid cells).
 	if ch.ref != nil && !c.inherit && c.noisyCells == 0 && c.copyOK() {
-		statKind(statCopy)
 		ctx := min(depth, bspSplitDepths-1) * 3
 		if c.avail(x-1, y) && ch.copied[y*ch.w+x-1] != 0 {
 			ctx++
@@ -135,7 +124,6 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 		if c.sc.bit(&c.m.bcopy[ctx], v) != 0 {
 			// The tile's shifts, at its first copy; then whether this
 			// copy takes one, and which.
-			statKind(statCopyMV)
 			if !c.mvCoded {
 				c.mvCoded = true
 				n := int(c.sc.uint(&c.m.bmvN, uint32(len(c.tileMVs))))
@@ -155,7 +143,6 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 				}
 			}
 			var mv [2]int
-			statKind(statCopyUse)
 			if len(c.tileMVs) > 0 {
 				use, which := uint32(0), 0
 				if c.sc.e != nil && c.hasPlan() {
@@ -174,7 +161,6 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 				}
 			}
 			// The luma's offset.
-			statKind(statCopyOff)
 			off := 0
 			if c.sc.e != nil && c.hasPlan() {
 				off = int(c.planNode(index).copyOff)
@@ -200,16 +186,9 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			} else {
 				off = 0
 			}
-			if CopyLog != nil {
-				c.copyLog(x, y, w, h, mv, off)
-			}
 			c.copyBlock(x, y, min(w, ch.w-x), min(h, ch.h-y), depth, mv, off*copyOffStep(ch))
-			if VideoLog != nil && c.sc.e != nil && c.hasPlan() {
-				c.videoLog(x, y, w, h, index, true)
-			}
 			return splitSib{}, nil
 		}
-		statKind(statSplit)
 	}
 	forced := false
 	if c.noisyCells != 0 {
@@ -223,7 +202,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 		}
 	}
 	cw, chh := min(w, ch.w-x), min(h, ch.h-y)
-	if cw*chh > 1 && c.dirs(w, h) != nil {
+	if cw*chh > 1 && splitDirs(w, h) != nil {
 		ctx := 0
 		if c.avail(x-1, y) && int(ch.size[y*ch.w+x-1]) > depth+1 {
 			ctx++
@@ -235,7 +214,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 		if c.sc.e != nil {
 			if c.hasPlan() {
 				nd := c.planNode(index)
-				if bspJointPlan && c.inherit && nd.splitL || !(bspJointPlan && c.inherit) && nd.split {
+				if c.inherit && nd.splitL || !(c.inherit) && nd.split {
 					v = 1
 				}
 			} else {
@@ -244,7 +223,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 					v = 1
 				}
 				for _, j := range c.joint {
-					if bspJointChromaTest && blockSplitStats(j.src, j.smooth, ch.w, x, y, cw, chh).exceeds(cw*chh, j.splitT*f, j.splitD*f) {
+					if blockSplitStats(j.src, j.smooth, ch.w, x, y, cw, chh).exceeds(cw*chh, j.splitT*f, j.splitD*f) {
 						v = 1
 					}
 				}
@@ -260,18 +239,17 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 				var dv uint32
 				if c.sc.e != nil && c.hasPlan() {
 					nd := c.planNode(index)
-					if bspJointPlan && c.inherit && nd.dirL || !(bspJointPlan && c.inherit) && nd.dir {
+					if c.inherit && nd.dirL || !(c.inherit) && nd.dir {
 						dv = 1
 					}
 				}
 				dctx := min(depth, bspSplitDepths-1)
-				if bspDirCtx {
-					dctx = dctx*3 + blockShape(w, h)
-				}
+				dctx = dctx*3 + blockShape(w, h)
+
 				dir = c.sc.bit(&c.m.bdir[dctx], dv) != 0
 			}
 			inherited := c.inherit // the plan's tree for this node
-			if bspChromaInherit && len(c.joint) > 0 && !c.inherit {
+			if len(c.joint) > 0 && !c.inherit {
 				// Chroma may be coded once here for the whole subtree.
 				var hv uint32
 				if c.sc.e != nil && c.hasPlan() && c.planNode(index).chere {
@@ -285,11 +263,11 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 					defer func() { c.inherit = false }()
 				}
 			}
-			if c.ternOK(w, h, dir) {
+			if ternaryAllowed(w, h, dir) {
 				var tv uint32
 				if c.sc.e != nil && c.hasPlan() {
 					nd := c.planNode(index)
-					if bspJointPlan && inherited && nd.ternL || !(bspJointPlan && inherited) && nd.tern {
+					if inherited && nd.ternL || !(inherited) && nd.tern {
 						tv = 1
 					}
 				}
@@ -317,9 +295,6 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			_, err = c.splitNode(x2, y2, w2, h2, depth+1, rectID(c.tileX, c.tileY, x2, y2, w2, h2), a)
 			return splitSib{state: 2}, err
 		}
-	}
-	if VideoLog != nil && ch.ref != nil && c.sc.e != nil && c.hasPlan() {
-		c.videoLog(x, y, w, h, index, false)
 	}
 	return c.splitLeaf(x, y, cw, chh, depth, index, sib)
 }
@@ -495,10 +470,6 @@ func (c *bspCoder) splitError(x, y, w, h int) (float64, float64) {
 	return float64(sq)/n - m*m, max(sm-float64(lo), float64(hi)-sm)
 }
 
-// bspSplitSmoothRadius is the radius of the window the per-pixel test
-// smooths the source with (1: 3x3; 0: no smoothing).
-var bspSplitSmoothRadius = 1
-
 // boxSmoothPar is boxSmooth3 over bands of rows in parallel.
 func boxSmoothPar(plane []byte, w, h int, out []byte, parallel bool) {
 	bands := 1
@@ -518,7 +489,7 @@ func boxSmoothPar(plane []byte, w, h int, out []byte, parallel bool) {
 // the inner rows go to the box3Row kernel (the edges keep their own
 // divisors); the result is the same.
 func boxSmoothRows(plane []byte, w, h int, out []byte, y0, y1 int) {
-	if bspSplitSmoothRadius != 1 || w < 3 || h < 3 {
+	if w < 3 || h < 3 {
 		boxSmoothRowsGen(plane, w, h, out, y0, y1)
 		return
 	}
@@ -557,13 +528,13 @@ func box3RowGo(p, c, n, o []byte, w, x0 int) {
 	}
 }
 
-// boxSmoothRowsGen writes rows [y0, y1) of boxSmooth3 for any radius.
+// boxSmoothRowsGen writes rows [y0, y1) of boxSmooth3 (the 3x3 window; small planes).
 func boxSmoothRowsGen(plane []byte, w, h int, out []byte, y0, y1 int) {
 	// Separable running sums: per row the horizontal window sums, then a
 	// running vertical sum of them; one rounding at the end, so the result
 	// equals the direct mean. Only the 2r+2 rows of horizontal sums inside
 	// the vertical window are kept, in a ring.
-	r := bspSplitSmoothRadius
+	r := 1
 	k := 2*r + 2
 	buf := make([]int32, (k+2)*w)
 	ring, cols, acc := buf[:k*w], buf[k*w:(k+1)*w], buf[(k+1)*w:]
@@ -769,40 +740,11 @@ func fillLeaf(ch *bspChannel, x, y, w, h, depth int, v byte) {
 	}
 }
 
-// signedExcl codes v like signed, knowing that v != ex.
-func (s *symCoder) signedExcl(zero, sign *bitModel, mag *uintModel, v, ex int) int {
-	if ex == 0 {
-		var neg uint32
-		if v < 0 {
-			neg, v = 1, -v
-		}
-		neg = s.bit(sign, neg)
-		m := int(s.uint(mag, uint32(max(v, 1)-1))) + 1
-		if neg != 0 {
-			return -m
-		}
-		return m
-	}
-	if ex > 0 && v > ex {
-		v--
-	} else if ex < 0 && v < ex {
-		v++
-	}
-	r := s.signed(zero, sign, mag, v)
-	if ex > 0 && r >= ex {
-		r++
-	} else if ex < 0 && r <= ex {
-		r--
-	}
-	return r
-}
-
 // splitLeaf codes a filled block's value and draws it.
 func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitSib, error) {
-	statKind(statLuma)
 	ch, lv := c.ch, &c.ch.lv
 	// With a plan, two leaf siblings never share their levels.
-	excl := bspExcl && c.optimizeSplit && sib.state == 1
+	excl := sib.state == 1
 	var want [3]int
 	if c.sc.e != nil {
 		if c.hasPlan() {
@@ -818,23 +760,13 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 			}
 		}
 	}
-	nch := 1 + len(c.joint)
-	// equal reports whether the first upto levels equal the sibling's.
-	equal := func(got [3]int, upto int) bool {
-		for n := 0; n < upto; n++ {
-			if got[n] != sib.v[n] {
-				return false
-			}
-		}
-		return true
-	}
 	var got [3]int
 	copy(got[:], want[:])
-	exclY := excl && (nch == 1 || bspExclLuma)
+	exclY := excl
 	var pred int
 	var wpPreds [4]int
 	wpOK := false
-	if bspWP > 0 && c.avail(x, y-1) && c.avail(x-1, y) {
+	if c.avail(x, y-1) && c.avail(x-1, y) {
 		pred, wpPreds, wpOK = c.wpPredict(x, y, w, h, c.lastIdx)
 	} else {
 		pred = c.leafPredict(ch, x, y, w, h, c.lastIdx)
@@ -844,7 +776,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 	}
 	k := min(depth, bspSplitDepths-1)
 	var res, idx int
-	if c.sc.e != nil && (bspLumaRDQ > 0 && want[0] != pred || exclY && want[0] == sib.v[0]) {
+	if c.sc.e != nil && (want[0] != pred || exclY && want[0] == sib.v[0]) {
 		st := blockSplitStats(c.src, c.src, ch.w, x, y, w, h)
 		nn := int64(w * h)
 		sse := func(i int) float64 {
@@ -861,7 +793,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 			}
 			want[0] = best
 		}
-		if bspLumaRDQ > 0 && want[0] != pred && !(exclY && pred == sib.v[0]) && sse(pred)-sse(want[0]) < c.splitT*c.splitRate*bspLumaRDQ {
+		if want[0] != pred && !(exclY && pred == sib.v[0]) && sse(pred)-sse(want[0]) < c.splitT*c.splitRate*bspLumaRDQ {
 			want[0] = pred
 		}
 		got[0] = want[0]
@@ -887,7 +819,6 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 	if res != 0 {
 		jk++
 	}
-	statKind(statChroma)
 	for n, j := range c.joint {
 		jl := &j.ch.lv
 		if c.inherit {
@@ -903,11 +834,11 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 		if j.ch.ref != nil {
 			jp = temporalPredict(j.ch, x, y, w, h, jp)
 		}
-		if bspCfL > 0 && idx != pred {
+		if idx != pred {
 			jp = c.cflPredict(j.ch, x, y, w, h, jp, int(lv.lvl[idx])-int(lv.lvl[pred]))
 		}
 		jw := want[n+1]
-		if c.sc.e != nil && bspJointRDQ > 0 && jw != jp && (bspChromaCapT == 0 || float64(absInt(int(jl.lvl[jw])-int(jl.lvl[jp]))) <= bspChromaCapT*float64(int(lv.lvl[idx])+16)/128) {
+		if c.sc.e != nil && jw != jp && (float64(absInt(int(jl.lvl[jw])-int(jl.lvl[jp]))) <= bspChromaCapT*float64(int(lv.lvl[idx])+16)/128) {
 			st := blockSplitStats(j.src, j.src, ch.w, x, y, w, h)
 			nn := int64(w * h)
 			sse := func(i int) float64 {
@@ -916,13 +847,13 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 			}
 			trial := got
 			trial[n+1] = jp
-			if (sse(jp)-sse(jw))*c.splitT/j.splitT < c.splitT*c.splitRate*bspJointRDQ && !(excl && !bspExclLuma && equal(trial, nch)) {
+			if (sse(jp)-sse(jw))*c.splitT/j.splitT < c.splitT*c.splitRate*bspJointRDQ {
 				jw = jp
 			}
 		}
 		jc := jk
 		var ji int
-		if bspCrCtx && n == 1 {
+		if n == 1 {
 			t := 1
 			if c.cbRes < 0 {
 				t = 0
@@ -931,10 +862,6 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 			}
 			jc2 := min(depth, bspSplitDepths-1)/4*3 + t
 			ji = jp + c.sc.codeRes(&c.m.czero[jc2], &c.m.csign[jc2], &c.m.cmag[jc2], jw-jp, 0, false, -jp, jl.kmax-jp)
-		} else if excl && !bspExclLuma && n == nch-2 && equal(got, n+1) {
-			// The last channel: the others match the sibling, so this
-			// one cannot.
-			ji = jp + c.sc.codeRes(&c.m.jzero[n][jc], &c.m.jsign[n][jc], &c.m.jmag[n][jc], jw-jp, sib.v[n+1]-jp, true, -jp, jl.kmax-jp)
 		} else {
 			ji = jp + c.sc.codeRes(&c.m.jzero[n][jc], &c.m.jsign[n][jc], &c.m.jmag[n][jc], jw-jp, 0, false, -jp, jl.kmax-jp)
 		}
@@ -965,9 +892,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 			c.blocks[len(c.blocks)-1].btc = true
 		}
 	}
-	if bspWP > 0 {
-		c.wpRecord(x, y, w, h, int(lv.lvl[idx]), wpPreds, wpOK)
-	}
+	c.wpRecord(x, y, w, h, int(lv.lvl[idx]), wpPreds, wpOK)
 	return splitSib{state: 1, v: got}, nil
 }
 
@@ -994,14 +919,12 @@ func (d *Decoder) renderSplitCorners(ch *bspChannel, enhanced bool, s int) {
 	if enhanced {
 		bumpArea = bspEnhBumpArea
 		strength = (0.5 + 0.5*float64(max(0, 16-ch.lv.step))/15) * bspBumpMul
-		if ch.lv.step > 16 && bspBumpCoarse > 0 {
+		if ch.lv.step > 16 {
 			// Coarse levels leave larger errors to restore.
 			strength *= 1 + bspBumpCoarse*float64(ch.lv.step-16)/16
 		}
 	}
-	if bspBumpOff {
-		strength = 0
-	}
+
 	d.bspFlatPix[s] = grow(d.bspFlatPix[s], w*h)
 	flat := d.bspFlatPix[s]
 	copy(flat, ch.rec[:w*h])
@@ -1075,11 +998,8 @@ func (d *Decoder) renderSplitCorners(ch *bspChannel, enhanced bool, s int) {
 		})
 	}
 	draw(strength)
-	if t := d.Seam; t >= 0 && !ch.ccCells {
-		if t == 0 {
-			t = min(bspSeamDefault, bspSeamSteps*ch.lv.step)
-		}
-		smoothSeams(ch, t)
+	if !ch.ccCells {
+		smoothSeams(ch, min(bspSeamDefault, bspSeamSteps*ch.lv.step))
 	}
 }
 
@@ -1259,9 +1179,9 @@ func boxBlurPlaneGo(p []byte, w, h, r int, parallel bool) {
 
 // bspSeamDefault is the largest step across the border of a block drawn
 // as decoded (a textured leaf or a block cell) the decoder smooths as a
-// seam by default (Decoder.Seam), at most bspSeamSteps level steps of the
-// tree; larger steps are edges. With a fixed 64 the seams cost 2 dB at q90
-// (split) and 8 dB with -hybrid, whose block cells are nearly exact
+// seam, at most bspSeamSteps level steps of the tree; larger steps are
+// edges. With a fixed 64 the seams cost 2 dB at q90 (split) and 8 dB with
+// the hybrid layer, whose block cells are nearly exact
 // there; four steps keep them at q0-13 and drop them where they hurt.
 const (
 	bspSeamDefault = 64
@@ -1347,7 +1267,7 @@ func splitSide(vertex []int32, flat []byte, w, h, own, sx, sy, dx, dy, n int, e 
 		e[k] = int(v) - 1
 		if k-last > 1 {
 			nb := -1000
-			if px, py := sx+last*dx+ox, sy+last*dy+oy; bspSideEqual >= 0 && px >= 0 && py >= 0 && px < w && py < h {
+			if px, py := sx+last*dx+ox, sy+last*dy+oy; px >= 0 && py >= 0 && px < w && py < h {
 				nb = int(flat[py*w+px])
 			}
 			if absInt(nb-own) <= bspSideEqual {
@@ -1471,7 +1391,7 @@ func (d *Decoder) drawSplitBlock(ch *bspChannel, k int, vertex []int32, flat []u
 			}
 			n := float64(bw * bh)
 			delta := (float64(own) - float64(sum)/float64(den)/n) * strength
-			if ch == d.bspChans[0] && !d.NoBumpFix && bumpFixClass(bw*bh) <= bumpFixMaxClass {
+			if ch == d.bspChans[0] && bumpFixClass(bw*bh) <= bumpFixMaxClass {
 				// The correction (bumpFixBeta): A0 + AS·S + (B0 + BS·S)·p.
 				dl := float64(own) - float64(sum)/float64(den)/n
 				pm := float64(own) - dl
@@ -1481,9 +1401,6 @@ func (d *Decoder) drawSplitBlock(ch *bspChannel, k int, vertex []int32, flat []u
 				fixAS = float64(be[0]*float64(dl*strength)) + float64(be[3]*float64(float64(dl*math.Abs(dl))/32)) - float64(be[4]*pm)
 				fixB0, fixBS = be[2], be[4]
 				fixNorm = float64(bw*bh) / float64(bumpSideSum[bw]*bumpSideSum[bh])
-			}
-			if BumpLog != nil && ch == d.bspChans[0] {
-				d.logBump(x, y, bw, bh, own, float64(sum)/float64(den)/n, strength, top[:], bottom[:], left[:], right[:], c0, c1, c2, c3, loN, hiN, den)
 			}
 			// Restore the block's mean with the separable bump, tabulated
 			// per side length.
@@ -1577,71 +1494,19 @@ func (d *Decoder) drawSplitBlock(ch *bspChannel, k int, vertex []int32, flat []u
 // hue of dark areas, where a chroma unit shows most.
 var bspChromaCapT = 12.0
 
-// bspChromaInherit lets a split node of the joint tree code its chroma
-// once for all its leaves (a flag per node until chroma is coded).
-var bspChromaInherit = true
-
-// bspMaxAspect bounds the ratio of a block's sides (0: any).
-var bspMaxAspect = 0
-
 // splitDirs lists the split directions a w x h block may take (false:
 // left and right halves, true: top and bottom).
 // Read-only candidate lists avoid allocating at each searched tree node.
 var splitDirChoices = [3][]bool{{false}, {true}, {false, true}}
 
-// dirs are the split directions of the w x h block that leave no side
-// below c.minSide (false: left and right halves, true: top and bottom);
-// none when the block is a leaf of the least size.
-func (c *bspCoder) dirs(w, h int) []bool {
-	d := splitDirs(w, h)
-	if c.minSide <= 1 {
-		return d
-	}
-	lr, tb := w/2 >= c.minSide, h/2 >= c.minSide
-	switch {
-	case len(d) == 2 && lr && tb:
-		return d
-	case len(d) == 2 && lr, len(d) == 1 && !d[0] && lr:
-		return splitDirChoices[0]
-	case len(d) == 2 && tb, len(d) == 1 && d[0] && tb:
-		return splitDirChoices[1]
-	}
-	return nil
-}
-
-// ternOK reports whether the 1:2:1 split of w x h in direction dir is
-// allowed: its quarters keep at least c.minSide.
-func (c *bspCoder) ternOK(w, h int, dir bool) bool {
-	dim := w
-	if dir {
-		dim = h
-	}
-	return ternaryAllowed(w, h, dir) && (c.minSide <= 1 || dim/4 >= c.minSide)
-}
-
 func splitDirs(w, h int) []bool {
-	def := splitDirChoices[0]
+	if w > 1 && h > 1 {
+		return splitDirChoices[2]
+	}
 	if w < h {
-		def = splitDirChoices[1]
-	}
-	if !(bspSplitDir && w == h || bspSplitDirAll && w > 1 && h > 1) {
-		return def
-	}
-	if bspMaxAspect == 0 {
-		return splitDirChoices[2]
-	}
-	horizontal := max(w/2, h) <= bspMaxAspect*min(w/2, h)
-	vertical := max(w, h/2) <= bspMaxAspect*min(w, h/2)
-	if horizontal && vertical {
-		return splitDirChoices[2]
-	}
-	if horizontal {
-		return splitDirChoices[0]
-	}
-	if vertical {
 		return splitDirChoices[1]
 	}
-	return def
+	return splitDirChoices[0]
 }
 
 // nodeChroma codes the chroma of a split node's subtree into c.inh.
@@ -1654,7 +1519,7 @@ func (c *bspCoder) nodeChroma(x, y, w, h, depth, index int) error {
 		if c.sc.e != nil {
 			nd := c.planNode(index)
 			jw = int(jl.idx[nd.clevel[n]])
-			if bspJointRDQ > 0 && jw != jp && (bspChromaCapT == 0 || float64(absInt(int(jl.lvl[jw])-int(jl.lvl[jp]))) <= bspChromaCapT*float64(int(nd.level)+16)/128) {
+			if jw != jp && (float64(absInt(int(jl.lvl[jw])-int(jl.lvl[jp]))) <= bspChromaCapT*float64(int(nd.level)+16)/128) {
 				st := blockSplitStats(j.src, j.src, c.ch.w, x, y, w, h)
 				nn := int64(w * h)
 				sse := func(i int) float64 {
@@ -1675,34 +1540,6 @@ func (c *bspCoder) nodeChroma(x, y, w, h, depth, index int) error {
 	}
 	return nil
 }
-
-// BumpLog, when set, gets every luma block the decoder's mean-restoring
-// bump corrects (studying its shape): the block, its own level, the mean of
-// its patch as drawn before the bump, the bump's strength and the patch's
-// pixels before the bump (row by row; reused) and the luma's level step.
-// Set it only with a serial decoder.
-var BumpLog func(x, y, w, h, own int, patchMean, strength float64, patch []float64, step int)
-
-// logBump draws the block's patch before the bump into a scratch for BumpLog.
-func (d *Decoder) logBump(x, y, bw, bh, own int, patchMean, strength float64, top, bottom, left, right []int, c0, c1, c2, c3, loN, hiN, den int64) {
-	W, H := int64(2*bw), int64(2*bh)
-	patch := make([]float64, bw*bh)
-	for py := 0; py < bh; py++ {
-		V := int64(2*py + 1)
-		L, R := int64(left[py]+left[py+1]), int64(right[py]+right[py+1])
-		a := H*W*L - 2*W*((H-V)*c0+V*c2)
-		g := H*(R-L) - 2*((H-V)*(c1-c0)+V*(c3-c2))
-		for px := 0; px < bw; px++ {
-			U := int64(2*px + 1)
-			num := min(hiN, max(loN, a+U*g+W*((H-V)*int64(top[px]+top[px+1])+V*int64(bottom[px]+bottom[px+1]))))
-			patch[py*bw+px] = float64(num) / float64(den)
-		}
-	}
-	BumpLog(x, y, bw, bh, own, patchMean, strength, patch, d.bspChans[0].lv.step)
-}
-
-// bspBumpOff disables the mean-restoring bump (diagnostics).
-var bspBumpOff = false
 
 // bspSideEqual is the largest difference between two blocks whose shared
 // side runs through their mean (-1: never). Nearly equal neighbours then
@@ -1732,7 +1569,6 @@ var bumpSide, bumpSideSum = func() (t [65][]float64, s [65]float64) {
 // the enhanced bump restores the means of blocks up to bspEnhBumpArea
 // pixels, at bspBumpMul times its strength.
 var (
-	bspDirCtx      = true
 	bspEnhBumpArea = 1024
 	bspBumpMul     = 1.0
 )
@@ -1790,12 +1626,6 @@ func (c *bspCoder) cflPredict(cc *bspChannel, x, y, w, h, base, dy int) int {
 	return int(cc.lv.near[max(0, min(255, v))])
 }
 
-// bspWP, when positive, predicts leaf luma with a self-correcting mix (as
-// JPEG XL's weighted predictor): the top mean, the left mean, their planar
-// extrapolation and the median, weighted by 1/(bspWP + their errors on the
-// leaves above and to the left).
-var bspWP = 256.0
-
 var bspWPWeights = makeWPWeights(256)
 
 // makeWPWeights are the mix weights by error e, 1/(base + e²) in fixed point
@@ -1820,9 +1650,7 @@ func (c *bspCoder) initWPEdges() {
 		c.wpLeft[k] = make([]uint8, c.y1-c.y0)
 	}
 	c.wpWeights = bspWPWeights
-	if bspWP != 256 {
-		c.wpWeights = makeWPWeights(bspWP)
-	}
+
 }
 
 // wpPredict returns the mixed prediction (a level index), the four
@@ -1877,19 +1705,10 @@ func (c *bspCoder) wpRecord(x, y, w, h, v int, p [4]int, ok bool) {
 // bspBumpCoarse strengthens the bump for level steps above 16.
 var bspBumpCoarse = 0.25
 
-// bspRangeCode codes leaf corrections knowing their range: zero flag,
-// magnitude, then a sign only where both signs are possible.
-var bspRangeCode = true
-
 // codeRes codes the correction v in [lo, hi] (lo ≤ 0 ≤ hi), never equal to
 // ex when excl.
 func (s *symCoder) codeRes(zero, sign *bitModel, mag *uintModel, v, ex int, excl bool, lo, hi int) int {
-	if !bspRangeCode {
-		if excl {
-			return s.signedExcl(zero, sign, mag, v, ex)
-		}
-		return s.signed(zero, sign, mag, v)
-	}
+
 	if excl && ex != 0 {
 		// Skip ex: values beyond it move one towards zero.
 		if ex > 0 && v > ex {
@@ -1943,15 +1762,6 @@ func (s *symCoder) signedRange(zero, sign *bitModel, mag *uintModel, v, lo, hi i
 	return m
 }
 
-// bspCrCtx codes Cr corrections in contexts of Cb's.
-var bspCrCtx = true
-
-// bspCopyDeblock smooths the seams at a video frame's copies (where a
-// copy meets another block: the reference moved otherwise, or drawn),
-// in the loop: the frame so filtered is the next one's reference
-// (experimental switch).
-var bspCopyDeblock = true
-
 // deblockCopies smooths ch's seams at copies: across each edge between
 // two blocks, at least one a copy, that steps by less than
 // max(8, 3 level steps) with the pixels beside it within half that, the
@@ -1993,7 +1803,7 @@ func deblockCopies(ch *bspChannel) {
 }
 
 // The correction of the bumped luma (bumpFix, drawn with the bump in
-// drawSplitBlock; Decoder.NoBumpFix leaves it out): the mean-restoring bump
+// drawSplitBlock): the mean-restoring bump
 // knows only the block's mean, and the bumped blocks hold a third to a half
 // of a picture's squared error. A linear model per block size, with S the
 // bump's shape at the pixel and p the patch's value there:

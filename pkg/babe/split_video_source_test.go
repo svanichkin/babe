@@ -19,7 +19,7 @@ func splitSourceTestEncoder() (*SplitVideoEncoder, *SplitVideoDecoder) {
 func TestSplitVideoCameraReference(t *testing.T) {
 	enc, dec := splitSourceTestEncoder()
 	enc.NoRefresh = true // the refresh after a motion (or a keyframe) recodes what stands: not these tests'
-	f := paletteFrame(0, 64, 48)
+	f := testFrame(0, 64, 48)
 	for i := 0; i < 12; i++ {
 		if i == 8 {
 			enc.CodeAgainst(3)
@@ -86,7 +86,7 @@ func TestSplitVideoEmptyFrame(t *testing.T) {
 	enc, dec := splitSourceTestEncoder()
 	enc.SkipUnchanged = true
 	enc.NoRefresh = true // the refresh after a motion (or a keyframe) recodes what stands: not these tests'
-	frame := paletteFrame(0, 64, 48)
+	frame := testFrame(0, 64, 48)
 	b, _, _, _, err := enc.Encode(frame, 20)
 	if err != nil || len(b) == 0 {
 		t.Fatalf("keyframe: %d bytes, %v", len(b), err)
@@ -143,7 +143,7 @@ func TestSplitVideoEmptyFrameWithCameraNoise(t *testing.T) {
 		frame.Y[i] = 33
 		b, _, _, _, err := enc.Encode(frame, 20)
 		// With nothing moving one frame of three is decided
-		// (SplitVideoQuiet): a frame of copies may go, nothing coded.
+		// (splitVideoQuiet): a frame of copies may go, nothing coded.
 		if err != nil || len(b) > 64 {
 			t.Fatalf("noise frame %d: %d bytes, %v", i, len(b), err)
 		}

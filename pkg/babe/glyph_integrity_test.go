@@ -11,11 +11,8 @@ import (
 func TestGlyphRareTonePreserved(t *testing.T) {
 	codecStateMu.Lock()
 	defer codecStateMu.Unlock()
-	oldSmall, oldMacro, oldDither, oldPattern := smallBlock, macroBlock, encodeDither, encodePattern2
-	defer func() {
-		smallBlock, macroBlock, encodeDither, encodePattern2 = oldSmall, oldMacro, oldDither, oldPattern
-	}()
-	encodeDither, encodePattern2 = false, false
+	oldSmall, oldMacro := smallBlock, macroBlock
+	defer func() { smallBlock, macroBlock = oldSmall, oldMacro }()
 	for _, size := range []int{2, 4, 8} {
 		if size == 8 {
 			smallBlock, macroBlock = 4, 8

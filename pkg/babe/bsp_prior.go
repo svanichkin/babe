@@ -2,7 +2,7 @@ package babe
 
 import "unsafe"
 
-// Initial probabilities (experimental). Small files end before the
+// Initial probabilities. Small files end before the
 // adaptive models have learned, so models may start from trained
 // probabilities instead of one half, as HEVC/VVC context initialisation
 // does per QP. Tables are keyed by the coder's level step, which the header

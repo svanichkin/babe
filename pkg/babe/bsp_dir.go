@@ -85,7 +85,7 @@ func (c *bspCoder) dirCell(x, y, w, h int) int {
 // dirSkips reports which cuts (across x, across y) the plan skips.
 func (c *bspCoder) dirSkips(x, y, w, h int) (skip [2]bool) {
 	cell := c.dirCell(x, y, w, h)
-	if bspOneDir > 0 && w*h <= bspOneDir && c.ch.ref != nil {
+	if w*h <= bspOneDir && c.ch.ref != nil {
 		// Video, one cut weighed: the one the table says wins more often.
 		if bspDirShare[cell][0] >= bspDirShare[cell][1] {
 			return [2]bool{false, true}

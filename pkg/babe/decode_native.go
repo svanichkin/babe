@@ -48,7 +48,7 @@ func (d *Decoder) greyChroma(n int) []byte {
 // textYCC draws text cells (z.glyphs, cols x rows; each cell's background
 // and foreground Y, Cb, Cr in z.ycw) into d's planes of a w x h picture as
 // decode draws them into RGBA.
-func (z *textScratch) textYCC(d *Decoder, cols, rows, w, h int, nearest bool) {
+func (z *textScratch) textYCC(d *Decoder, cols, rows, w, h int) {
 	for c := range 3 {
 		d.yccBuf[c] = grow(d.yccBuf[c], w*h)
 	}
@@ -56,9 +56,6 @@ func (z *textScratch) textYCC(d *Decoder, cols, rows, w, h int, nearest bool) {
 	xs := make([]int, w)
 	for x := range w {
 		xs[x] = x * cw / w
-		if nearest {
-			xs[x] = (2*x + 1) * cw / (2 * w)
-		}
 	}
 	for b := range z.rows {
 		z.rows[b] = grow(z.rows[b], cw)
@@ -69,9 +66,6 @@ func (z *textScratch) textYCC(d *Decoder, cols, rows, w, h int, nearest bool) {
 		row, last := z.rows[b], -1
 		for y := lo; y < hi; y++ {
 			sy := y * ch / h
-			if nearest {
-				sy = (2*y + 1) * ch / (2 * h)
-			}
 			if sy == last {
 				copy(yp[y*w:(y+1)*w], yp[(y-1)*w:y*w])
 				copy(cbp[y*w:(y+1)*w], cbp[(y-1)*w:y*w])

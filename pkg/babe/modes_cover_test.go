@@ -155,23 +155,11 @@ func modeVariants() []variant {
 	none := func(*babe.Encoder) {}
 	return []variant{
 		{"block", babe.ModeBlock, none},
-		{"block chroma ctx mask", babe.ModeBlock, func(e *babe.Encoder) { e.BlockChroma, e.BlockCtx, e.BlockMask = true, true, true }},
-		{"block palette predict glyphs", babe.ModeBlock, func(e *babe.Encoder) { e.BlockPalette, e.BlockPredict, e.BlockGlyphs = true, true, true }},
-		{"block chromaq screentol", babe.ModeBlock, func(e *babe.Encoder) { e.BlockChromaQ, e.ScreenTol = 20, 6 }},
 		{"block noscreen slow serial", babe.ModeBlock, func(e *babe.Encoder) { e.NoScreen, e.Fast, e.Parallel = true, false, false }},
-		{"block solid steps", babe.ModeBlock, func(e *babe.Encoder) { e.BlockSolidLuma, e.BlockStepMax = 4, [2]int{8, 16} }},
-		{"block cells", babe.ModeBlock, func(e *babe.Encoder) { e.Cells = babe.NewCellStats() }},
 		{"split", babe.ModeSplit, none},
 		{"split slow serial", babe.ModeSplit, func(e *babe.Encoder) { e.Fast, e.Parallel = false, false }},
-		{"split no textnn no blend", babe.ModeSplit, func(e *babe.Encoder) { e.TextNN, e.Blend = false, false }},
-		{"split hybrid", babe.ModeSplit, func(e *babe.Encoder) {
-			e.Hybrid, e.HybridCompact, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCtxSecond = true, true, true, true, true
-		}},
-		{"split grain", babe.ModeSplit, func(e *babe.Encoder) { e.Blend, e.FilmGrain = false, true }},
-		{"split blend grain", babe.ModeSplit, func(e *babe.Encoder) { e.BlendGrain = true }},
-		{"split ternary thin", babe.ModeSplit, func(e *babe.Encoder) { e.TernaryThin = true }},
+		{"split no blend", babe.ModeSplit, func(e *babe.Encoder) { e.Blend = false }},
 		{"text", babe.ModeText, none},
-		{"text direct", babe.ModeText, func(e *babe.Encoder) { e.TextDirect = true }},
 	}
 }
 

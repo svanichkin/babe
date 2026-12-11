@@ -14,8 +14,7 @@ import (
 	"github.com/klauspost/compress/flate"
 )
 
-// Video with the block mode (experimental, BabeCam's Block (видео)
-// above text cells). A keyframe is a picture of the block mode alone. A
+// Video with the block mode. A keyframe is a picture of the block mode alone. A
 // change frame codes only the tiles (blockTile x blockTile pixels) that
 // differ from the frame the decoder shows: a map of the changed tiles (one
 // bit a tile, range coded, its context the tiles left and above), then
@@ -26,14 +25,14 @@ import (
 // A tile changes when the mean colour difference from the camera pixels
 // saved at its last update
 // (|dY| + |dCb| + |dCr| a pixel) of one of its 4x4 squares passes the hold (Encoder: the block
-// quality's luma step times BlockVideoHold, in tenths; EncodeLadder uses
+// quality's luma step times blockVideoHold, in tenths; EncodeLadder uses
 // BlockVideoChangeThreshold instead), or half of it
 // once the tile has stood blockVideoAge frames (a slow change is sent in
 // the end).
 //
 // A changed tile may instead be a copy: the frame shown's pixels shifted by
-// up to BlockCopyReach (a moving head) from one of the last
-// BlockVideoRefs frames shown, its luma perhaps moved by an offset (the
+// up to blockCopyReach (a moving head) from one of the last
+// blockVideoRefs frames shown, its luma perhaps moved by an offset (the
 // exposure), a few bits in the map.
 //
 // A frame: its type (blockVideoKey or blockVideoChange); a keyframe
@@ -46,7 +45,7 @@ import (
 // A resync frame (blockVideoResync, Resync): twice the frame number since
 // which its tiles changed, plus one when it is anchored (uvarint), then a
 // change frame's body. Anchored it is over that frame's picture, kept by both
-// sides (BlockVideoHistory), as a change frame is over the one before. Else
+// sides (blockVideoHistory), as a change frame is over the one before. Else
 // every tile that
 // changed after that frame is coded in it, none copied, its map's and
 // colours' models and the atlas's dictionary anew, the references for the
@@ -66,107 +65,77 @@ const (
 // (call, hold 25: block q12 1.83 -> 1.58 ms a frame, 490 -> 489 B; q50
 // 2.75 -> 2.47 ms, 2185 -> 2198 B).
 
-// BlockVideoEdges: a tile beside one that changed is judged by its
-// worst 4x4 square too, against the hold times BlockVideoEdges tenths
+// blockVideoEdges: a tile beside one that changed is judged by its
+// worst 4x4 square too, against the hold times blockVideoEdges tenths
 // (0: not). On the call (hold 25): 0 / 10 / 20 / 40, block q12 462 /
 // 417 / 455 / 466 B a frame at 30.06 / 31.20 / 30.59 / 30.10 dB, q26 396 /
 // 322 / 376 / 398 B at 30.21 / 31.35 / 30.62 / 30.16 dB; at 10 the tails
 // of held tiles behind a moving head gone by eye (the tiles beside the
 // motion go as copies early instead of standing until they cost a coded
 // tile).
-var BlockVideoEdges = 10
+var blockVideoEdges = 10
 
-// BlockVideoGain: a changed tile with no copy is coded only when the
+// blockVideoGain: a changed tile with no copy is coded only when the
 // picture shown is now further from the camera's than just after the
 // tile's last sending by this many tenths (0: always).
-var BlockVideoGain = 15
+var blockVideoGain = 15
 
-// BlockVideoMoving: a tile changed since the camera's frame before by over
-// this many tenths of the limit is moving now, and BlockVideoGain does not
+// blockVideoMoving: a tile changed since the camera's frame before by over
+// this many tenths of the limit is moving now, and blockVideoGain does not
 // hold it.
-var BlockVideoMoving = 5
+var blockVideoMoving = 5
 
-// BlockVideoRefresh, BlockVideoStill, BlockVideoRefreshGain: a frame with no
-// other tile coded codes again at most BlockVideoRefresh of the rough
+// blockVideoRefresh, blockVideoStill, blockVideoRefreshGain: a frame with no
+// other tile coded codes again at most blockVideoRefresh of the rough
 // tiles (a keyframe's, and those that moved, by the still floor, since their
-// last refresh) standing still BlockVideoStill frames whose difference from
-// the camera is over BlockVideoRefreshGain tenths of what their last refresh
+// last refresh) standing still blockVideoStill frames whose difference from
+// the camera is over blockVideoRefreshGain tenths of what their last refresh
 // left.
 var (
-	BlockVideoRefresh     = 4
-	BlockVideoStill       = 3
-	BlockVideoRefreshGain = 18
-	// BlockVideoRefreshBelow, BlockVideoRefreshBoost: EncodeLadder refreshes
+	blockVideoRefresh     = 4
+	blockVideoStill       = 3
+	blockVideoRefreshGain = 18
+	// blockVideoRefreshBelow, blockVideoRefreshBoost: EncodeLadder refreshes
 	// below this video quality only (above it the quality is fine as it
 	// is: call3 q50 72 -> 112 B a frame for +0.34 dB), at the block quality
-	// raised by BlockVideoRefreshBoost at q0, falling to none at it (at q0
+	// raised by blockVideoRefreshBoost at q0, falling to none at it (at q0
 	// a refresh at the same quality gave the same coarse tile).
-	BlockVideoRefreshBelow = 50
-	BlockVideoRefreshBoost = 30
-	// BlockVideoRefreshFrom: a tile this near the camera (a pixel's |dY| +
+	blockVideoRefreshBelow = 50
+	blockVideoRefreshBoost = 30
+	// blockVideoRefreshFrom: a tile this near the camera (a pixel's |dY| +
 	// |dCb| + |dCr|) or nearer is not refreshed at a raised quality.
-	BlockVideoRefreshFrom = 11
+	blockVideoRefreshFrom = 11
 )
 
-// BlockVideoHold is the change frames' hold in tenths of the luma step.
+// blockVideoHold is the change frames' hold in tenths of the luma step.
 // On the call at block q26 (BabeCam's Block q50, a picture alone 4409
 // B a frame): 10 took 3424 B a frame, 25 778 B, 40 487 B (with copies).
-var BlockVideoHold = 25
+var blockVideoHold = 25
 
-// BlockVideoStats adds up the change frames' parts: tiles sent, the
-// maps' bytes, the atlases' bytes.
-var BlockVideoStats struct{ Frames, Tiles, Copies, Map, Atlas int }
-
-// BlockVideoQuiet: with no tile moving, only every this many frames are
+// blockVideoQuiet: with no tile moving, only every this many frames are
 // decided (the others send nothing); 0 or 1: each.
-var BlockVideoQuiet = 3
+var blockVideoQuiet = 3
 
-// BlockVideoMoveRun: a tile left coarse by a motion is refreshed only when
+// blockVideoMoveRun: a tile left coarse by a motion is refreshed only when
 // it has moved this many frames in a row (a small stir refreshes nothing;
-// as split video's SplitVideoMoveRun).
-var BlockVideoMoveRun = 3
+// as split video's splitVideoMoveRun).
+var blockVideoMoveRun = 3
 
-// BlockVideoLimitTest (0: off; for tests) is the change limit Encode
-// takes (a tile's summed |dY| + |dCb| + |dCr|, as ladderLimit).
-var BlockVideoLimitTest = 0
-
-// BlockVideoStillFloor: the change limit (a pixel's mean |dY| + |dCb| +
+// blockVideoStillFloor: the change limit (a pixel's mean |dY| + |dCb| +
 // |dCr|) is at least this for a tile not moving, and motion is told
 // against at least it (at q70-q80 the limit 2-4 let a still beard's noise
 // through as motion and change), up to the ladder's
-// BlockVideoStillFloorTo; above it BlockVideoStillFloorTop, at q100 none
+// blockVideoStillFloorTo; above it blockVideoStillFloorTop, at q100 none
 // (the top exact: there 4 lost 2 dB at the same bytes, 6 lost 1-3 dB
 // from q85 up).
 var (
-	BlockVideoStillFloor    = 6
-	BlockVideoStillFloorTo  = 80
-	BlockVideoStillFloorTop = 4
+	blockVideoStillFloor    = 6
+	blockVideoStillFloorTo  = 80
+	blockVideoStillFloorTop = 4
 )
 
-// BlockCopyLog (nil: off; for tests) is told each copy search's outcome:
-// stage 0 none found, 1 the newest decoded frame, 3 the camera's frames;
-// the reference and the luma offset; the newest decoded frame's best error
-// (-1: not searched) and the limit.
-var BlockCopyLog func(stage, ref, off, e0, limit int)
-
-// BlockTileLog (nil: off; for tests) is told each tile a change frame
-// sends: its index, a copy or coded, the frames it has stood still, moving
-// now, its difference from the camera before (as the limit's), the limit,
-// sent by a refresh.
-var BlockTileLog func(i int, copied bool, still int, moving bool, diff, limit int, refresh bool)
-
-// BlockPartStats (nil: off; for tests) adds up the block pictures' parts:
-// each channel's five streams as packed (sizes, types, masks, first and
-// second values), the chat mode's luma picture and colour part, and the
-// palette method's streams' headers.
-var BlockPartStats *struct {
-	Streams              [3][5]int
-	ChatLuma, ChatColour int
-	PalHead, PalStreams  int // the palette method's streams: their headers' bytes, how many
-}
-
 // A changed tile may be the frame shown's pixels shifted by up to
-// BlockCopyReach (a moving head) instead of coded. On the call at block
+// blockCopyReach (a moving head) instead of coded. On the call at block
 // q26 (reach 3): hold 25 1356 -> 778 B a frame, hold 40 910 -> 487 B (29
 // and 19 tiles a frame copied).
 
@@ -195,39 +164,39 @@ var BlockPartStats *struct {
 // comparison and the atlas (a pixel within 6-16 of the smoothed one moving
 // a quarter of the way): 0-3% fewer bytes for twice the coding time.
 
-// BlockCopyReach is the farthest a copied tile's pixels come from (the
+// blockCopyReach is the farthest a copied tile's pixels come from (the
 // same on both sides: a shift is coded in blockShiftBits bits).
 // On the call at block q26 (hold 25 / 40, the search every other shift
 // then around the best): 3 665 / 383 B a frame, 7 588 / 295 B (as all 225
 // shifts: 579 / 294 B, twice the time), 10 584 / 287 B.
-var BlockCopyReach = 7
+var blockCopyReach = 7
 
 // A copy's shift is in quarter pixels (shiftUnit of them a step: 4 / the
-// BlockVideoSub steps a pixel); the map codes shift/shiftUnit, from
+// blockVideoSub steps a pixel); the map codes shift/shiftUnit, from
 // -shiftReach() to shiftReach().
-func shiftUnit() int { return 4 / BlockVideoSub }
+func shiftUnit() int { return 4 / blockVideoSub }
 
-func shiftReach() int { return 4 * BlockCopyReach / shiftUnit() }
+func shiftReach() int { return 4 * blockCopyReach / shiftUnit() }
 
 func blockShiftBits() int { return bits.Len(uint(2 * shiftReach())) }
 
-// BlockVideoSub is a copy's steps a pixel: 1 whole pixels, 2 half, 4
+// blockVideoSub is a copy's steps a pixel: 1 whole pixels, 2 half, 4
 // quarter (the pixels around weighted by nearness). On the call (hold 25 /
 // 40): 1 -> 2, block q12 716 / 269 -> 490 / 222 B a frame, q26 531 / 270
 // -> 424 / 212, q50 3348 / 975 -> 2185 / 745, the quality 0.1-0.6 dB higher
 // (the mean takes some noise); 2 -> 4 q12 and q26 within 1%, q50 2185 / 745
 // -> 2040 / 735, the coding 15-25% longer.
-// With BlockVideoGain a tile stands as copies longer, copied again and
+// With blockVideoGain a tile stands as copies longer, copied again and
 // again: half pixels then blurred it more each time (the user: "muddy
 // blocks, not ours"); whole pixels move the decoder's own. Half pixels again
 // since 2026-11-30: muddier, but the traffic less; quarters since
 // 2026-12-01 (the user's choice).
-var BlockVideoSub = 4
+var blockVideoSub = 4
 
-// BlockVideoSubFrom: below this video quality a copy is searched by whole pixels
-// only (as split's below SplitVideoHalfFrom): a tile copied by parts of a pixel
+// blockVideoSubFrom: below this video quality a copy is searched by whole pixels
+// only (as split's below splitVideoHalfFrom): a tile copied by parts of a pixel
 // again and again blurs, a breathing picture turned soft.
-var BlockVideoSubFrom = 20
+var blockVideoSubFrom = 20
 
 // subAt is plane (w wide) at x + hx/4, y + hy/4 (hx, hy in quarter pixels),
 // times 16 when round is false.
@@ -274,24 +243,18 @@ func copyInside(x0, y0, x1, y1, hx, hy, w, h int) bool {
 	return x0+hx>>2 >= 0 && y0+hy>>2 >= 0 && x1-1+hx>>2+min(hx&3, 1) < w && y1-1+hy>>2+min(hy&3, 1) < h
 }
 
-// BlockVideoDict: the atlas is deflated with the atlas before as its
-// dictionary when that is smaller (the block picture's header and
-// tables, much the same each frame). On the call at block q26: hold 25
-// 779 -> 653 B a frame, hold 40 488 -> 374 B.
-var BlockVideoDict = true
-
 // BlockVideoEncoder codes frames as the block mode's video.
 type BlockVideoEncoder struct {
-	// Hold, when set, stands for BlockVideoHold; Drop codes the change
+	// holdSet, when set, stands for blockVideoHold; dropQ codes the change
 	// frames' tiles that many block qualities below the keyframe's (motion
 	// hides the detail; a tile standing is sent again in the end by its
 	// age). EncodeLadder sets both, but uses its own change threshold.
-	Hold, Drop int
-	// DisableSubtiles keeps 16x16 tiles for compatibility or comparison.
-	DisableSubtiles bool
+	holdSet, dropQ int
+	// noSubtiles keeps 16x16 tiles for compatibility or comparison.
+	noSubtiles bool
 	// Chat codes the pictures (keyframes, atlases) as a shape and two
 	// colours a block (block_chat.go); EncodeLadder only below
-	// BlockVideoChatBelow.
+	// blockVideoChatBelow.
 	Chat        bool
 	Enc         *Encoder
 	dec         BlockVideoDecoder // what the receiver shows
@@ -304,10 +267,10 @@ type BlockVideoEncoder struct {
 	tiles       tileMap
 	moved       []bool // this frame's tiles that changed
 	// after: each tile's difference from the camera's just after it was
-	// last sent (the shown against the frame, BlockVideoGain's).
+	// last sent (the shown against the frame, blockVideoGain's).
 	after []int
 	// camera: the camera's frame before (keepCamera); moving: this frame's
-	// tiles changed since it (BlockVideoMoving).
+	// tiles changed since it (blockVideoMoving).
 	camera videoPlanes
 	moving []bool
 	// chatModels: the chat colours' models, carried from atlas to atlas
@@ -321,12 +284,12 @@ type BlockVideoEncoder struct {
 	best  []int
 	rough []bool
 	still []uint16
-	run   []uint16 // the frames in a row it has moved (BlockVideoMoveRun)
-	// stillFloor: EncodeLadder's BlockVideoStillFloor (0: none).
+	run   []uint16 // the frames in a row it has moved (blockVideoMoveRun)
+	// stillFloor: EncodeLadder's blockVideoStillFloor (0: none).
 	stillFloor int
 	refreshes  [][2]int
 	// storeOn: the tile store looked in (EncodeLadder: below
-	// BlockVideoStoreBelow).
+	// blockVideoStoreBelow).
 	storeOn bool
 	// refreshQ, refreshOff: the refresh's block quality and whether none
 	// (EncodeLadder's; Encode alone: at its quality).
@@ -335,7 +298,7 @@ type BlockVideoEncoder struct {
 	// NoRefresh: no refresh after a motion (BabeCam's comparison).
 	NoRefresh bool
 
-	// quiet: the frames since one with a tile moving (BlockVideoQuiet).
+	// quiet: the frames since one with a tile moving (blockVideoQuiet).
 	quiet int
 	// debt: the tiles last updated by a copy that missed by more than the
 	// limit (taken as better than holding). Such a tile is coded once it
@@ -364,19 +327,6 @@ func NewBlockVideoEncoder(enc *Encoder) *BlockVideoEncoder {
 	return v
 }
 
-// UseAdaptivePalette codes the masks by a palette learnt from the stream
-// (block_palette.go): the decoder of what is sent learns it, the coder
-// takes it; the receiver's decoder (BlockVideoDecoder.UseAdaptivePalette)
-// learns the same.
-func (v *BlockVideoEncoder) UseAdaptivePalette() {
-	p := NewAdaptivePalette()
-	v.dec.Dec.Palette, v.Enc.Palette = p, p
-}
-
-// UseAdaptivePalette learns the palette the coder codes with
-// (BlockVideoEncoder.UseAdaptivePalette).
-func (d *BlockVideoDecoder) UseAdaptivePalette() { d.Dec.Palette = NewAdaptivePalette() }
-
 // ForceKeyframe makes the next frame a keyframe.
 func (v *BlockVideoEncoder) ForceKeyframe() { v.forceKey = true }
 
@@ -389,18 +339,8 @@ func (v *BlockVideoEncoder) Resync(since uint32) { v.resync = int64(since) }
 func (v *BlockVideoEncoder) FrameNumber() uint32 { return v.frameNo }
 
 // BlockVideoResyncSince is a resync frame's frame since which it codes the
-// tiles (false: not a resync frame), behind the palette's header too.
+// tiles (false: not a resync frame).
 func BlockVideoResyncSince(frame []byte) (uint32, bool) {
-	if len(frame) > 0 && frame[0]&palHead == palHead {
-		if frame[0]&palResync == 0 {
-			return 0, false
-		}
-		_, _, _, _, _, inner, err := syncHeader(frame, 0)
-		if err != nil {
-			return 0, false
-		}
-		frame = inner
-	}
 	if len(frame) < 2 || frame[0] != blockVideoResync {
 		return 0, false
 	}
@@ -416,15 +356,9 @@ func (v *BlockVideoEncoder) Shown() *image.RGBA { return v.dec.Picture() }
 func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
 	d := &v.dec
-	// The change decisions' camera frame: denoised (BlockVideoDenoise); the
+	// The change decisions' camera frame: denoised (blockVideoDenoise); the
 	// coding, the copies and the cost rule keep the camera's own.
 	det := v.detection(frame)
-	synced := v.Enc.Palette != nil && v.Enc.Palette.sync.on
-	if synced {
-		// The frames the receiver acknowledged learnt from, in order
-		// (block_palette_ack.go).
-		v.Enc.Palette.advance()
-	}
 	resync := v.resync
 	v.resync = -1
 	if resync >= 0 && uint32(resync) < v.keyNo {
@@ -432,12 +366,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	if v.forceKey || d.y == nil || d.w != w || d.h != h {
 		v.forceKey = false
-		if v.Enc.Palette != nil && !synced {
-			v.Enc.Palette.Reset()
-		}
 		var out []byte
 		v.chatModels = nil           // a keyframe: the chat colours' models anew (the receiver's too)
-		v.Enc.palCarry = &palCarry{} // and the palette streams' models
+		v.Enc.palCarry = &palCarry{} // and the carried streams' models
 		if v.Chat {
 			luma, colour, err := v.encodeChat(frame, q)
 			if err != nil {
@@ -451,12 +382,6 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				return nil, err
 			}
 			out = append([]byte{blockVideoKey}, b...)
-		}
-		if synced {
-			var err error
-			if out, err = v.Enc.Palette.wrap(out); err != nil {
-				return nil, err
-			}
 		}
 		if err := d.Decode(out); err != nil {
 			return nil, err
@@ -506,9 +431,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	plain := resync < 0 || anchored
 	v.tiles.resize(tw * th)
-	hold := BlockVideoHold
-	if v.Hold > 0 {
-		hold = v.Hold
+	hold := blockVideoHold
+	if v.holdSet > 0 {
+		hold = v.holdSet
 	}
 	// A very coarse quantizer must not make motion detection equally coarse:
 	// otherwise q0 tolerates a 160-level combined colour error per pixel.
@@ -518,16 +443,14 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	if v.ladderLimit > 0 {
 		limit = v.ladderLimit
 	}
-	if BlockVideoLimitTest > 0 {
-		limit = BlockVideoLimitTest
-	}
+
 	// Over an older picture no more leave than the floor: it would show that
 	// picture's.
-	if anchored && BlockVideoAnchorLimit > 0 {
-		limit = min(limit, BlockVideoAnchorLimit*blockTile*blockTile)
+	if anchored {
+		limit = min(limit, blockVideoAnchorLimit*blockTile*blockTile)
 	}
 	// The limit's floor for still tiles and for telling motion
-	// (BlockVideoStillFloor): the camera's noise on a fine texture.
+	// (blockVideoStillFloor): the camera's noise on a fine texture.
 	still := v.stillFloor * blockTile * blockTile
 	// Which tiles changed against the camera pixels at their last update:
 	// by their mean; and beside a tile that changed (a
@@ -537,20 +460,20 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.moved = make([]bool, tw*th)
 	}
 	// The tiles moving now: changed since the camera's frame before by over
-	// BlockVideoMoving of the limit (BlockVideoGain spares them: a moving
+	// blockVideoMoving of the limit (blockVideoGain spares them: a moving
 	// tile is coded at once, the quality comes back fast).
 	if len(v.moving) != tw*th {
 		v.moving = make([]bool, tw*th)
 	}
 	for i := range v.moving {
-		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > max(limit, still)*BlockVideoMoving
+		v.moving[i] = len(v.camera.y) != w*h || d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > max(limit, still)*blockVideoMoving
 		// The refresh's motion is told by the floor alone (the limit of a low
 		// quality, 30 a pixel, saw none in a face that talks).
 		stirs := v.moving[i]
 		if still > 0 && len(v.camera.y) == w*h {
-			stirs = d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > still*BlockVideoMoving
+			stirs = d.tileMeanOff(&v.camera, det, i%tw, i/tw, 0, 0, 0)*10 > still*blockVideoMoving
 		}
-		if stirs && int(v.run[i])+1 >= BlockVideoMoveRun {
+		if stirs && int(v.run[i])+1 >= blockVideoMoveRun {
 			v.rough[i] = true // refreshed once it stops
 		}
 		if stirs {
@@ -566,12 +489,12 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 	}
 	v.keepCamera(det)
-	// A quiet frame (no tile moving) decides only every BlockVideoQuiet-th:
+	// A quiet frame (no tile moving) decides only every blockVideoQuiet-th:
 	// the noise's small changes of still tiles gathered into one packet.
-	if BlockVideoQuiet > 1 && resync < 0 {
+	if resync < 0 {
 		if slices.Contains(v.moving, true) {
 			v.quiet = 0
-		} else if v.quiet++; v.quiet%BlockVideoQuiet != 0 {
+		} else if v.quiet++; v.quiet%blockVideoQuiet != 0 {
 			return nil, nil
 		}
 	}
@@ -585,23 +508,21 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 		v.moved[i] = d.tileMeanOff(&v.source, det, i%tw, i/tw, 0, 0, 0) > l
 	}
-	if BlockVideoEdges > 0 {
-		sq := limit * 16 / (blockTile * blockTile) * BlockVideoEdges / 10 // a 4x4 square's
-		near := append(v.near[:0], v.moved...)
-		v.near = near
-		for i, m := range near {
-			if m {
-				continue
-			}
-			x, y := i%tw, i/tw
-			if (x > 0 && near[i-1]) || (x+1 < tw && near[i+1]) || (y > 0 && near[i-tw]) || (y+1 < th && near[i+tw]) {
-				v.moved[i] = d.worstSquare(det, &v.source, x, y) > sq
-			}
+	sq := limit * 16 / (blockTile * blockTile) * blockVideoEdges / 10 // a 4x4 square's
+	near := append(v.near[:0], v.moved...)
+	v.near = near
+	for i, m := range near {
+		if m {
+			continue
+		}
+		x, y := i%tw, i/tw
+		if (x > 0 && near[i-1]) || (x+1 < tw && near[i+1]) || (y > 0 && near[i-tw]) || (y+1 < th && near[i+tw]) {
+			v.moved[i] = d.worstSquare(det, &v.source, x, y) > sq
 		}
 	}
 	coded, copies := 0, 0
 	// A resync's copies: from frame resync's picture when kept (both sides
-	// keep it then: BlockVideoHistory), any shift within the limit.
+	// keep it then: blockVideoHistory), any shift within the limit.
 	var anchor *videoPlanes
 	if !plain {
 		anchor = d.history(uint32(resync))
@@ -634,14 +555,10 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 				// too they gave 2% of the copies for a fifth of the time).
 				var dx, dy, off, ref int
 				ok := false
-				e0, stage := -1, 0 // BlockCopyLog's
 				if len(d.refs) > 0 && plain {
 					p := &d.refs[0]
 					dx, dy, ok = d.bestCopy(p, frame, tx, ty, l, true)
-					if BlockCopyLog != nil {
-						e0 = d.tileMeanOff(p, frame, tx, ty, dx, dy, 0)
-					}
-					if !ok && BlockVideoOffsets {
+					if !ok {
 						// The exposure changed: the best copy, or the tile
 						// in place, with its luma moved.
 						for _, s := range [][2]int{{dx, dy}, {0, 0}} {
@@ -650,9 +567,6 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 								break
 							}
 						}
-					}
-					if ok {
-						stage = 1
 					}
 				}
 				if !ok && plain {
@@ -668,28 +582,27 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 							dx, dy, off, ref, ok = sx, sy, 0, r, true
 							break
 						}
-						if BlockVideoOffsets {
-							// Split also tries copies with a brightness correction.
-							// Find the match on camera pixels, then compute and
-							// validate the correction on the decoded reference.
-							for _, s := range [2][2]int{{sx, sy}, {0, 0}} {
-								so := d.lumaOffset(&v.sourceRefs[r], frame, tx, ty, s[0], s[1])
-								if d.tileMeanOff(&v.sourceRefs[r], frame, tx, ty, s[0], s[1], so) > l {
-									continue
-								}
-								o := d.lumaOffset(&d.refs[r], frame, tx, ty, s[0], s[1])
-								if r == 0 && s[0] == 0 && s[1] == 0 && o == 0 {
-									continue
-								}
-								if d.tileMeanOff(&d.refs[r], frame, tx, ty, s[0], s[1], o)*10 <= held*9 {
-									dx, dy, off, ref, ok = s[0], s[1], o, r, true
-									break
-								}
+						// Split also tries copies with a brightness correction.
+						// Find the match on camera pixels, then compute and
+						// validate the correction on the decoded reference.
+						for _, s := range [2][2]int{{sx, sy}, {0, 0}} {
+							so := d.lumaOffset(&v.sourceRefs[r], frame, tx, ty, s[0], s[1])
+							if d.tileMeanOff(&v.sourceRefs[r], frame, tx, ty, s[0], s[1], so) > l {
+								continue
 							}
-							if ok {
+							o := d.lumaOffset(&d.refs[r], frame, tx, ty, s[0], s[1])
+							if r == 0 && s[0] == 0 && s[1] == 0 && o == 0 {
+								continue
+							}
+							if d.tileMeanOff(&d.refs[r], frame, tx, ty, s[0], s[1], o)*10 <= held*9 {
+								dx, dy, off, ref, ok = s[0], s[1], o, r, true
 								break
 							}
 						}
+						if ok {
+							break
+						}
+
 					}
 				}
 				if anchor != nil {
@@ -697,26 +610,20 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 					off, ref = 0, 0
 				}
 				// The neighbour's copy when hardly worse than the best found
-				// (BlockVideoCopyTolerance): a moving head's tiles then copy
+				// (blockVideoCopyTolerance): a moving head's tiles then copy
 				// alike, the map coding each in a bit (tileMap.near).
-				if ok && BlockVideoCopyTolerance > 0 && plain {
+				if ok && plain {
 					if j, _ := v.tiles.near(i, tw); j >= 0 && int(v.tiles.ref[j]) < len(d.refs) {
 						sx, sy, so, sr := int(v.tiles.shift[j][0]), int(v.tiles.shift[j][1]), int(v.tiles.off[j]), int(v.tiles.ref[j])
 						x0, y0 := tx*blockTile, ty*blockTile
 						if (sx != dx || sy != dy || so != off || sr != ref) && copyInside(x0, y0, min(w, x0+blockTile), min(h, y0+blockTile), sx, sy, w, h) {
 							eb := d.tileMeanOff(&d.refs[ref], frame, tx, ty, dx, dy, off)
 							ej := d.tileMeanOff(&d.refs[sr], frame, tx, ty, sx, sy, so)
-							if ej <= l && ej*100 <= eb*(100+BlockVideoCopyTolerance) {
+							if ej <= l && ej*100 <= eb*(100+blockVideoCopyTolerance) {
 								dx, dy, off, ref = sx, sy, so, sr
 							}
 						}
 					}
-				}
-				if BlockCopyLog != nil {
-					if ok && stage == 0 {
-						stage = 3 // from the camera's references
-					}
-					BlockCopyLog(stage, ref, off, e0, l)
 				}
 				if ok {
 					v.tiles.mode[i], v.tiles.shift[i], v.tiles.off[i], v.tiles.ref[i] = tileCopy, [2]int8{int8(dx), int8(dy)}, int8(off), byte(ref)
@@ -733,9 +640,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			// Coded again it would come about as near as it came after its
 			// last sending (v.after: the coding's own error for this tile
 			// at this quality): only when it is now further by
-			// BlockVideoGain (as a codec's mode chosen by cost: a drift that
+			// blockVideoGain (as a codec's mode chosen by cost: a drift that
 			// crossed the limit does not buy a tile that is no nearer).
-			if BlockVideoGain > 0 && !v.moving[i] && d.tileMean(frame, tx, ty, 0, 0)*10 < v.after[i]*BlockVideoGain {
+			if !v.moving[i] && d.tileMean(frame, tx, ty, 0, 0)*10 < v.after[i]*blockVideoGain {
 				if v.age[i] < 1<<15 {
 					v.age[i]++
 				}
@@ -759,28 +666,28 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 	}
 	// A refresh (no other tile coded this frame), once after a motion: the
 	// rough tiles (copied or coded below the frame's quality while moving)
-	// standing still BlockVideoStill frames and further from the camera than
-	// at the full quality by BlockVideoRefreshGain are coded again at the
-	// full quality, at most BlockVideoRefresh a frame, the worst first; one
+	// standing still blockVideoStill frames and further from the camera than
+	// at the full quality by blockVideoRefreshGain are coded again at the
+	// full quality, at most blockVideoRefresh a frame, the worst first; one
 	// near enough is let be. Either way not again until it moves (refreshed
 	// over and over, the still call3 went 26 -> 59 B a frame at q30).
 	refresh := false
 	boost := v.refreshQ > q // a refresh above the quality: not refined by the frame's own
-	if coded == 0 && resync < 0 && BlockVideoRefresh > 0 && !v.refreshOff && !v.NoRefresh {
+	if coded == 0 && resync < 0 && !v.refreshOff && !v.NoRefresh {
 		v.refreshes = v.refreshes[:0]
 		for i, m := range v.tiles.mode {
-			if m != tileKeep || !v.rough[i] || int(v.still[i]) < BlockVideoStill {
+			if m != tileKeep || !v.rough[i] || int(v.still[i]) < blockVideoStill {
 				continue
 			}
 			e := d.tileMean(det, i%tw, i/tw, 0, 0)
-			if e*10 > v.best[i]*BlockVideoRefreshGain && (!boost || e > BlockVideoRefreshFrom*blockTile*blockTile) {
+			if e*10 > v.best[i]*blockVideoRefreshGain && (!boost || e > blockVideoRefreshFrom*blockTile*blockTile) {
 				v.refreshes = append(v.refreshes, [2]int{i, e})
 			} else {
 				v.rough[i] = false // near enough as it stopped: not refreshed, not looked at again
 			}
 		}
 		slices.SortFunc(v.refreshes, func(a, b [2]int) int { return b[1] - a[1] })
-		for _, r := range v.refreshes[:min(len(v.refreshes), BlockVideoRefresh)] {
+		for _, r := range v.refreshes[:min(len(v.refreshes), blockVideoRefresh)] {
 			v.tiles.mode[r[0]] = tileCode
 			v.debt[r[0]] = false
 			v.age[r[0]] = 0
@@ -809,13 +716,6 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			}
 		}
 	}
-	if BlockTileLog != nil {
-		for i, mode := range v.tiles.mode {
-			if mode != tileKeep {
-				BlockTileLog(i, mode == tileCopy, int(v.still[i]), v.moving[i], d.tileMean(det, i%tw, i/tw, 0, 0), limit, refresh)
-			}
-		}
-	}
 	if coded+copies == 0 && resync < 0 {
 		return nil, nil
 	}
@@ -829,7 +729,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		v.Enc.palCarry = &palCarry{}
 	}
 	var subtiles map[int]videoSubtiles
-	if !v.DisableSubtiles && resync < 0 {
+	if !v.noSubtiles && resync < 0 {
 		subtiles = v.refineSubtiles(frame, limit, v.subAge)
 	}
 	if len(subtiles) > 0 {
@@ -857,7 +757,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		}
 		var err error
 		var colour []byte
-		aq := max(0, q-v.Drop) // the atlas' quality: the frame's on a refresh, or the ladder's raised one
+		aq := max(0, q-v.dropQ) // the atlas' quality: the frame's on a refresh, or the ladder's raised one
 		if refresh {
 			aq = max(q, v.refreshQ)
 		}
@@ -877,7 +777,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			plain, deflated = atlasChatPlain, atlasChatDeflated
 		}
 		code, part := plain, b
-		if z := v.flate.deflateDict(b, lastAtlas); BlockVideoDict && len(lastAtlas) > 0 && len(z) < len(b) {
+		if z := v.flate.deflateDict(b, lastAtlas); len(lastAtlas) > 0 && len(z) < len(b) {
 			code, part = deflated, z
 		}
 		out = append(out, code)
@@ -888,14 +788,6 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		out = append(out, part...)
 		out = append(out, colour...)
 		b = append(part, colour...)
-	}
-	st := &BlockVideoStats
-	st.Frames, st.Tiles, st.Copies, st.Map, st.Atlas = st.Frames+1, st.Tiles+coded, st.Copies+copies, st.Map+len(m), st.Atlas+len(b)
-	if synced {
-		var err error
-		if out, err = v.Enc.Palette.wrap(out); err != nil {
-			return nil, err
-		}
 	}
 	if err := d.Decode(out); err != nil {
 		return nil, err
@@ -916,7 +808,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		if mode != tileKeep {
 			v.changedAt[i] = v.frameNo
 			v.after[i] = d.tileMean(frame, i%tw, i/tw, 0, 0)
-			if mode == tileCode && (refresh || v.Drop == 0 && !boost) {
+			if mode == tileCode && (refresh || v.dropQ == 0 && !boost) {
 				v.best[i], v.rough[i] = d.tileMean(det, i%tw, i/tw, 0, 0), false
 			}
 			x, y := (i%tw)*blockTile, (i/tw)*blockTile
@@ -940,11 +832,9 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 // keepSource keeps the camera's pixels of the frame just made, as the decoder
 // its picture (keepHistory).
 func (v *BlockVideoEncoder) keepSource() {
-	if BlockVideoHistory <= 0 {
-		return
-	}
+
 	var e numberedPlanes
-	if len(v.sources) >= BlockVideoHistory {
+	if len(v.sources) >= blockVideoHistory {
 		e = v.sources[0] // its buffers again
 		v.sources = append(v.sources[:0], v.sources[1:]...)
 	}
@@ -974,7 +864,7 @@ func (d *BlockVideoDecoder) rebase(p *videoPlanes) {
 }
 
 func (v *BlockVideoEncoder) pushSourceRef() {
-	n := max(1, BlockVideoRefs)
+	n := max(1, blockVideoRefs)
 	var p videoPlanes
 	if len(v.sourceRefs) >= n {
 		p = v.sourceRefs[n-1]
@@ -987,12 +877,12 @@ func (v *BlockVideoEncoder) pushSourceRef() {
 }
 
 // saveSource remembers the camera pixels corresponding to updated tiles.
-// BlockVideoDenoise: the camera's frame the change decisions see (a tile
+// blockVideoDenoise: the camera's frame the change decisions see (a tile
 // changed, moving, its edges) is denoised in time: a sample within this
 // many levels of the one held keeps that one, one further is taken (as
 // x264's --nr, holding, not creeping). The coding, the copies and the cost
 // rule keep the camera's frame. 0: none.
-var BlockVideoDenoise = 2
+var blockVideoDenoise = 2
 
 // holdRow takes each sample of s that is over t from d's into d, eight at
 // a time: the bytes in 16-bit lanes (even, odd), each lane s-d+256, its
@@ -1021,9 +911,9 @@ func holdRow(d, s []byte, t int) {
 }
 
 // detection is the camera's frame for the change decisions (4:4:4 and
-// 4:2:0 denoised, BlockVideoDenoise; any other as it is): v.det, owned.
+// 4:2:0 denoised, blockVideoDenoise; any other as it is): v.det, owned.
 func (v *BlockVideoEncoder) detection(f *image.YCbCr) *image.YCbCr {
-	r, t := f.SubsampleRatio, BlockVideoDenoise
+	r, t := f.SubsampleRatio, blockVideoDenoise
 	if t <= 0 || r != image.YCbCrSubsampleRatio444 && r != image.YCbCrSubsampleRatio420 {
 		return f
 	}
@@ -1122,31 +1012,31 @@ func (v *BlockVideoEncoder) saveSource(frame *image.YCbCr, x0, y0, x1, y1 int) {
 // videoPlanes is a frame shown in Y Cb Cr.
 type videoPlanes struct{ y, cb, cr []byte }
 
-// BlockVideoRefs is how many frames shown copies may come from (the
+// blockVideoRefs is how many frames shown copies may come from (the
 // newest first; the same on both sides; at most 4). On the call (hold 25 /
 // 40): 1 -> 4 frames, block q12 738 / 273 -> 716 / 269 B a frame, q26
 // 559 / 283 -> 531 / 270, q50 3443 / 1030 -> 3348 / 975, the coding up to
 // 1.9 times as long (each frame searched). One since 2026-12-01 (the user's
 // choice; with half pixels call1 / call3 q40 1.85 -> 1.46 / 0.83 -> 0.78 ms,
 // 467 -> 495 / 94 -> 101 B a frame).
-var BlockVideoRefs = 1
+var blockVideoRefs = 1
 
-// BlockVideoAnchorLimit is the change limit's most, a pixel, in an anchored
+// blockVideoAnchorLimit is the change limit's most, a pixel, in an anchored
 // resync (0: the quality's).
-var BlockVideoAnchorLimit = 6
+var blockVideoAnchorLimit = 6
 
-// BlockVideoHistory is how many frames shown both sides keep by their
+// blockVideoHistory is how many frames shown both sides keep by their
 // number (the acknowledged palette's, the coder's frame number): a resync
 // from frame N copies tiles from N's picture when the coder still keeps it
 // (the receiver then does too: it decoded N and no more frames since than
 // were coded). 0: a resync codes every tile changed.
-var BlockVideoHistory = 64
+var blockVideoHistory = 64
 
 // numberedPlanes is a frame shown and its number.
 type numberedPlanes struct {
 	num   uint32
 	p     videoPlanes
-	kinds []byte // the block sizes by 4 x 4 (BlockVideoSmooth; the decoder's)
+	kinds []byte // the block sizes by 4 x 4 (the decoder's)
 }
 
 // blockVideoLadder is the video's quality in steps of 5 (0-100): the
@@ -1179,50 +1069,50 @@ func BlockVideoChangeThreshold(q int) float64 {
 
 // EncodeLadder is Encode at the video's quality q (BlockVideoLadder: the
 // block quality, the change limit, the drop).
-// BlockVideoPredictFrom is the ladder's quality from which the block
+// blockVideoPredictFrom is the ladder's quality from which the block
 // pictures' values are predicted from their decoded neighbours
-// (Encoder.BlockPredict: no merged macroblocks, no palette), the plain
+// (Encoder.blockPredict: no merged macroblocks, no palette), the plain
 // mode's top where the values are 60-90% of a frame: call1 q85 / q90 / q95
 // 8790 / 12872 / 16311 -> 8125 / 10033 / 12662 B a frame (-8% / -22% /
 // -22%), the pixels the same (2026-11-24; at q80 before the chat mode only
 // -2.7%). Above 100: never.
-var BlockVideoPredictFrom = 85
+var blockVideoPredictFrom = 85
 
 func (v *BlockVideoEncoder) EncodeLadder(frame *image.YCbCr, q int) ([]byte, error) {
 	cq, limit, drop := BlockVideoLadder(q)
-	v.Drop = drop
-	v.dec.wholeOnly = q < BlockVideoSubFrom
+	v.dropQ = drop
+	v.dec.wholeOnly = q < blockVideoSubFrom
 	switch {
-	case q <= BlockVideoStillFloorTo:
-		v.stillFloor = BlockVideoStillFloor
+	case q <= blockVideoStillFloorTo:
+		v.stillFloor = blockVideoStillFloor
 	case q < 100:
-		v.stillFloor = BlockVideoStillFloorTop
+		v.stillFloor = blockVideoStillFloorTop
 	default:
 		v.stillFloor = 0
 	}
 	v.ladderLimit = limit * blockTile * blockTile
-	keep, chat := v.DisableSubtiles, v.Chat
-	keepPred := v.Enc.BlockPredict
-	v.storeOn = q < BlockVideoStoreBelow
-	v.Chat = chat && cq < BlockVideoChatBelow
+	keep, chat := v.noSubtiles, v.Chat
+	keepPred := v.Enc.blockPredict
+	v.storeOn = q < blockVideoStoreBelow
+	v.Chat = chat && cq < blockVideoChatBelow
 	// The values predicted from the decoded neighbours (block_predict.go)
-	// from BlockVideoPredictFrom up, the plain mode only (the chat mode's
+	// from blockVideoPredictFrom up, the plain mode only (the chat mode's
 	// luma carries no values).
-	v.Enc.BlockPredict = keepPred || q >= BlockVideoPredictFrom && !v.Chat
-	// Subtiles below BlockVideoSubtilesBelow, not with the chat mode (on
+	v.Enc.blockPredict = keepPred || q >= blockVideoPredictFrom && !v.Chat
+	// Subtiles below blockVideoSubtilesBelow, not with the chat mode (on
 	// the call it is 6% smaller and RGB +0.4 dB at q0 and q10 without them).
-	v.DisableSubtiles = keep || q >= BlockVideoSubtilesBelow || v.Chat
-	// The refresh after a motion: none from BlockVideoRefreshBelow up; below
-	// it at the block quality raised by BlockVideoRefreshBoost at q0, the
-	// raise falling to none at BlockVideoRefreshBelow (the lower the
+	v.noSubtiles = keep || q >= blockVideoSubtilesBelow || v.Chat
+	// The refresh after a motion: none from blockVideoRefreshBelow up; below
+	// it at the block quality raised by blockVideoRefreshBoost at q0, the
+	// raise falling to none at blockVideoRefreshBelow (the lower the
 	// quality, the more a still picture gains by it).
-	v.refreshOff, v.refreshQ = q >= BlockVideoRefreshBelow, cq
+	v.refreshOff, v.refreshQ = q >= blockVideoRefreshBelow, cq
 	if !v.refreshOff {
-		v.refreshQ = min(99, cq+BlockVideoRefreshBoost*(BlockVideoRefreshBelow-q)/BlockVideoRefreshBelow)
+		v.refreshQ = min(99, cq+blockVideoRefreshBoost*(blockVideoRefreshBelow-q)/blockVideoRefreshBelow)
 	}
 	defer func() {
-		v.ladderLimit, v.DisableSubtiles, v.Chat, v.stillFloor = 0, keep, chat, 0
-		v.Enc.BlockPredict = keepPred
+		v.ladderLimit, v.noSubtiles, v.Chat, v.stillFloor = 0, keep, chat, 0
+		v.Enc.blockPredict = keepPred
 		v.storeOn = false
 		v.dec.wholeOnly = false
 		v.refreshOff, v.refreshQ = false, 0
@@ -1243,7 +1133,7 @@ type BlockVideoDecoder struct {
 	y, cb, cr      []byte
 	atlasBuf       [3][]byte   // an RGBA atlas's planes (decodeAtlas)
 	store          []storeTile // tiles shown before, the most recent first (BlockVideoStore)
-	storeKinds     [][16]byte  // their block sizes by 4x4 cell (BlockVideoSmooth)
+	storeKinds     [][16]byte  // their block sizes by 4x4 cell (true)
 	storeNext      []storeTile // storeUpdate's lists, kept (no fresh memory a frame)
 	storeNextK     [][16]byte
 	storeTaken     []bool
@@ -1251,12 +1141,12 @@ type BlockVideoDecoder struct {
 	tilesW, tilesH int
 	tiles          tileMap
 	refs           []videoPlanes    // the frames shown copies come from, the newest first
-	wholeOnly      bool             // the coder's copies by whole pixels (BlockVideoSubFrom)
+	wholeOnly      bool             // the coder's copies by whole pixels (blockVideoSubFrom)
 	borrowed       bool             // refs holds a history's picture (not pushRef's to reuse)
-	hist           []numberedPlanes // the frames shown by number, the oldest first (BlockVideoHistory)
+	hist           []numberedPlanes // the frames shown by number, the oldest first (blockVideoHistory)
 	lastAtlas      []byte           // the last atlas (the block picture), the next one's dictionary
 	flate          videoFlate
-	// The picture shown smoothed (BlockVideoSmooth): the luma's block
+	// The picture shown smoothed: the luma's block
 	// sizes by 4x4 cell (kinds, kw a row; kindsPrev: the frame's before,
 	// for its copies), the planes shown (disp, up to date while dispOK).
 	coder            bool // the coder's own: never shown
@@ -1266,12 +1156,6 @@ type BlockVideoDecoder struct {
 	disp             [3][]byte
 	dispOK           bool
 }
-
-// BlockVideoSmooth: the picture shown (Picture, PictureNative) drawn as
-// the block mode's still is: the rhombi at the blocks' corners
-// (block_rhomb.go) and the chroma blurred (block_chroma_blur.go). The
-// frames decoded, the references, stay as coded (the coder's too).
-var BlockVideoSmooth = true
 
 // NewBlockVideoDecoder decodes with dec.
 func NewBlockVideoDecoder(dec *Decoder) *BlockVideoDecoder {
@@ -1312,7 +1196,7 @@ func (d *BlockVideoDecoder) PictureNative() image.Image {
 		SubsampleRatio: image.YCbCrSubsampleRatio444, Rect: image.Rect(0, 0, d.w, d.h)}
 }
 
-// display is the planes shown: the frame's, smoothed (BlockVideoSmooth)
+// display is the planes shown: the frame's, smoothed
 // when its block sizes are known.
 func (d *BlockVideoDecoder) display() (y, cb, cr []byte) {
 	if !d.track || d.kw == 0 || len(d.kinds) != d.kw*((d.h+3)/4) {
@@ -1435,29 +1319,13 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 	if len(data) < 1 {
 		return io.ErrUnexpectedEOF
 	}
-	if data[0]&palHead == palHead {
-		// The palette learnt from acknowledged frames (block_palette_ack.go).
-		if d.Dec.Palette == nil || !d.Dec.Palette.sync.on {
-			return fmt.Errorf("block video: a palette frame without UseAcknowledgedPalette")
-		}
-		inner, err := d.Dec.Palette.receive(data)
-		if err != nil {
-			return err
-		}
-		if err := d.Decode(inner); err != nil {
-			return err
-		}
-		d.keepHistory(d.Dec.Palette.sync.cur)
-		return nil
-	}
 	// The frames are references and the atlases unrelated tiles side by
 	// side: the chroma as decoded (block_chroma_blur.go).
 	d.LastBlock = nil
 	d.lastChange = data[0] == blockVideoChange || data[0] == blockVideoSubtiles
-	keep := d.Dec.BlockChromaBlur
-	d.Dec.BlockChromaBlur, d.Dec.blockVideo = -1, true
-	defer func() { d.Dec.BlockChromaBlur, d.Dec.blockVideo = keep, false }()
-	d.track = BlockVideoSmooth && !d.coder
+	d.Dec.blockVideo = true
+	defer func() { d.Dec.blockVideo = false }()
+	d.track = !d.coder
 	switch data[0] {
 	case blockVideoResync:
 		// A change frame after its frame number, everything it carries
@@ -1497,11 +1365,8 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 		d.refs = d.refs[:1] // the picture (pushRef's own buffers)
 		return nil
 	case blockVideoKey, blockVideoChatKey:
-		if d.Dec.Palette != nil && !d.Dec.Palette.sync.on {
-			d.Dec.Palette.Reset()
-		}
 		d.Dec.chatModels = nil       // a keyframe: the chat colours' models anew
-		d.Dec.palCarry = &palCarry{} // and the palette streams' models
+		d.Dec.palCarry = &palCarry{} // and the carried streams' models
 		pic := data[1:]
 		var colour []byte
 		var err error
@@ -1652,7 +1517,7 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 
 // pushRef keeps the frame shown as the newest frame copies come from.
 func (d *BlockVideoDecoder) pushRef() {
-	n := max(1, BlockVideoRefs)
+	n := max(1, blockVideoRefs)
 	var p videoPlanes
 	if len(d.refs) == n && !d.borrowed {
 		p = d.refs[n-1] // its buffers again
@@ -1932,7 +1797,7 @@ func makeAtlas(a *image.YCbCr, frame *image.YCbCr, modes []byte, tw, w, h int) *
 	return a
 }
 
-// bestCopy is the shift (within BlockCopyReach, not 0, the source
+// bestCopy is the shift (within blockCopyReach, not 0, the source
 // inside the frame) whose pixels of the frame shown match the tile of
 // frame best by luma (every other shift, then the eight around the best
 // one, then the half and quarter pixels around that: in quarter pixels), if its
@@ -1946,7 +1811,7 @@ func (d *BlockVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty,
 	// rows: every rows-th row (the coarse step every other one).
 	rows := 1
 	try := func(dx, dy int) {
-		if self && dx == 0 && dy == 0 || dx < -BlockCopyReach || dx > BlockCopyReach || dy < -BlockCopyReach || dy > BlockCopyReach ||
+		if self && dx == 0 && dy == 0 || dx < -blockCopyReach || dx > blockCopyReach || dy < -blockCopyReach || dy > blockCopyReach ||
 			x0+dx < 0 || x1+dx > d.w || y0+dy < 0 || y1+dy > d.h {
 			return
 		}
@@ -1970,14 +1835,12 @@ func (d *BlockVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty,
 	// Every other shift first (by every other row), then the eight around
 	// the best (by all).
 	step := 2
-	if BlockCopyReach <= 2 {
-		step = 1
-	}
+
 	if step > 1 {
 		rows = 2
 	}
-	for dy := -BlockCopyReach; dy <= BlockCopyReach; dy += step {
-		for dx := -BlockCopyReach; dx <= BlockCopyReach; dx += step {
+	for dy := -blockCopyReach; dy <= blockCopyReach; dy += step {
+		for dx := -blockCopyReach; dx <= blockCopyReach; dx += step {
 			try(dx, dy)
 		}
 	}
@@ -2001,15 +1864,15 @@ func (d *BlockVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty,
 		}
 	}
 	// Then the eight half pixels around the best whole one, the eight
-	// quarter pixels around the best half (as BlockVideoSub allows).
+	// quarter pixels around the best half (as blockVideoSub allows).
 	hx, hy := 4*bx, 4*by
 	best16 := 16 * best
-	for step := 2; step >= 4/BlockVideoSub && step >= 1 && !d.wholeOnly; step /= 2 {
+	for step := 2; step >= 4/blockVideoSub && step >= 1 && !d.wholeOnly; step /= 2 {
 		cx, cy := hx, hy
 		for sy := -step; sy <= step; sy += step {
 			for sx := -step; sx <= step; sx += step {
 				ax, ay := cx+sx, cy+sy
-				if sx == 0 && sy == 0 || self && ax == 0 && ay == 0 || absInt(ax) > 4*BlockCopyReach || absInt(ay) > 4*BlockCopyReach ||
+				if sx == 0 && sy == 0 || self && ax == 0 && ay == 0 || absInt(ax) > 4*blockCopyReach || absInt(ay) > 4*blockCopyReach ||
 					!copyInside(x0, y0, x1, y1, ax, ay, d.w, d.h) {
 					continue
 				}
@@ -2068,14 +1931,14 @@ const (
 // moved first; emptied on keyframes and resyncs): a tile the coder would
 // code anew goes as one of them within the change limit instead, by its
 // index (storeBits). The coder looks only from the ladder below
-// BlockVideoStoreBelow (where tiles come back: call1 q0 43% of those coded
+// blockVideoStoreBelow (where tiles come back: call1 q0 43% of those coded
 // anew had been shown before, q40 under 1%).
 const (
 	BlockVideoStore = 256
 	storeBits       = 8
 )
 
-var BlockVideoStoreBelow = 40
+var blockVideoStoreBelow = 40
 
 // storeTile is a tile of the store: Y, Cb, Cr, 16x16 each.
 type storeTile [3][blockTile * blockTile]byte
@@ -2086,7 +1949,7 @@ type storeTile [3][blockTile * blockTile]byte
 // context the tiles left and above and the tile in the map before), then whether a copy (its context the tile left), then a
 // copy's shift across and down (each in shiftUnit quarter pixels, a value of 0
 // to 2 shiftReach in
-// blockShiftBits bits; first, with BlockVideoRefs above 1, the kept
+// blockShiftBits bits; first, with blockVideoRefs above 1, the kept
 // frame it comes from in 2 bits), whether it has an offset, the offset (5
 // bits, by twos from -copyOffsetMax; a copy in place has one). The stream
 // ends short (rangeEncoder.finishShort: on the call 4.5 bytes a map fewer).
@@ -2420,31 +2283,25 @@ func (t *tileMap) resize(n int) {
 // copyOffsetMax bounds a copy's luma offset (coded in 5 bits, by twos).
 const copyOffsetMax = 32
 
-// BlockVideoCopyTolerance: a copy takes its neighbour's shift when that
+// blockVideoCopyTolerance: a copy takes its neighbour's shift when that
 // errs at most this many percent more than the best found (0: not).
-var BlockVideoCopyTolerance = 5
+var blockVideoCopyTolerance = 5
 
-// BlockVideoChatBelow: with Chat, the block qualities below this go as the
+// blockVideoChatBelow: with Chat, the block qualities below this go as the
 // chat mode (EncodeLadder). Chat against the plain (2026-11-23, 300
 // frames, the ladder before): call1 video q50 -26%, q60 -21%, q70 -6%, q80
 // (block q70) +0.6%; call3 -21%, -30%, -22%, -12%; its colour's PSNR above
 // the plain's at each; above smaller for a worse picture (its colour in 5
 // bits).
-var BlockVideoChatBelow = 71
+var blockVideoChatBelow = 71
 
-// BlockVideoSubtilesBelow: the video's qualities below this split changed
+// blockVideoSubtilesBelow: the video's qualities below this split changed
 // tiles into 8x8 subtiles (EncodeLadder). Above, the subtiles' map costs
 // more than they save: on the call without them q20 290 B a frame at
 // 30.10 dB against 269 B at 29.68, q40 469 B 31.85 dB against 414 B
 // 31.30, q60 998 B 33.49 dB against 835 B 32.99 (+0.2 to +0.35 dB at the
 // same size); at q0 they win (226 B 26.70 dB against 256 B 26.66).
-var BlockVideoSubtilesBelow = 20
-
-// BlockVideoOffsets: a copy may add a luma offset (the camera's exposure
-// changing), and copy in place with one. On the call (hold 25 / 40):
-// block q12 759 / 288 -> 737 / 274 B a frame, q26 589 / 296 -> 556 / 281,
-// q50 3536 / 1103 -> 3443 / 1026.
-var BlockVideoOffsets = true
+var blockVideoSubtilesBelow = 20
 
 // tileModels are the map's probabilities.
 type tileModels struct {
@@ -2547,14 +2404,7 @@ func (t *tileMap) encode(tw int) []byte {
 				continue
 			}
 		}
-		if BlockVideoRefs > 1 {
-			v, node := int(t.ref[i]), 1
-			for bit := 1; bit >= 0; bit-- {
-				b := uint32(v>>bit) & 1
-				e.bit(&m.ref[node], b)
-				node = node*2 + int(b)
-			}
-		}
+
 		for a := 0; a < 2; a++ {
 			v, node := int(t.shift[i][a])/shiftUnit()+shiftReach(), 1
 			for bit := blockShiftBits() - 1; bit >= 0; bit-- {
@@ -2647,13 +2497,7 @@ func (t *tileMap) decode(src []byte, tw int) error {
 			continue
 		}
 		t.ref[i] = 0
-		if BlockVideoRefs > 1 {
-			node := 1
-			for bit := 0; bit < 2; bit++ {
-				node = node*2 + int(r.bit(&m.ref[node]))
-			}
-			t.ref[i] = byte(node - 4)
-		}
+
 		for a := 0; a < 2; a++ {
 			node, nb := 1, blockShiftBits()
 			for bit := 0; bit < nb; bit++ {
@@ -2703,22 +2547,6 @@ func (d *BlockVideoDecoder) LastCopies() []VideoCopy {
 		}
 	}
 	return out
-}
-
-// keepHistory keeps the frame shown as frame num (BlockVideoHistory).
-func (d *BlockVideoDecoder) keepHistory(num uint32) {
-	if BlockVideoHistory <= 0 || d.y == nil {
-		return
-	}
-	var e numberedPlanes
-	if len(d.hist) >= BlockVideoHistory {
-		e = d.hist[0] // its buffers again
-		d.hist = append(d.hist[:0], d.hist[1:]...)
-	}
-	e.num = num
-	e.p.y, e.p.cb, e.p.cr = append(e.p.y[:0], d.y...), append(e.p.cb[:0], d.cb...), append(e.p.cr[:0], d.cr...)
-	e.kinds = append(e.kinds[:0], d.kinds...)
-	d.hist = append(d.hist, e)
 }
 
 // kindsAt is frame num's block sizes (the shown ones when not kept).
@@ -2838,4 +2666,9 @@ func (d *BlockVideoDecoder) storeUpdate() {
 	n := min(len(next), BlockVideoStore)
 	d.store, d.storeKinds = append(d.store[:0], next[:n]...), append(d.storeKinds[:0], nextK[:n]...)
 	d.storeNext, d.storeNextK, d.storeTaken = next, nextK, taken
+}
+
+// BlockVideoKeyframe reports whether frame is a keyframe.
+func BlockVideoKeyframe(frame []byte) bool {
+	return len(frame) > 0 && (frame[0] == blockVideoKey || frame[0] == blockVideoChatKey)
 }

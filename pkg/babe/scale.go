@@ -1,9 +1,8 @@
 package babe
 
-// BlockKnobs are the block mode's parameters at one quality: what its
-// scale sets (blockScale), or what Encoder.BlockKnobs sets by hand
-// (measurements: cmd/blockscale).
-type BlockKnobs struct {
+// blockKnobs are the block mode's parameters at one quality: what its
+// scale sets (blockScale).
+type blockKnobs struct {
 	Macro       int   // macroblock side: 8, 4 or 2 (the small blocks half of it)
 	YStep       int   // luma quantization step, 1-32
 	CStep       int   // chroma quantization step, 1-32
@@ -14,7 +13,7 @@ type BlockKnobs struct {
 
 // blockScale is the block mode's parameters at quality q (0-99):
 // blockScaleTable (scale_table.go).
-func blockScale(q int) BlockKnobs {
+func blockScale(q int) blockKnobs {
 	return blockScaleTable[max(0, min(99, q))]
 }
 

@@ -5,7 +5,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -33,7 +32,6 @@ type blockNet struct {
 	pkts     []blockDgram // on the way, by arrival
 	requests []blockReq
 	acks     []blockAck
-	sent     map[int][]byte
 	// The newest frame the receiver acknowledged (the coder's number) and
 	// when; the last loss it told: for netAckWindow after it every frame
 	// is a resync against the newest acknowledged (a loss in it breaks
@@ -61,25 +59,24 @@ type blockNet struct {
 	skipped    int
 
 	// the receiver
-	dec         *babe.BlockVideoDecoder
-	next        int  // the sequence number expected
-	broken      bool // a frame lost: frozen until a keyframe
-	paletteLost bool // the palette out of step: ask it started again
-	askedAt     time.Duration
-	img         *image.RGBA
-	shownSrc    []byte
-	shownAt     time.Duration
-	pending     []blockDgram  // arrived, waiting for one before
-	rtt         time.Duration // the newest acknowledgement's
-	sentAt      map[int]time.Duration
-	keyNo       uint32 // the last keyframe's number
-	good        uint32 // the newest frame decoded (the coder's number; 0: none)
-	sentPkts    int
-	lostPkts    int
-	keys        int
-	asks        int
-	frozen      int
-	delivered   int
+	dec       *babe.BlockVideoDecoder
+	next      int  // the sequence number expected
+	broken    bool // a frame lost: frozen until a keyframe
+	askedAt   time.Duration
+	img       *image.RGBA
+	shownSrc  []byte
+	shownAt   time.Duration
+	pending   []blockDgram  // arrived, waiting for one before
+	rtt       time.Duration // the newest acknowledgement's
+	sentAt    map[int]time.Duration
+	keyNo     uint32 // the last keyframe's number
+	good      uint32 // the newest frame decoded (the coder's number; 0: none)
+	sentPkts  int
+	lostPkts  int
+	keys      int
+	asks      int
+	frozen    int
+	delivered int
 }
 
 type blockDgram struct {
@@ -90,11 +87,9 @@ type blockDgram struct {
 	src        []byte
 }
 
-// blockReq is a receiver's request for a keyframe, with the palette
-// started again when it lost step (babe.ErrPaletteSync).
+// blockReq is a receiver's request for a keyframe.
 type blockReq struct {
 	at    time.Duration
-	reset bool
 	since uint32 // the newest frame the receiver holds (0: none: a keyframe)
 }
 
@@ -124,10 +119,7 @@ func newBlockNet(sc *netScenario) *blockNet {
 	n := &blockNet{path: newNetPath(sc), enc: babe.NewBlockVideoEncoder(cellsEncoder()),
 		dec: babe.NewBlockVideoDecoder(babe.NewDecoder()), lastKey: -time.Hour, askedAt: -time.Hour,
 		lossAt: -time.Hour, ackedAt: -time.Hour, rc: newRateCtl(), rr: newRateRx(), q: -1, silentAt: -time.Hour}
-	n.enc.UseAcknowledgedPalette()
-	n.dec.UseAcknowledgedPalette()
 	n.enc.Chat = true // the chat mode below q60 (pkg/babe/block_chat.go)
-	n.sent = make(map[int][]byte)
 	n.sentAt = make(map[int]time.Duration)
 	return n
 }
@@ -159,12 +151,6 @@ func (n *blockNet) frame(frame *image.YCbCr, qmax int) (*image.RGBA, int, []byte
 	for len(n.acks) > 0 && n.acks[0].at <= now {
 		ack := n.acks[0]
 		n.acks = n.acks[1:]
-		if frame, ok := n.sent[ack.seq]; ok {
-			if err := n.enc.AcknowledgePaletteFrame(frame); err != nil {
-				return nil, 0, nil, err
-			}
-			delete(n.sent, ack.seq)
-		}
 		if t, ok := n.sentAt[ack.seq]; ok {
 			n.rtt = now - t
 			delete(n.sentAt, ack.seq)
@@ -182,11 +168,6 @@ func (n *blockNet) frame(frame *image.YCbCr, qmax int) (*image.RGBA, int, []byte
 		// A keyframe on the way is not sent again before it could be told of.
 		keyed := now-n.lastKey <= max(blockNetAsk/2, n.rtt+blockNetAsk)
 		switch {
-		case r.reset:
-			if !keyed {
-				n.enc.ResetPalette()
-				n.enc.ForceKeyframe()
-			}
 		case r.since > 0 && blockResync && r.since >= n.keyNo:
 			n.enc.Resync(r.since) // from what the receiver holds: no keyframe
 			n.resyncs++
@@ -232,13 +213,6 @@ func (n *blockNet) frame(frame *image.YCbCr, qmax int) (*image.RGBA, int, []byte
 		n.sentNow = len(b)
 		src := append([]byte(nil), frame.Y...)
 		if at, ok := n.path.send(now, len(b)); ok {
-			announcement, err := babe.PaletteFrameAcknowledgement(b)
-			if err != nil {
-				return nil, 0, nil, err
-			}
-			if len(announcement) > 0 {
-				n.sent[n.seq] = announcement
-			}
 			n.pkts = append(n.pkts, blockDgram{at: at, sentAt: now, seq: n.seq, frame: n.enc.FrameNumber(), data: append([]byte(nil), b...), src: src})
 			sort.Slice(n.pkts, func(i, j int) bool { return n.pkts[i].at < n.pkts[j].at })
 		} else {
@@ -246,7 +220,6 @@ func (n *blockNet) frame(frame *image.YCbCr, qmax int) (*image.RGBA, int, []byte
 		}
 		n.sentAt[n.seq] = now
 		n.seq++
-		delete(n.sent, n.seq-513)
 		delete(n.sentAt, n.seq-513)
 	}
 	n.receive(now)
@@ -292,7 +265,6 @@ func (n *blockNet) receive(now time.Duration) {
 		if err := n.dec.Decode(d.data); err != nil {
 			n.broken = true
 			n.frozen++
-			n.paletteLost = n.paletteLost || errors.Is(err, babe.ErrPaletteSync)
 			continue
 		}
 		n.good = d.frame
@@ -317,8 +289,7 @@ func (n *blockNet) receive(now time.Duration) {
 		n.askedAt = now
 		n.asks++
 		if at, ok := n.path.back(now); ok {
-			n.requests = append(n.requests, blockReq{at, n.paletteLost, n.good})
-			n.paletteLost = false
+			n.requests = append(n.requests, blockReq{at, n.good})
 		}
 	}
 }

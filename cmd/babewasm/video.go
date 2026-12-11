@@ -46,13 +46,8 @@ func splitCoders() (*babe.Encoder, *babe.Decoder) {
 	return e, babe.NewDecoder()
 }
 
-// cellsEncoder is block video's encoder: its palette from the cells it
-// counts (BabeCam's from what it saved; here from this page's frames).
-func cellsEncoder() *babe.Encoder {
-	e := babe.NewEncoder()
-	e.Cells, e.BlockPalette = babe.NewCellStats(), true
-	return e
-}
+// cellsEncoder is block video's encoder.
+func cellsEncoder() *babe.Encoder { return babe.NewEncoder() }
 
 func newStream(split bool) *stream {
 	s := &stream{split: split}
@@ -63,8 +58,6 @@ func newStream(split bool) *stream {
 		s.se.SkipUnchanged = true
 	} else {
 		s.be, s.bd = babe.NewBlockVideoEncoder(cellsEncoder()), babe.NewBlockVideoDecoder(babe.NewDecoder())
-		s.be.UseAcknowledgedPalette()
-		s.bd.UseAcknowledgedPalette()
 		s.be.Chat = true
 	}
 	return s
@@ -145,7 +138,6 @@ func (s *stream) code(rgba []byte, w, h, q int, rate float64) (data, shown []byt
 	} else {
 		if err = s.bd.Decode(data); err == nil {
 			pic = s.bd.Picture()
-			err = s.be.AcknowledgePaletteFrame(data)
 		}
 	}
 	decMs = float64(time.Since(t).Microseconds()) / 1000

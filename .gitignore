@@ -60,9 +60,6 @@ go.work.sum
 # Claude Code: the bot's settings, agents and hooks stay local
 .claude/
 
-# BabeCam: a local tool, its own module (cmd/babecam/go.mod), not in the repository.
+# BabeCam: a local tool with its own git (works only with the branch
+# archive/before-cleanup-2026-12-10), not in the repository.
 /cmd/babecam/
-/scripts/build-babecam.sh
-/scripts/restart-babecam.sh
-/tests/netsim.sh
-/tests/netsum.py

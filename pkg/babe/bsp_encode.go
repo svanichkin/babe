@@ -14,12 +14,11 @@ import (
 var bspLambdaA, bspLambdaB = 1500.0, 8.0
 
 type bspParams struct {
-	step, gstep   int
-	lambda        float64
-	maxDiff       float64 // error-split luma only
-	optimizeSplit bool
-	splitRate     float64
-	quality       int
+	step, gstep int
+	lambda      float64
+	maxDiff     float64 // error-split luma only
+	splitRate   float64
+	quality     int
 }
 
 func bspParamsFor(q int, channel int) bspParams {
@@ -47,22 +46,15 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 	sq := bspQuality(quality)
 	qi := int(math.Round(max(0, sq)))
 	e.bspHyb = nil
-	if e.blendGrain && e.isScreen(e.yPlane[:w*h], w, h) {
-		// The blend's grain: none on screen content.
-		e.FilmGrain = false
-	}
 	var flags byte
 	if color {
 		flags |= 1
 	}
 	// Luma an error-split tree (bit 3), with colour Cb and Cr in it (bits
 	// 4 and 6: the joint tree); bit 5 the current split decisions.
-	flags |= 8
+	flags |= 8 | 32
 	if color {
 		flags |= 16 | 64
-	}
-	if !e.LegacySplit {
-		flags |= 32
 	}
 	var hsteps [3]int
 	for c := 0; c < 3; c++ {
@@ -75,7 +67,7 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 	bands := bspBands(w, h)
 	// A single BSP1 layer chooses its bands after planning, by its
 	// expected size (see bspCodeLayer).
-	autoBands := flags&32 != 0 && bspParallelPlan
+	autoBands := true
 	var chans [3]*bspChannel
 	var streams [][]byte
 	// A single band codes every layer into one stream, saving the stream
@@ -92,18 +84,16 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 			p.gstep = bspSplitStepFor(p.step, k)
 			p.step = p.gstep
 			p.lambda = bspSplitThresholdF(sq) // the split thresholds
-			p.optimizeSplit = flags&32 != 0
 			p.quality = quality
 			p.splitRate = bspSplitRate * math.Pow(2, -max(0, sq-50)/15)
 			p.maxDiff = bspSplitMaxDiffF(sq)
-			if p.optimizeSplit && sq < 10 {
+			if sq < 10 {
 				p.maxDiff *= 0.9375 + 0.0625*max(0, sq)/10
 			}
-			if bspSplitK > 0 {
-				// The plan's price of a bit follows the per-pixel limit:
-				// K·DA², in squared error.
-				p.splitRate = bspSplitK * p.maxDiff * p.maxDiff * math.Pow(2, -max(0, sq-50)/15) / p.lambda
-			}
+			// The plan's price of a bit follows the per-pixel limit:
+			// K·DA², in squared error.
+			p.splitRate = bspSplitK * p.maxDiff * p.maxDiff * math.Pow(2, -max(0, sq-50)/15) / p.lambda
+
 			if k > 0 {
 				p.lambda *= bspSplitChroma
 				p.maxDiff *= bspSplitChroma
@@ -113,23 +103,21 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 	}
 	var palBytes []byte
 	var pals [3]*levelMap
-	if bspPalette {
-		flags |= 128
-		use := paletteChans(flags, hsteps)
-		planes := [3][]byte{e.yPlane[:w*h], e.cbPlane[:w*h], e.crPlane[:w*h]}
-		any := false
-		for k := 0; k < 3; k++ {
-			if use[k] {
-				off := fitPalettePar(planes[k], hsteps[k], e.Parallel)
-				m := newPaletteMap(hsteps[k], off)
-				pals[k] = &m
-				palBytes = append(palBytes, packPalette(off)...)
-				any = true
-			}
+	flags |= 128
+	use := paletteChans(flags, hsteps)
+	planes := [3][]byte{e.yPlane[:w*h], e.cbPlane[:w*h], e.crPlane[:w*h]}
+	any := false
+	for k := 0; k < 3; k++ {
+		if use[k] {
+			off := fitPalettePar(planes[k], hsteps[k], e.Parallel)
+			m := newPaletteMap(hsteps[k], off)
+			pals[k] = &m
+			palBytes = append(palBytes, packPalette(off)...)
+			any = true
 		}
-		if !any {
-			flags &^= 128
-		}
+	}
+	if !any {
+		flags &^= 128
 	}
 	for _, c := range bspSlots(flags) {
 		k := c % 3
@@ -201,26 +189,17 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 	}
 	out[19] = byte(bands)
 	out = append(out, palBytes...)
-	statSection("header", bspHeaderSize)
-	statSection("palettes", len(palBytes))
 	// The block layer's length, shifted: its low bit once flagged edge
 	// curves (removed), always 0.
-	n0 := len(out)
 	out = binary.AppendUvarint(out, uint64(len(e.bspHyb))<<1)
-	statSection("lengths", len(out)-n0)
 	out = append(out, e.bspHyb...)
-	if len(e.bspHyb) > 0 {
-		statSection("glyph layer (hybrid)", len(e.bspHyb))
-	}
 	if bands > 1 {
 		for _, s := range streams {
 			out = binary.BigEndian.AppendUint32(out, uint32(len(s)))
 		}
-		statSection("lengths", 4*len(streams))
 	}
 	for _, s := range streams {
 		out = append(out, s...)
-		statSection("tree streams", len(s))
 	}
 	binary.BigEndian.PutUint32(out[20:], bspChecksum(out))
 	return out, nil
@@ -248,74 +227,31 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 	e.bspSmooth[0] = grow(e.bspSmooth[0], w*h)
 	smooth := e.bspSmooth[0][:w*h]
 	boxSmoothPar(plane, w, h, smooth, e.Parallel)
-	// Hybrid: the noisy cells are coded first, by the block mode itself;
+	// hybrid: the noisy cells are coded first, by the block mode itself;
 	// the tree pastes them.
 	var masks []uint64
-	if ch == e.bspLuma && (e.Hybrid || e.TextNN) {
+	if ch == e.bspLuma && e.hybrid {
 		var m []uint64
 		screenTol, screenCC := -1, false
-		// The text network marks the cells below blendTop; from there (the
-		// block cells on photos, screens up to lossless at q99) our
-		// detector does: its cells stop at the letters, so screens top out
-		// about 46 dB with it (GB82-SC q93) against 57.
-		nq := p.quality
-		if e.hybridQ > 0 {
-			nq = e.hybridQ
-		}
-		useNN := e.TextNN && (!e.Blend || nq < blendTop)
 		if e.lossless {
 			// split q100: every cell ours, exact.
 			screenTol, screenCC = 0, true
 			m = allCells(w, h)
-		} else if labelForce == 1 {
-			// Labelling (TextNNCellCosts): every cell ours, the quality's
-			// tolerance.
+		} else if e.hybrid {
 			hq := p.quality
 			if e.hybridQ > 0 {
 				hq = e.hybridQ
 			}
-			t := blendScreenTol(hq)
-			screenTol, screenCC = t|t<<8, true
-			m = allCells(w, h)
-		} else if labelForce == 2 {
-			// Labelling: no cells.
-		} else if useNN {
-			var err error
-			m, err = e.neuralTextCells(plane, w, h)
-			if err != nil {
-				return nil, bands, err
-			}
-			// The network only marks the cells; our cell colour coder codes
-			// them within the tolerance of the quality, as it does the
-			// screen tiles (-screen=T sets it; without the blend exact).
-			screenCC = true
-			screenTol = e.ScreenTol - 1
-			if screenTol < 0 {
-				screenTol = 0
-				if e.Blend {
-					hq := p.quality
-					if e.hybridQ > 0 {
-						hq = e.hybridQ
-					}
-					t := blendScreenTol(hq)
-					screenTol = t | t<<8
-				}
-			}
-		} else if e.Hybrid {
-			hq := p.quality
-			if e.hybridQ > 0 {
-				hq = e.hybridQ
-			}
-			hf := e.hybridHF
-			if e.blendScreen && hq >= blendScreenQS && e.isScreen(plane, w, h) {
+			qs := float64(blendTop)
+			if hq >= blendScreenQS && e.isScreen(plane, w, h) {
 				// The blend's cells start at blendTop, on screen content at
 				// blendScreenQS.
-				hf[3] = blendScreenQS
+				qs = blendScreenQS
 			}
-			// Our cell colour coder over all cells: -screen, or the blend's
-			// screen content from blendScreenCC on.
-			screenTol = e.ScreenTol - 1
-			if screenTol < 0 && e.blendScreen && hq >= blendScreenCC && e.isScreen(plane, w, h) {
+			// Our cell colour coder over all cells: the blend's screen
+			// content from blendScreenCC on.
+			screenTol = -1
+			if hq >= blendScreenCC && e.isScreen(plane, w, h) {
 				t := blendScreenTol(hq)
 				screenTol = t | t<<8
 			}
@@ -328,25 +264,16 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 				} else {
 					m = e.cells(plane, w, h).tiles(screenTileFlat, screenTileFew)
 				}
-			} else if qs, sp := hf[3], e.HybridShare; sp != 0 && hf[2] > 0 {
-				// The share of the cells, t^|P| on the way from QS to q99;
-				// P < 0: the calmest cells first.
-				if t := (float64(hq) - qs) / max(1, 99-qs); t > 0 {
-					m = hybridMasksShare(plane, smooth, w, h, p.lambda, p.maxDiff, math.Pow(min(1, t), math.Abs(sp)), sp < 0, e.Parallel)
-				}
-			} else if hf := bspHybridAt(hq, hf); !math.IsInf(hf, 1) {
-				m = hybridMasks(plane, smooth, w, h, p.lambda, p.maxDiff, hf, e.Parallel)
+			} else if t := (float64(hq) - qs) / max(1, 99-qs); t > 0 {
+				// The share t of the cells on the way from qs to q99, the
+				// noisiest first.
+				m = hybridMasksShare(plane, smooth, w, h, p.lambda, p.maxDiff, min(1, t), e.Parallel)
 			}
 		}
 		for _, v := range m {
 			if v != 0 {
 				masks = m
 				break
-			}
-		}
-		if e.CellMapOut != "" && e.srcImg != nil {
-			if err := writeCellMapPNG(e.CellMapOut, e.srcImg, e.cells(plane, w, h), masks); err != nil {
-				return nil, bands, err
 			}
 		}
 		if masks != nil {
@@ -377,7 +304,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 					e.bspHyb = encodeCellColours(masks, planes, recs, w, h, screenTol&255, screenTol>>8&255, false, e.lossless, e.Parallel)
 				}
 			} else {
-				e.bspHyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.BlockSolidLuma, e.HybridHalfMask, e.HybridFlatChroma, e.HybridCompact, e.HybridCtxSecond, e.HybridBlocks, e.Parallel)
+				e.bspHyb = encodeHybridLayer(masks, planes, recs, w, h, p.quality, e.Parallel)
 			}
 			for _, c := range chs[1:] {
 				if c.sub != 0 {
@@ -385,22 +312,6 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 				}
 			}
 		}
-	}
-	var fgDone chan struct{}
-	if ch == e.bspLuma && e.FilmGrain && bspFilmGrain > 0 {
-		var csrc, csm [2][]byte
-		for k, j := range joint {
-			csrc[k], csm[k] = j.src, j.smooth
-		}
-		// Estimated beside the planning: the bands need it to start.
-		fgDone = make(chan struct{})
-		go func() {
-			ch.fg = estimateFilmGrain(plane, smooth, csrc, csm, w, h, e.Parallel)
-			if e.grainScale > 0 && e.grainScale < 1 {
-				scaleGrain(&ch.fg, e.grainScale)
-			}
-			close(fgDone)
-		}()
 	}
 	// Textured leaves at every quality: each leaf weighs its texture.
 	btcOn := e.BTCLeaves && ch == e.bspLuma
@@ -416,122 +327,111 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 	defer func() { putPlanArenas(arenas) }()
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	if p.optimizeSplit && bspParallelPlan {
-		// Plan every tile concurrently; coding below stays sequential.
-		plans = make([]tilePlan, tilesX*tilesY)
-		mvLists = make([][][2]int, tilesX*tilesY)
-		workers := 1
-		if e.Parallel {
-			// At least bspTilesPerPlanner tiles a planner: a small frame's
-			// tiles (a camera's 352 x 288: 30) on all the cores spent
-			// about half the CPU waking and parking threads.
-			// On all the cores (the fast ones alone were faster for a
-			// small picture, slower for a large one).
-			workers = max(1, min(runtime.NumCPU(), len(plans)/bspTilesPerPlanner))
-			ready = make([]chan struct{}, len(plans))
-			for t := range ready {
-				ready[t] = make(chan struct{})
-			}
-		}
-		// The tiles queued up front: the planners take them, no handing
-		// over (each hand-over woke a thread).
-		next := make(chan int, len(plans))
-		work := func() {
-			pc := newBSPCoder(&symCoder{}, ch, 0, h)
-			pc.src, pc.smooth, pc.splitT, pc.splitD, pc.splitRate = plane, smooth, p.lambda, p.maxDiff, p.splitRate
-			pc.optimizeSplit = true
-			pc.ternSide8 = !e.TernaryThin
-			pc.dirQ = dirQBucket(p.quality)
-			pc.dirLimit, pc.dirMinArea = bspDirLimit, bspDirMinArea
-			pc.btcOn, pc.btcFine = btcOn, e.BTCFine
-			pc.fast = e.Fast
-			pc.smallK = smallSplitKAt(p.quality)
-			pc.copyOffMin = copyOffMinAt(p.quality)
-			if ch == e.bspLuma {
-				// As the band flag below (luma only).
-				pc.minSide = minSideOf(minSideCode(e.MinSide))
-			}
-			for _, j := range joint {
-				pc.joint = append(pc.joint, j)
-			}
-			pc.usePlan(getBSPPlan())
-			pc.planArena = getPlanArena()
-			arenasMu.Lock()
-			arenas = append(arenas, pc.planArena)
-			arenasMu.Unlock()
-			for t := range next {
-				tx, ty := (t%tilesX)*bspTile, (t/tilesX)*bspTile
-				pc.splitPlan.cur++
-				pc.tileX, pc.tileY = tx, ty
-				pc.noisyCells = 0
-				if masks != nil {
-					pc.noisyCells = masks[t]
-				}
-				pc.preparePlanStats(tx, ty)
-				pc.planSplit(tx, ty, bspTile, bspTile, 0, 0)
-				plans[t] = pc.keepPlan(tx, ty)
-				if len(pc.planMVs) > 0 {
-					mvLists[t] = append([][2]int(nil), pc.planMVs...)
-				}
-				if ready != nil {
-					close(ready[t])
-				}
-			}
-			pc.releasePlan()
-			pc.releaseModels()
-		}
-		if e.Parallel {
-			for w := 0; w < workers; w++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					work()
-				}()
-			}
-		}
-		feed := func() {
-			if autoBands {
-				// Every eighth tile first: the sample the bands are
-				// chosen by.
-				for t := 0; t < len(plans); t += 8 {
-					next <- t
-				}
-				for t := range plans {
-					if t%8 != 0 {
-						next <- t
-					}
-				}
-			} else {
-				// Video: the tiles to plan first, the ones copied whole
-				// (Encoder.CopyOnly, next to nothing to do) after, so that
-				// no long tile is left to the end.
-				stands := func(t int) bool { return t < len(ch.copyOnly) && ch.copyOnly[t] }
-				for t := range plans {
-					if !stands(t) {
-						next <- t
-					}
-				}
-				for t := range plans {
-					if stands(t) {
-						next <- t
-					}
-				}
-			}
-			close(next)
-		}
-		switch {
-		case !e.Parallel:
-			feed()
-			work()
-		case ready != nil:
-			feed() // queued: no waiting
-		default:
-			feed()
-			wg.Wait()
+	// Plan every tile concurrently; coding below stays sequential.
+	plans = make([]tilePlan, tilesX*tilesY)
+	mvLists = make([][][2]int, tilesX*tilesY)
+	workers := 1
+	if e.Parallel {
+		// At least bspTilesPerPlanner tiles a planner: a small frame's
+		// tiles (a camera's 352 x 288: 30) on all the cores spent
+		// about half the CPU waking and parking threads.
+		// On all the cores (the fast ones alone were faster for a
+		// small picture, slower for a large one).
+		workers = max(1, min(runtime.NumCPU(), len(plans)/bspTilesPerPlanner))
+		ready = make([]chan struct{}, len(plans))
+		for t := range ready {
+			ready[t] = make(chan struct{})
 		}
 	}
-	if fgDone != nil {
-		<-fgDone
+	// The tiles queued up front: the planners take them, no handing
+	// over (each hand-over woke a thread).
+	next := make(chan int, len(plans))
+	work := func() {
+		pc := newBSPCoder(&symCoder{}, ch, 0, h)
+		pc.src, pc.smooth, pc.splitT, pc.splitD, pc.splitRate = plane, smooth, p.lambda, p.maxDiff, p.splitRate
+		pc.dirQ = dirQBucket(p.quality)
+		pc.dirLimit, pc.dirMinArea = bspDirLimit, bspDirMinArea
+		pc.btcOn, pc.btcFine = btcOn, e.BTCFine
+		pc.fast = e.Fast
+		pc.smallK = smallSplitKAt(p.quality)
+		pc.copyOffMin = copyOffMinAt(p.quality)
+		for _, j := range joint {
+			pc.joint = append(pc.joint, j)
+		}
+		pc.usePlan(getBSPPlan())
+		pc.planArena = getPlanArena()
+		arenasMu.Lock()
+		arenas = append(arenas, pc.planArena)
+		arenasMu.Unlock()
+		for t := range next {
+			tx, ty := (t%tilesX)*bspTile, (t/tilesX)*bspTile
+			pc.splitPlan.cur++
+			pc.tileX, pc.tileY = tx, ty
+			pc.noisyCells = 0
+			if masks != nil {
+				pc.noisyCells = masks[t]
+			}
+			pc.preparePlanStats(tx, ty)
+			pc.planSplit(tx, ty, bspTile, bspTile, 0, 0)
+			plans[t] = pc.keepPlan(tx, ty)
+			if len(pc.planMVs) > 0 {
+				mvLists[t] = append([][2]int(nil), pc.planMVs...)
+			}
+			if ready != nil {
+				close(ready[t])
+			}
+		}
+		pc.releasePlan()
+		pc.releaseModels()
+	}
+	if e.Parallel {
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				work()
+			}()
+		}
+	}
+	feed := func() {
+		if autoBands {
+			// Every eighth tile first: the sample the bands are
+			// chosen by.
+			for t := 0; t < len(plans); t += 8 {
+				next <- t
+			}
+			for t := range plans {
+				if t%8 != 0 {
+					next <- t
+				}
+			}
+		} else {
+			// Video: the tiles to plan first, the ones copied whole
+			// (Encoder.CopyOnly, next to nothing to do) after, so that
+			// no long tile is left to the end.
+			stands := func(t int) bool { return t < len(ch.copyOnly) && ch.copyOnly[t] }
+			for t := range plans {
+				if !stands(t) {
+					next <- t
+				}
+			}
+			for t := range plans {
+				if stands(t) {
+					next <- t
+				}
+			}
+		}
+		close(next)
+	}
+	switch {
+	case !e.Parallel:
+		feed()
+		work()
+	case ready != nil:
+		feed() // queued: no waiting
+	default:
+		feed()
+		wg.Wait()
 	}
 	if autoBands && plans != nil {
 		// Bands parse in parallel but each starts its models afresh (about
@@ -573,31 +473,22 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 			}
 		}
 		cd.src, cd.smooth, cd.splitT, cd.splitD = plane, smooth, p.lambda, p.maxDiff
-		cd.optimizeSplit = p.optimizeSplit
-		cd.ternSide8 = !e.TernaryThin
 		cd.dirQ = dirQBucket(p.quality)
 		cd.dirLimit, cd.dirMinArea = bspDirLimit, bspDirMinArea
 		cd.splitRate = p.splitRate
 		cd.tilePlans, cd.tileMVLists = plans, mvLists
-		cd.grainOn = bspGrain > 0 && ch == e.bspLuma
 		for _, j := range joint {
 			jc := *j
 			jc.lastIdx = jc.ch.lv.kmax / 2
 			cd.joint = append(cd.joint, &jc)
 		}
 		if ch == e.bspLuma {
-			// Every band says whether there is grain; the first holds the
-			// model.
-			cd.fgOn = cd.sc.codeFilmGrainOn(ch.fg.on)
+			cd.sc.direct(0, 1) // film grain (retired): none
 			cd.btcOn = cd.sc.direct(uint32(b2i(btcOn)), 1) != 0
-			cd.minSide = minSideOf(cd.sc.direct(minSideCode(e.MinSide), minSideBits))
+			cd.sc.direct(0, minSideBits) // a least block side (retired): none
 			cd.noisyMasks = masks
 			cd.btcFine = e.BTCFine
 			cd.fast = e.Fast
-			if cd.fgOn && b == 0 {
-				g := ch.fg
-				cd.sc.codeFilmGrainParams(&g)
-			}
 		}
 		for ty := r0; ty < r1; ty++ {
 			for tx := 0; tx < tilesX; tx++ {

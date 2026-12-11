@@ -13,8 +13,7 @@ func TestBoxSmooth3Exact(t *testing.T) {
 		for i := range p {
 			p[i] = byte(rng.Intn(256))
 		}
-		for _, r := range []int{1, 2} {
-			bspSplitSmoothRadius = r
+		for _, r := range []int{1} {
 			got := make([]byte, w*h)
 			boxSmooth3(p, w, h, got)
 			par := make([]byte, w*h)
@@ -42,5 +41,4 @@ func TestBoxSmooth3Exact(t *testing.T) {
 			}
 		}
 	}
-	bspSplitSmoothRadius = 1
 }

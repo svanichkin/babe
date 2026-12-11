@@ -10,10 +10,10 @@ package babe
 // parameter a monotone function of the size (the macroblock side and
 // spread one axis of block fineness), walked one level at a time, the
 // points growing in both kept, q0-q99 evenly by size along them. Every
-// parameter only gets finer as q grows. Made by cmd/blockscale (fit/);
+// parameter only gets finer as q grows. Made by cmd/blockscale (removed);
 // each line: macroblock, luma and chroma steps, macroblock spread, luma
 // smoothing, chroma solid threshold.
-var blockScaleTable = [100]BlockKnobs{
+var blockScaleTable = [100]blockKnobs{
 	{8, 32, 32, 65536, 255, 256}, // q0: 0.135 bpp, 26.67 dB
 	{8, 32, 16, 65536, 255, 176}, // q1: 0.141 bpp, 26.96 dB
 	{8, 32, 16, 65536, 202, 176}, // q2: 0.142 bpp, 26.97 dB

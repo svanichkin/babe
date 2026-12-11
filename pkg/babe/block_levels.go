@@ -24,7 +24,7 @@ var photoTones = [...]int{48, 40, 34, 29, 24, 19, 15, 12, 11, 10, 10, 9, 9}
 
 // photoKnobs are a picture's parameters at quality q (k: the block scale's)
 // and the least contrast of its luma's two tones.
-func photoKnobs(q int, k BlockKnobs) (BlockKnobs, int) {
+func photoKnobs(q int, k blockKnobs) (blockKnobs, int) {
 	if q >= len(photoTones) {
 		return k, 0
 	}

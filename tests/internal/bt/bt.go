@@ -16,7 +16,7 @@ func Enc() *babe.Encoder {
 	e := babe.NewEncoder()
 	e.Mode = babe.ModeSplit
 	e.Fast, e.BTCLeaves, e.BTCFine = true, true, true
-	e.TextNN, e.Blend = true, true
+	e.Blend = true
 	return e
 }
 

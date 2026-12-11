@@ -136,7 +136,6 @@ func external(t tool, dir string, index map[*image.YCbCr]int, srcs []*image.RGBA
 
 func main() {
 	runs := flag.Int("runs", 5, "timing rounds per frame and quality (the best is kept)")
-	cblur := flag.Int("cblur", 0, "block: Decoder.BlockChromaBlur (0 its default, -1 none)")
 	only := flag.String("codecs", "", "only the codecs whose names start with one of these (comma-separated)")
 	noExt := flag.Bool("noext", false, "without the external codecs (WebP, AVIF, JPEG XL, HEIC through their command-line tools)")
 	flag.Parse()
@@ -161,13 +160,11 @@ func main() {
 	}
 
 	blk, blkD := babe.NewEncoder(), babe.NewDecoder()
-	blkD.BlockChromaBlur = *cblur
 	txt, txtD := babe.NewEncoder(), babe.NewDecoder()
 	txt.Mode = babe.ModeText
 	sm, smD := babe.NewEncoder(), babe.NewDecoder()
 	sm.Mode = babe.ModeSplit
 	sm.BTCLeaves, sm.BTCFine, sm.Fast, sm.Blend = true, true, true, true
-	sm.TextNN = true
 	codecs := []codec{
 		{name: "Babe block", run: func(f *image.YCbCr, q int) ([]byte, func() *image.RGBA) {
 			b, err := blk.Encode(f, q, false)

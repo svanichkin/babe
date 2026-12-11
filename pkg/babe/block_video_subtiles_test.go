@@ -7,26 +7,20 @@ import (
 	"testing"
 )
 
-// blockFrameKind is a block video frame's kind, under the acknowledged
-// palette's header too (palHead | its kind's index << 4).
+// blockFrameKind is a block video frame's kind.
 func blockFrameKind(b []byte) byte {
-	switch {
-	case len(b) == 0:
+	if len(b) == 0 {
 		return 0
-	case b[0]&palHead == palHead:
-		return palKinds[b[0]>>4&3]
 	}
 	return b[0]
 }
 
 func TestBlockVideoSubtileRoundTrip(t *testing.T) {
-	defer func(v int) { BlockVideoSubtilesBelow = v }(BlockVideoSubtilesBelow)
-	BlockVideoSubtilesBelow = 101 // subtiles at every quality here
+	defer func(v int) { blockVideoSubtilesBelow = v }(blockVideoSubtilesBelow)
+	blockVideoSubtilesBelow = 101 // subtiles at every quality here
 	for _, dims := range [][2]int{{64, 64}, {65, 49}, {32, 32}} {
 		enc := NewBlockVideoEncoder(NewEncoder())
 		dec := NewBlockVideoDecoder(NewDecoder())
-		enc.UseAcknowledgedPalette()
-		dec.UseAcknowledgedPalette()
 		f := image.NewYCbCr(image.Rect(0, 0, dims[0], dims[1]), image.YCbCrSubsampleRatio444)
 		for i := range f.Y {
 			f.Y[i], f.Cb[i], f.Cr[i] = 64, 128, 128
@@ -36,9 +30,6 @@ func TestBlockVideoSubtileRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err = dec.Decode(b); err != nil {
-			t.Fatal(err)
-		}
-		if err = enc.AcknowledgePaletteFrame(b); err != nil {
 			t.Fatal(err)
 		}
 		before := append([]byte(nil), dec.Picture().Pix...)
@@ -71,9 +62,6 @@ func TestBlockVideoSubtileRoundTrip(t *testing.T) {
 				}
 			}
 		}
-		if err = enc.AcknowledgePaletteFrame(b); err != nil {
-			t.Fatal(err)
-		}
 		for i := 0; i < 3; i++ {
 			b, err = enc.EncodeLadder(f, 20)
 			if err != nil || len(b) != 0 {
@@ -84,8 +72,8 @@ func TestBlockVideoSubtileRoundTrip(t *testing.T) {
 }
 
 func TestBlockVideoSubtileMapRejectsInvalid(t *testing.T) {
-	defer func(v int) { BlockVideoSubtilesBelow = v }(BlockVideoSubtilesBelow)
-	BlockVideoSubtilesBelow = 101 // subtiles at every quality here
+	defer func(v int) { blockVideoSubtilesBelow = v }(blockVideoSubtilesBelow)
+	blockVideoSubtilesBelow = 101 // subtiles at every quality here
 	// ({1, 0}, a subtile whose map is no bytes, decodes as the map's
 	// models' first: not malformed.)
 	for _, b := range [][]byte{nil, {1}, {1, 1, 0, 0, 0, 0, 0}} {
@@ -96,12 +84,10 @@ func TestBlockVideoSubtileMapRejectsInvalid(t *testing.T) {
 }
 
 func TestBlockVideoSubtileBrightnessCopy(t *testing.T) {
-	defer func(v int) { BlockVideoSubtilesBelow = v }(BlockVideoSubtilesBelow)
-	BlockVideoSubtilesBelow = 101 // subtiles at every quality here
+	defer func(v int) { blockVideoSubtilesBelow = v }(blockVideoSubtilesBelow)
+	blockVideoSubtilesBelow = 101 // subtiles at every quality here
 	enc := NewBlockVideoEncoder(NewEncoder())
 	dec := NewBlockVideoDecoder(NewDecoder())
-	enc.UseAcknowledgedPalette()
-	dec.UseAcknowledgedPalette()
 	f := image.NewYCbCr(image.Rect(0, 0, 32, 32), image.YCbCrSubsampleRatio444)
 	for i := range f.Y {
 		f.Y[i], f.Cb[i], f.Cr[i] = 64, 128, 128
@@ -111,9 +97,6 @@ func TestBlockVideoSubtileBrightnessCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = dec.Decode(b); err != nil {
-		t.Fatal(err)
-	}
-	if err = enc.AcknowledgePaletteFrame(b); err != nil {
 		t.Fatal(err)
 	}
 	for y := 8; y < 16; y++ {
@@ -128,10 +111,7 @@ func TestBlockVideoSubtileBrightnessCopy(t *testing.T) {
 	if err = dec.Decode(b); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, _, _, inner, err := syncHeader(b, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	inner := b
 	if inner[0] != blockVideoSubtiles {
 		t.Fatalf("expected subtile frame: %q", inner)
 	}

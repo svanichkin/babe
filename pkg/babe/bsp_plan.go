@@ -27,12 +27,6 @@ type bspPlanNode struct {
 	costL float64
 }
 
-// bspSplitDir lets square blocks choose the direction of their split.
-var bspSplitDir = false
-
-// bspSplitDirAll lets every block of both sides above 1 choose.
-var bspSplitDirAll = true
-
 // Rectangles of a tile: widths and heights 64>>a and 64>>b at every
 // position that is a multiple of half their size (aligned or, for ternary
 // splits, shifted by half). bspRectPos[a] counts the positions of a side
@@ -93,10 +87,6 @@ func (c *bspCoder) usePlan(p *bspPlan) {
 // bspJointChromaBits is the plan's estimate of the bits of a joint leaf's
 // two chroma corrections, which are mostly zero.
 var bspJointChromaBits = 4.0
-
-// bspJointChromaTest lets chroma errors split joint blocks; otherwise
-// chroma follows the luma tree.
-var bspJointChromaTest = true
 
 // bspJointRDQ is the estimated bits of a nonzero joint chroma correction:
 // a leaf keeps the predicted chroma unless the error saved pays for them
@@ -161,9 +151,7 @@ func (s splitStats) exceeds(area int, t, d float64) bool {
 
 func bspSplitFactor(area int) float64 {
 	f := math.Pow(math.Sqrt(float64(area))/8, bspSplitSizePow)
-	if bspSplitSmallCap > 0 {
-		f = min(f, bspSplitSmallCap)
-	}
+
 	return f
 }
 
@@ -220,7 +208,7 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 	area := cw * ch
 	rel := c.cellRel(x, y, w, h)
 	if rel == cellPartial || rel == cellExact {
-		// Hybrid: a block cutting a block cell is impossible; the cell
+		// hybrid: a block cutting a block cell is impossible; the cell
 		// itself is coded apart (its cost is the same on every path).
 		node := &pl.nodes[index]
 		*node = bspPlanNode{gen: pl.cur, block: rel == cellExact}
@@ -243,8 +231,7 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 	chromaLeaf := 0.0
 	uniform := true
 	test := false
-	var logS *PlanSample // PlanLog: this node's sample
-	small := true        // splits into a side below 4 weighed (smallSplitKAt)
+	small := true // splits into a side below 4 weighed (smallSplitKAt)
 	if rel == cellCovers {
 		// Holding block cells: it must split (no leaf to weigh), and its
 		// chroma is not shared.
@@ -267,27 +254,19 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			// Chroma errors weigh as in separate coding: by the ratio of the
 			// limits.
 			chromaLeaf += sse * c.splitT / j.splitT
-			if bspChromaInhDev > 0 {
-				// Only chroma that is uniform over the node may be shared.
-				n := float64(area)
-				mean := float64(cst[k].ssum()) / n
-				dev := max(mean-float64(cst[k].lo), float64(cst[k].hi)-mean)
-				if dev > bspChromaInhDev*float64(int(node.level)+16)/128 {
-					uniform = false
-				}
-			}
+
 		}
 		if len(c.joint) > 0 {
 			chromaLeaf += lam * bspJointChromaBits
 		}
-		if area > 1 && c.dirs(w, h) != nil {
+		if area > 1 && splitDirs(w, h) != nil {
 			f := pl.factor[depth]
 			if area != w*h {
 				f = bspSplitFactor(area)
 			}
 			test = st.exceeds(area, c.splitT*f, c.splitD*f)
 			for k, j := range c.joint {
-				test = test || bspJointChromaTest && cst[k].exceeds(area, j.splitT*f, j.splitD*f)
+				test = test || cst[k].exceeds(area, j.splitT*f, j.splitD*f)
 			}
 			if k := c.smallK; k > 0 {
 				// Below a side of 4 only where the luma errs k times what a
@@ -312,16 +291,12 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 		}
 		node.costL = lumaLeaf
 		node.cost = lumaLeaf + chromaLeaf
-		if PlanLog != nil && test && area >= planLogArea && rel == cellNone {
-			logS = new(PlanSample)
-			c.planFeatures(logS, st, x, y, w, h, cw, ch, depth, lumaSSE, chromaLeaf, lam, small, btcOK, node.btc)
-		}
 	}
 	if area > 1 {
 		if test {
-			inh := bspChromaInherit && len(c.joint) > 0
+			inh := len(c.joint) > 0
 			flag := 0.0
-			if inh && bspJointPlan {
+			if inh {
 				flag = lam * bspChromaFlagBits
 			}
 			dirs := c.feasibleDirs(x, y, w, h)
@@ -338,8 +313,8 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			// the rest (rest: a leaf's luma bits per unplanned part inside
 			// the image; parts outside cost nothing).
 			hopeless := func(aL, aF, rest, cost float64) bool {
-				return bspPlanPrune && aL+rest+cost >= node.costL && aF+rest+cost+flag >= node.cost &&
-					!(inh && bspJointPlan && uniform && aL+rest+cost+sharedMin < node.cost)
+				return aL+rest+cost >= node.costL && aF+rest+cost+flag >= node.cost &&
+					!(inh && uniform && aL+rest+cost+sharedMin < node.cost)
 			}
 			// least is the least cost of an unplanned part: a leaf's bits
 			// (none outside the image).
@@ -361,7 +336,7 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 					continue // smallSplitKAt
 				}
 				tbit := 0.0
-				if c.ternOK(w, h, dir) {
+				if ternaryAllowed(w, h, dir) {
 					tbit = lam // the ternary flag
 				}
 				x2, y2, w2, h2 := x+w/2, y, w/2, h
@@ -388,13 +363,13 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 					node.splitL, node.dirL, node.ternL, node.costL = true, dir, false, cand
 				}
 				// Chroma coded per subtree below.
-				if binary && (a.split || b.split || a.block || b.block || a.copy || b.copy || a.level != b.level || !bspExclLuma && a.clevel != b.clevel) {
+				if binary && (a.split || b.split || a.block || b.block || a.copy || b.copy || a.level != b.level) {
 					if cand := a.cost + b.cost + splitCost + tbit + flag; cand < node.cost {
 						node.split, node.dir, node.tern, node.chere, node.cost = true, dir, false, false, cand
 					}
 				}
 				// Chroma coded once here, the subtrees decided by luma.
-				if inh && bspJointPlan && uniform && okL {
+				if inh && uniform && okL {
 					if cand := a.costL + b.costL + splitCost + tbit + flag + shared; cand < node.cost {
 						node.split, node.dir, node.tern, node.chere, node.cost = true, dir, false, true, cand
 					}
@@ -403,7 +378,7 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 				if dir {
 					cut = h
 				}
-				if tbit > 0 && !(c.ternSide8 && cut < 8) && !c.fast && (small || cut/4 >= 4) {
+				if tbit > 0 && cut >= 8 && !c.fast && (small || cut/4 >= 4) {
 					// 1:2:1: quarter, half (shifted by a quarter), quarter.
 					var t [3]*bspPlanNode
 					tc := splitCost + tbit
@@ -442,10 +417,10 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 					if cand := sumL + tc; okL3 && cand < node.costL {
 						node.splitL, node.dirL, node.ternL, node.costL = true, dir, true, cand
 					}
-					if cand := t[0].cost + t[1].cost + t[2].cost + tc + flag; okF3 && bspExclLuma && cand < node.cost {
+					if cand := t[0].cost + t[1].cost + t[2].cost + tc + flag; okF3 && cand < node.cost {
 						node.split, node.dir, node.tern, node.chere, node.cost = true, dir, true, false, cand
 					}
-					if inh && bspJointPlan && uniform && okL3 {
+					if inh && uniform && okL3 {
 						if cand := sumL + tc + flag + shared; cand < node.cost {
 							node.split, node.dir, node.tern, node.chere, node.cost = true, dir, true, true, cand
 						}
@@ -457,13 +432,6 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 	// Video: copying the reference costs its error and a bit; it wins
 	// where the picture stands still.
 	if c.copyTile && rel == cellNone {
-		inner := node.cost // the best without a copy (VideoLog)
-		best, bestY := math.Inf(1), 0.0
-		note := func(cost, sseY float64) {
-			if cost < best {
-				best, bestY = cost, sseY
-			}
-		}
 		cwt := 1.0 // the chroma's
 		if c.ch.half != nil {
 			cwt = copyChroma
@@ -475,7 +443,6 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 		for k, j := range c.joint {
 			cost += float64(rc.sum(&c.copySat[k+1])) * c.splitT / j.splitT * cwt
 		}
-		note(cost, sse0)
 		if cost < node.cost {
 			node.copy, node.copyMV, node.copyOff, node.cost = true, 0, 0, cost
 		}
@@ -485,11 +452,10 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 		n := float64(cw * ch)
 		st := float64(copyOffStep(c.ch))
 		var src int64
-		if bspCopyOffset {
-			src = int64(rc.sum(c.copySums[0]))
-		}
+		src = int64(rc.sum(c.copySums[0]))
+
 		offset := func(m int, sseY, rest, bits, sum float64) {
-			if !bspCopyOffset || cw < c.copyOffMin || ch < c.copyOffMin {
+			if cw < c.copyOffMin || ch < c.copyOffMin {
 				return
 			}
 			d := max(-bspCopyOffMax, min(bspCopyOffMax, math.Round(sum/n/st)))
@@ -499,29 +465,24 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 			dv := d * st
 			sse := sseY - 2*dv*sum + n*dv*dv
 			cost := sse + rest + lam*(bits+copyOffBits[int(math.Abs(d))])
-			note(cost, sse)
 			if cost < node.cost {
 				node.copy, node.copyMV, node.copyOff, node.cost = true, int8(m+1), int8(d), cost
 			}
 		}
-		if bspCopyOffset {
-			offset(-1, sse0, cost-sse0-lam*bspCopyBits, bspCopyBits, float64(src-int64(rc.sum(c.copySums[1]))))
-		}
+		offset(-1, sse0, cost-sse0-lam*bspCopyBits, bspCopyBits, float64(src-int64(rc.sum(c.copySums[1]))))
+
 		bits := c.mvBits
 		for m := range c.planMVs {
 			sseY := float64(rc.sum(&c.copySatMV[m][0]))
 			sum := 0.0
-			if bspCopyOffset {
-				sum = float64(src - int64(rc.sum(c.copySums[m+2])))
-			}
+			sum = float64(src - int64(rc.sum(c.copySums[m+2])))
+
 			// The least either copy by this shift could cost (the chroma's
 			// error none; the offset's luma error the least any offset
 			// leaves, its bits the fewest): as dear as the best, neither
 			// is weighed (the same plan, less work).
 			if sseY+lam*bits >= node.cost {
-				if !bspCopyOffset {
-					continue
-				}
+
 				if max(0, sseY-sum*sum/n)*(1-1e-9)+lam*(bits+copyOffBits[1]) >= node.cost {
 					continue
 				}
@@ -531,23 +492,13 @@ func (c *bspCoder) planSplit(x, y, w, h, depth, index int) *bspPlanNode {
 				rest += float64(rc.sum(&c.copySatMV[m][k+1])) * c.splitT / j.splitT * cwt
 			}
 			cost := sseY + rest + lam*bits
-			note(cost, sseY)
 			if cost < node.cost {
 				node.copy, node.copyMV, node.copyOff, node.cost = true, int8(m+1), 0, cost
 			}
 			offset(m, sseY, rest, bits, sum)
 		}
-		if VideoLog != nil {
-			videoLogMu.Lock()
-			videoLogPlan[[4]int32{int32(x), int32(y), int32(w), int32(h)}] = [4]float64{inner, best, bestY, lam}
-			videoLogMu.Unlock()
-		}
 	}
 	node.gen = pl.cur
-	if logS != nil {
-		logS.Split, logS.BTC, logS.Copy = node.split || node.splitL, node.btc, node.copy
-		PlanLog(logS)
-	}
 	return node
 }
 
@@ -614,12 +565,10 @@ func (c *bspCoder) buildCopyStats(tx, ty int) {
 		if c.tileStatic = cost <= c.splitT*c.splitRate*bspStaticBits; c.tileStatic {
 			return
 		}
-		if bspMotion {
-			c.searchMVs(tx, ty)
-		}
-		if bspCopyOffset {
-			c.buildCopySums(tx, ty)
-		}
+		c.searchMVs(tx, ty)
+
+		c.buildCopySums(tx, ty)
+
 	}()
 	if c.copySat == nil {
 		c.copySat = new([3][65 * 65]uint32)
@@ -640,10 +589,9 @@ func (c *bspCoder) buildCopyStats(tx, ty int) {
 // many bits' price is not planned (buildCopyStats).
 const bspStaticBits = 2.0
 
-// bspMotion lets a video tile's copies take the reference moved
-// (experimental switch); bspMotionRange is how far, each way.
+// A video tile's copies may take the reference moved: bspMotionRange is
+// how far, each way.
 var (
-	bspMotion      = true
 	bspMotionRange = 8
 )
 
@@ -733,85 +681,81 @@ func (c *bspCoder) searchMVs(tx, ty int) {
 	} else {
 		tile = [2]int{}
 	}
-	if bspMotionQuarters {
-		for q := range 4 {
-			bx, by := tx+q%2*32, ty+q/2*32
-			if bx >= W || by >= H {
-				continue
+	for q := range 4 {
+		bx, by := tx+q%2*32, ty+q/2*32
+		if bx >= W || by >= H {
+			continue
+		}
+		bw, bh := min(32, W-bx), min(32, H-by)
+		mv, s, z := search(bx, by, bw, bh)
+		if c.ch.half != nil {
+			h, hs := half(mv, s, bx, by, bw, bh)
+			best := z
+			for _, m := range c.planMVs {
+				ref, whole := c.ch.shifted(m)
+				best = min(best, blockSAD(src, ref, W, H, bx, by, bw, bh, whole[0], whole[1], 2))
 			}
-			bw, bh := min(32, W-bx), min(32, H-by)
-			mv, s, z := search(bx, by, bw, bh)
-			if c.ch.half != nil {
-				h, hs := half(mv, s, bx, by, bw, bh)
-				best := z
-				for _, m := range c.planMVs {
-					ref, whole := c.ch.shifted(m)
-					best = min(best, blockSAD(src, ref, W, H, bx, by, bw, bh, whole[0], whole[1], 2))
-				}
-				if h != [2]int{} && hs*10 < best*9 {
-					add(h)
-				}
-				continue
+			if h != [2]int{} && hs*10 < best*9 {
+				add(h)
 			}
-			if mv == [2]int{} || mv == tile {
-				continue
-			}
-			if t := sad(bx, by, bw, bh, tile[0], tile[1], 2); s*10 < min(z, t)*9 {
-				add(mv)
-			}
+			continue
+		}
+		if mv == [2]int{} || mv == tile {
+			continue
+		}
+		if t := sad(bx, by, bw, bh, tile[0], tile[1], 2); s*10 < min(z, t)*9 {
+			add(mv)
 		}
 	}
-	if bspMotionSixteenths {
-		// 16x16 blocks: a shift of their own where it beats every shift
-		// found (and none) by a tenth.
-		// Searched near the shifts found (and none), two steps each way.
-		near := append([][2]int{{}}, c.planMVs...)
-		if c.ch.half != nil {
-			for i, m := range near {
-				near[i] = [2]int{m[0] >> 2, m[1] >> 2}
+	// 16x16 blocks: a shift of their own where it beats every shift
+	// found (and none) by a tenth.
+	// Searched near the shifts found (and none), two steps each way.
+	near := append([][2]int{{}}, c.planMVs...)
+	if c.ch.half != nil {
+		for i, m := range near {
+			near[i] = [2]int{m[0] >> 2, m[1] >> 2}
+		}
+	}
+	for q := range 16 {
+		bx, by := tx+q%4*16, ty+q/4*16
+		if bx >= W || by >= H {
+			continue
+		}
+		bw, bh := min(16, W-bx), min(16, H-by)
+		bestOld := -1
+		for _, m := range near {
+			if v := sad(bx, by, bw, bh, m[0], m[1], 2); bestOld < 0 || v < bestOld {
+				bestOld = v
 			}
 		}
-		for q := range 16 {
-			bx, by := tx+q%4*16, ty+q/4*16
-			if bx >= W || by >= H {
-				continue
-			}
-			bw, bh := min(16, W-bx), min(16, H-by)
-			bestOld := -1
-			for _, m := range near {
-				if v := sad(bx, by, bw, bh, m[0], m[1], 2); bestOld < 0 || v < bestOld {
-					bestOld = v
-				}
-			}
-			mv, s := [2]int{}, bestOld
-			for _, m := range near {
-				for dy := -2; dy <= 2; dy++ {
-					for dx := -2; dx <= 2; dx++ {
-						d := [2]int{m[0] + dx, m[1] + dy}
-						if max(abs(d[0]), abs(d[1])) > R {
-							continue
-						}
-						if v := sad(bx, by, bw, bh, d[0], d[1], 2); v < s {
-							mv, s = d, v
-						}
+		mv, s := [2]int{}, bestOld
+		for _, m := range near {
+			for dy := -2; dy <= 2; dy++ {
+				for dx := -2; dx <= 2; dx++ {
+					d := [2]int{m[0] + dx, m[1] + dy}
+					if max(abs(d[0]), abs(d[1])) > R {
+						continue
+					}
+					if v := sad(bx, by, bw, bh, d[0], d[1], 2); v < s {
+						mv, s = d, v
 					}
 				}
 			}
-			if c.ch.half != nil {
-				h, hs := half(mv, s, bx, by, bw, bh)
-				best := bestOld
-				for _, m := range c.planMVs {
-					ref, whole := c.ch.shifted(m)
-					best = min(best, blockSAD(src, ref, W, H, bx, by, bw, bh, whole[0], whole[1], 2))
-				}
-				if h != [2]int{} && hs*10 < best*9 {
-					add(h)
-				}
-				continue
+		}
+		if c.ch.half != nil {
+			h, hs := half(mv, s, bx, by, bw, bh)
+			best := bestOld
+			for _, m := range c.planMVs {
+				ref, whole := c.ch.shifted(m)
+				best = min(best, blockSAD(src, ref, W, H, bx, by, bw, bh, whole[0], whole[1], 2))
 			}
-			if mv != [2]int{} && s*10 < bestOld*9 {
-				add(mv)
+			if h != [2]int{} && hs*10 < best*9 {
+				add(h)
 			}
+			continue
+		}
+		if mv != [2]int{} && s*10 < bestOld*9 {
+			add(mv)
 		}
 	}
 	c.mvBits = bspCopyBits + 1 + math.Log2(float64(max(1, len(c.planMVs))))
@@ -823,10 +767,9 @@ func (c *bspCoder) searchMVs(tx, ty int) {
 	}
 }
 
-// bspCopyOffset lets a video copy move its luma by an offset
-// (experimental switch), at most bspCopyOffMax steps of copyOffStep.
+// A video copy may move its luma by an offset, at most bspCopyOffMax steps
+// of copyOffStep.
 var (
-	bspCopyOffset = true
 	bspCopyOffMax = 31.0
 )
 
@@ -848,9 +791,6 @@ var (
 	bspCopyOffMin  = 16
 	bspCopyOffMinQ = 35
 )
-
-// SetCopyOffMin sets bspCopyOffMin (experiments).
-func SetCopyOffMin(n int) { bspCopyOffMin = n }
 
 // copyOffBits is the plan's price of a copy's luma offset of d steps.
 var copyOffBits = func() (t [64]float64) {
@@ -877,13 +817,6 @@ func (c *bspCoder) buildCopySums(tx, ty int) {
 		sumTable(c.copySums[m+2], ref, W, H, tx, ty, whole)
 	}
 }
-
-// bspMotionQuarters: a quarter of a tile may have its own shift
-// (experimental switch).
-var bspMotionQuarters = true
-
-// bspMotionSixteenths: so may a 16x16 block (experimental switch).
-var bspMotionSixteenths = true
 
 func abs(v int) int {
 	if v < 0 {
@@ -955,10 +888,6 @@ func (c *bspCoder) copySSE(p, x, y, w, h int) float64 {
 // bspChromaFlagBits is the plan's price of a chroma-here flag.
 var bspChromaFlagBits = 2.0
 
-// bspChromaInhDev bounds the smoothed chroma's deviation within a node
-// that shares its chroma, in units of (luma+16)/128 (0: any).
-var bspChromaInhDev = 0.0
-
 // planChroma marks the nodes of the planned tree that code the chroma of
 // their subtree and returns the subtree's chroma cost.
 func (c *bspCoder) planChroma(x, y, w, h, depth int) float64 {
@@ -970,18 +899,10 @@ func (c *bspCoder) planChroma(x, y, w, h, depth int) float64 {
 	cw, ch := min(w, c.ch.w-x), min(h, c.ch.h-y)
 	lam := c.splitT * c.splitRate
 	here := lam * bspJointChromaBits
-	uniform := true
 	for k, j := range c.joint {
 		st := c.rectStats(k+1, index, x, y, w, h, cw, ch)
 		_, sse := st.level(&j.ch.lv, cw*ch)
 		here += sse * c.splitT / j.splitT
-		// Only chroma that is uniform over the node may be shared.
-		n := float64(cw * ch)
-		mean := float64(st.ssum()) / n
-		dev := max(mean-float64(st.lo), float64(st.hi)-mean)
-		if bspChromaInhDev > 0 && dev > bspChromaInhDev*float64(int(nd.level)+16)/128 {
-			uniform = false
-		}
 	}
 	if !nd.split {
 		return here
@@ -993,7 +914,7 @@ func (c *bspCoder) planChroma(x, y, w, h, depth int) float64 {
 		kids = c.planChroma(x, y, w, h/2, depth+1) + c.planChroma(x, y+h/2, w, h/2, depth+1)
 	}
 	flag := lam * bspChromaFlagBits
-	if uniform && here <= kids {
+	if here <= kids {
 		nd.chere = true
 		return here + flag
 	}
@@ -1305,7 +1226,7 @@ func (c *bspCoder) preparePlanStats(tx, ty int) {
 	if c.tileStatic {
 		return // copied whole (planSplit): nothing to weigh
 	}
-	if !bspUseRectTable || c.noisyCells == ^uint64(0) && tx+bspTile <= c.ch.w && ty+bspTile <= c.ch.h {
+	if c.noisyCells == ^uint64(0) && tx+bspTile <= c.ch.w && ty+bspTile <= c.ch.h {
 		return
 	}
 	c.buildRectStats(tx, ty)
@@ -1338,12 +1259,6 @@ func (c *bspCoder) rectStats(p, index, x, y, w, h, cw, ch int) splitStats {
 	return blockSplitStats(j.src, j.smooth, c.ch.w, x, y, cw, ch)
 }
 
-// bspUseRectTable plans from the per-tile rectangle table.
-var bspUseRectTable = true
-
-// bspJointPlan chooses the tree and the chroma sharing together.
-var bspJointPlan = true
-
 // releasePlan returns the coder's plan and rectangle table to their pools.
 func (c *bspCoder) releasePlan() {
 	bspFreeMu.Lock()
@@ -1360,11 +1275,6 @@ func (c *bspCoder) releasePlan() {
 
 }
 
-// bspPlanPrune skips children that cannot beat the best option so far.
-var bspPlanPrune = true
-
-// bspTernary allows 1:2:1 splits of sides of at least bspTernMin.
-var bspTernary = true
 var bspTernMin = 8
 
 // bspTernThin also allows ternary splits of sides of 4 on blocks at least
@@ -1379,10 +1289,8 @@ func ternaryAllowed(w, h int, dir bool) bool {
 	if dir {
 		dim, other = h, w
 	}
-	if !bspTernary {
-		return false
-	}
-	return dim >= bspTernMin || bspTernThin > 0 && dim >= 4 && other >= bspTernThin*dim
+
+	return dim >= bspTernMin || dim >= 4 && other >= bspTernThin*dim
 }
 
 // ternaryParts returns the three parts (x, y, w, h) of a 1:2:1 split.
@@ -1394,10 +1302,6 @@ func ternaryParts(x, y, w, h int, dir bool) [3][4]int {
 	q := h / 4
 	return [3][4]int{{x, y, w, q}, {x, y + q, w, 2 * q}, {x, y + 3*q, w, q}}
 }
-
-// bspParallelPlan plans the tiles of a layer concurrently before coding;
-// coding stays sequential and uses the kept decisions.
-var bspParallelPlan = true
 
 // tilePlan stores only reachable decisions, in the same preorder in which
 // splitNode emits them. No rectangle-key lookup is needed while coding.
@@ -1451,14 +1355,14 @@ func (c *bspCoder) keepPlan(tx, ty int) tilePlan {
 		}
 		cw, ch := min(w, c.ch.w-x), min(h, c.ch.h-y)
 		split, dir, tern := nd.split, nd.dir, nd.tern
-		if bspJointPlan && inherited {
+		if inherited {
 			split, dir, tern = nd.splitL, nd.dirL, nd.ternL
 		}
 		if cw*ch <= 1 || !split {
 			return
 		}
-		kids := inherited || bspChromaInherit && len(c.joint) > 0 && nd.chere
-		if tern && c.ternOK(w, h, dir) {
+		kids := inherited || len(c.joint) > 0 && nd.chere
+		if tern && ternaryAllowed(w, h, dir) {
 			for i, r := range ternaryParts(x, y, w, h, dir) {
 				dd := depth + 2
 				if i == 1 {

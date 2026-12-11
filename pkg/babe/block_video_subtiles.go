@@ -81,7 +81,7 @@ func (d *BlockVideoDecoder) subOffset(p *videoPlanes, f *image.YCbCr, x0, y0, dx
 func (d *BlockVideoDecoder) subMotion(p *videoPlanes, f *image.YCbCr, x0, y0 int, self bool) (int, int, bool) {
 	best, bx, by := -1, 0, 0
 	try := func(dx, dy int) {
-		if absInt(dx) > BlockCopyReach || absInt(dy) > BlockCopyReach || self && dx == 0 && dy == 0 || !copyInside(x0, y0, x0+8, y0+8, dx*4, dy*4, d.w, d.h) {
+		if absInt(dx) > blockCopyReach || absInt(dy) > blockCopyReach || self && dx == 0 && dy == 0 || !copyInside(x0, y0, x0+8, y0+8, dx*4, dy*4, d.w, d.h) {
 			return
 		}
 		sum := 0
@@ -94,8 +94,8 @@ func (d *BlockVideoDecoder) subMotion(p *videoPlanes, f *image.YCbCr, x0, y0 int
 			best, bx, by = sum, dx, dy
 		}
 	}
-	for dy := -BlockCopyReach; dy <= BlockCopyReach; dy++ {
-		for dx := -BlockCopyReach; dx <= BlockCopyReach; dx++ {
+	for dy := -blockCopyReach; dy <= blockCopyReach; dy++ {
+		for dx := -blockCopyReach; dx <= blockCopyReach; dx++ {
 			try(dx, dy)
 		}
 	}
@@ -128,7 +128,7 @@ func (v *BlockVideoEncoder) refineSubtiles(frame *image.YCbCr, limit int, age []
 		for j := range 4 {
 			x, y := x0+(j%2)*8, y0+(j/2)*8
 			if d.subError(&v.source, frame, x, y, 0, 0, 0) <= l &&
-				(BlockVideoEdges <= 0 || d.subWorst(&v.source, frame, x, y) <= l*BlockVideoEdges/160) {
+				(d.subWorst(&v.source, frame, x, y) <= l*blockVideoEdges/160) {
 				sub[j].mode = tileKeep
 				useful = true
 				continue
@@ -152,9 +152,7 @@ func (v *BlockVideoEncoder) refineSubtiles(frame *image.YCbCr, limit int, age []
 						useful = true
 						break
 					}
-					if !BlockVideoOffsets {
-						continue
-					}
+
 					for n, shift := range [2][2]int{{dx, dy}, {0, 0}} {
 						if n == 0 && !ok {
 							continue
@@ -309,7 +307,7 @@ func (d *BlockVideoDecoder) applySubtiles(sub map[int]videoSubtiles, im *atlasPl
 	slot := 0
 	copyTile := func(x0, y0, x1, y1 int, t videoSubtile) error {
 		dx, dy, off, ref := int(t.shift[0]), int(t.shift[1]), int(t.off), int(t.ref)
-		if ref >= len(d.refs) || dx == 0 && dy == 0 && off == 0 && ref == 0 || absInt(dx) > 4*BlockCopyReach || absInt(dy) > 4*BlockCopyReach || off < -copyOffsetMax || off >= copyOffsetMax || off%2 != 0 || !copyInside(x0, y0, x1, y1, dx, dy, d.w, d.h) {
+		if ref >= len(d.refs) || dx == 0 && dy == 0 && off == 0 && ref == 0 || absInt(dx) > 4*blockCopyReach || absInt(dy) > 4*blockCopyReach || off < -copyOffsetMax || off >= copyOffsetMax || off%2 != 0 || !copyInside(x0, y0, x1, y1, dx, dy, d.w, d.h) {
 			return fmt.Errorf("block video: invalid subtile copy")
 		}
 		d.copyFrom(&d.refs[ref], x0, y0, x1, y1, dx, dy, off)

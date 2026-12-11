@@ -45,7 +45,6 @@ func TestBlockVideoSequences(t *testing.T) {
 		name                string
 		chat, noSub, ladder bool
 		hold, drop, q       int
-		palette             int // 0 none, 1 adaptive, 2 acknowledged
 		ratio               image.YCbCrSubsampleRatio
 		forceAt, resyncAt   int
 		resizeAt            int
@@ -55,10 +54,9 @@ func TestBlockVideoSequences(t *testing.T) {
 		{name: "q40", q: 40},
 		{name: "q5 chat", q: 5, chat: true},
 		{name: "ladder low", ladder: true, q: 0},
-		{name: "ladder mid", ladder: true, q: 40, palette: 1},
-		{name: "ladder chat", ladder: true, q: 2, chat: true, palette: 1},
+		{name: "ladder mid", ladder: true, q: 40},
+		{name: "ladder chat", ladder: true, q: 2, chat: true},
 		{name: "no subtiles hold drop", q: 30, noSub: true, hold: 40, drop: 2},
-		{name: "acknowledged palette", q: 20, palette: 2},
 		{name: "420 keys resync", q: 50, ratio: image.YCbCrSubsampleRatio420, forceAt: 5, resyncAt: 9},
 		{name: "resize", q: 35, resizeAt: 8},
 		{name: "rate", rate: true},
@@ -66,15 +64,7 @@ func TestBlockVideoSequences(t *testing.T) {
 		t.Run(s.name, func(t *testing.T) {
 			enc := NewBlockVideoEncoder(NewEncoder())
 			dec := NewBlockVideoDecoder(NewDecoder())
-			enc.Chat, enc.DisableSubtiles, enc.Hold, enc.Drop = s.chat, s.noSub, s.hold, s.drop
-			switch s.palette {
-			case 1:
-				enc.UseAdaptivePalette()
-				dec.UseAdaptivePalette()
-			case 2:
-				enc.UseAcknowledgedPalette()
-				dec.UseAcknowledgedPalette()
-			}
+			enc.Chat, enc.noSubtiles, enc.holdSet, enc.dropQ = s.chat, s.noSub, s.hold, s.drop
 			var rate *VideoRate
 			if s.rate {
 				rate = NewBlockVideoRate(4000)
@@ -116,14 +106,7 @@ func TestBlockVideoSequences(t *testing.T) {
 					continue
 				}
 				b = bytes.Clone(b)
-				if s.palette == 2 {
-					if ack, err := PaletteFrameAcknowledgement(b); err == nil && ack != nil {
-						if err := enc.AcknowledgePaletteFrame(ack); err != nil {
-							t.Fatalf("frame %d: ack: %v", f, err)
-						}
-					}
-				}
-				if f == 0 && !BlockVideoKeyframe(b) {
+				if f == 0 && b[0] != blockVideoKey && b[0] != blockVideoChatKey {
 					t.Fatal("first frame not a keyframe")
 				}
 				BlockVideoResyncSince(b)
@@ -141,7 +124,6 @@ func TestBlockVideoSequences(t *testing.T) {
 			if enc.FrameNumber() == 0 && !s.rate {
 				t.Fatal("no frames numbered")
 			}
-			enc.ResetPalette()
 		})
 	}
 }

@@ -1,7 +1,5 @@
 package babe
 
-import "math"
-
 import "errors"
 
 // Adaptive binary range coding for context-modelled streams. Each bit is coded
@@ -88,16 +86,6 @@ func (e *ctxEncoder) shift() {
 }
 
 func (e *ctxEncoder) encode(m *bitModel, bit uint32) {
-	if statsOn {
-		p := float64(m.p()) / 65536
-		if bit == 0 {
-			p = 1 - p
-		}
-		statsBits[statsCat] -= math.Log2(max(p, 1e-9))
-		if labelCellBits != nil && labelCurCell >= 0 {
-			labelCellBits[labelCurCell] -= math.Log2(max(p, 1e-9))
-		}
-	}
 	bound := (e.rng >> 16) * m.p()
 	if bit != 0 {
 		e.rng = bound
@@ -114,12 +102,6 @@ func (e *ctxEncoder) encode(m *bitModel, bit uint32) {
 
 // encodeDirect writes n equiprobable bits, most significant first.
 func (e *ctxEncoder) encodeDirect(v uint32, n int) {
-	if statsOn {
-		statsBits[statsCat] += float64(n)
-		if labelCellBits != nil && labelCurCell >= 0 {
-			labelCellBits[labelCurCell] += float64(n)
-		}
-	}
 	for i := n - 1; i >= 0; i-- {
 		e.rng >>= 1
 		if (v>>i)&1 == 0 {

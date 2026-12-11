@@ -2,14 +2,13 @@ package babe
 
 import "runtime"
 
-// Level palettes (BSP1 flag bit 7, experimental). Error-split channels with
+// Level palettes (BSP1 flag bit 7). Error-split channels with
 // a coarse step place their levels where the image's values are: each level
 // k sits at k·step plus an offset of o·step/16, o in [-8, 7], fitted by
 // k-means on the channel's histogram. The offsets follow the header, 4 bits
 // each, per palette channel padded to whole bytes.
 
 var (
-	bspPalette        = true
 	bspPaletteMinStep = 16 // smaller steps keep the uniform levels
 )
 

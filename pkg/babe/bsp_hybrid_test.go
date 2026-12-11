@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// Compare the packed layout with the previous streams, using exactly the
-// same cells and quantization. Include partial edge tiles and multiple groups.
-func TestHybridCompactPreservesPixels(t *testing.T) {
+// The layer decodes to the encoder's pixels and cells, serial or parallel,
+// with partial edge tiles and several groups.
+func TestHybridLayerRoundTrip(t *testing.T) {
 	rng := rand.New(rand.NewSource(41))
 	for _, dims := range [][2]int{{8, 8}, {137, 131}, {1024, 1080}} {
 		w, h := dims[0], dims[1]
@@ -30,42 +30,30 @@ func TestHybridCompactPreservesPixels(t *testing.T) {
 		if w > 200 {
 			qs = []int{50}
 		}
+		recs := func() [][]byte { return [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)} }
 		for _, q := range qs {
-			for _, half := range []bool{false, true} {
-				for _, flat := range []bool{false, true} {
-					recs := func() [][]byte { return [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)} }
-					old, modern := recs(), recs()
-					legacy := encodeHybridLayer(masks, planes, old, w, h, q, 0, half, flat, false, false, [2]int{}, false)
-					data := encodeHybridLayer(masks, planes, modern, w, h, q, 0, half, flat, true, false, [2]int{}, true)
-					for k := range old {
-						if !bytes.Equal(old[k], modern[k]) {
-							t.Fatalf("%v q%d half%v flat%v plane%d: encoder pixels changed", dims, q, half, flat, k)
-						}
-					}
-					original := bytes.Clone(data)
-					for _, stream := range [][]byte{legacy, data} {
-						for _, parallel := range []bool{false, true} {
-							decoded := recs()
-							got, err := decodeHybridLayer(stream, decoded, w, h, parallel)
-							if err != nil {
-								t.Fatalf("%v q%d: %v", dims, q, err)
-							}
-							for i := range masks {
-								if masks[i] != got[i] {
-									t.Fatal("cell map changed")
-								}
-							}
-							for k := range old {
-								if !bytes.Equal(old[k], decoded[k]) {
-									t.Fatalf("%v q%d half%v flat%v plane%d: decoder pixels changed", dims, q, half, flat, k)
-								}
-							}
-						}
-					}
-					if !bytes.Equal(data, original) {
-						t.Fatal("decoder modified its input")
+			enc := recs()
+			data := encodeHybridLayer(masks, planes, enc, w, h, q, true)
+			original := bytes.Clone(data)
+			for _, parallel := range []bool{false, true} {
+				decoded := recs()
+				got, err := decodeHybridLayer(data, decoded, w, h, parallel)
+				if err != nil {
+					t.Fatalf("%v q%d: %v", dims, q, err)
+				}
+				for i := range masks {
+					if masks[i] != got[i] {
+						t.Fatal("cell map changed")
 					}
 				}
+				for k := range enc {
+					if !bytes.Equal(enc[k], decoded[k]) {
+						t.Fatalf("%v q%d plane%d: decoder pixels differ", dims, q, k)
+					}
+				}
+			}
+			if !bytes.Equal(data, original) {
+				t.Fatal("decoder modified its input")
 			}
 		}
 	}
@@ -109,7 +97,7 @@ func TestHybridTruncatedLayer(t *testing.T) {
 	src := make([]byte, w*h)
 	rand.New(rand.NewSource(3)).Read(src)
 	masks := []uint64{3 | 3<<8}
-	data := encodeHybridLayer(masks, [][]byte{src, src, src}, [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}, w, h, 50, 0, true, true, true, false, [2]int{}, false)
+	data := encodeHybridLayer(masks, [][]byte{src, src, src}, [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}, w, h, 50, false)
 	for n := 0; n < len(data); n++ {
 		if _, err := decodeHybridLayer(data[:n], [][]byte{make([]byte, w*h), make([]byte, w*h), make([]byte, w*h)}, w, h, false); err == nil {
 			t.Fatalf("accepted %d of %d bytes", n, len(data))

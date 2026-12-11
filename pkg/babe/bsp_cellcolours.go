@@ -337,13 +337,9 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 			}
 		}
 	}
-	defer func() { labelCurCell = -1 }()
 	m := newCCModels()
 	if priors {
 		m.setPriors()
-	}
-	if enc && ccTrain != nil {
-		defer ccTrain.add(m)
 	}
 	var cache [1 << ccCacheBits]uint32
 	var cacheOK [1 << ccCacheBits]bool
@@ -384,9 +380,6 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 	for i := 0; i < len(pos); i++ {
 		o := pos[i]
 		x, y := int(o)%w, int(o)/w
-		if labelCellBits != nil {
-			labelCurCell = (y>>3)*((w+7)>>3) + x>>3
-		}
 		// Run mode: where the left, top and top-left colours agree, how
 		// many pixels on along the row are that colour (within tol).
 		if left == 0 && cs.in(x-1, y) && cs.in(x, y-1) && cs.in(x-1, y-1) {
@@ -408,7 +401,6 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 			// Only beside a long run above: between letters a length
 			// costs more than a flag a pixel.
 			if ra >= ccRunMin {
-				statKind(statCCRun)
 				r := 0
 				if enc {
 					for i+r < len(pos) && x+r < w && int(pos[i+r]) == int(o)+r && cs.nearAt(cs.tc(int(pos[i+r])), l, int(pos[i+r])) {
@@ -495,7 +487,6 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 			if bestL > 0 {
 				v = 1
 			}
-			statKind(statCCRef)
 			v = s.bit(&m.lz[wasMatch*4+lc], v)
 			wasMatch = int(v)
 			if v == 1 {
@@ -562,7 +553,6 @@ func ccCode(s *symCoder, masks []uint64, tgt, out [][]byte, w, h int, tol [3]int
 // returns it as reconstructed.
 func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, recent *[ccRecent][3]byte, nRecent int, cache *[1 << ccCacheBits]uint32, cacheOK *[1 << ccCacheBits]bool, lastHit *int, prev [3]byte) [3]byte {
 	enc := s.e != nil
-	statKind(statCCCand)
 	var nb [4][3]byte
 	var ok [4]bool
 	for k, d := range [4][2]int{{-1, 0}, {0, -1}, {1, -1}, {-1, -1}} {
@@ -822,7 +812,6 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 			}
 		}
 	}
-	statKind(statCCCache)
 	if s.bit(hm, hitV) == 1 {
 		*lastHit = 1
 		node := 1
@@ -834,7 +823,6 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 		return ccColour(cache[node-1<<ccCacheBits])
 	}
 	*lastHit = 0
-	statKind(statCCLit)
 	var o [3]byte
 	yz, r0 := 0, 0
 	for i := 0; i < n; i++ {
@@ -924,8 +912,7 @@ func encodeCellColours(masks []uint64, src, recs [][]byte, w, h int, tolY, tolC 
 		tol = [3]int{tolY, tolY, tolY}
 	}
 	cellMap := encodeCellFlags(masks, w, h)
-	statKind(statGlyphVal)
-	priors := ccUsePriors && len(ccPriors) > 0
+	priors := len(ccPriors) > 0
 	nb := ccBands(w, h)
 	bands := make([][]byte, nb)
 	runParallel(nb, parallel, func(b int) {
@@ -939,10 +926,8 @@ func encodeCellColours(masks []uint64, src, recs [][]byte, w, h int, tolY, tolC 
 	// the bands start from the trained models (ccPriors).
 	out := []byte{byte(tolY), byte(len(recs) | int(b2u(rgb))<<4 | int(b2u(border))<<5 | int(b2u(lossless))<<6 | int(b2u(priors))<<7), 64, byte(tolC)}
 	out = appendUvarintBytes(out, cellMap)
-	statPart("cell map", len(cellMap))
 	for _, b := range bands {
 		out = appendUvarintBytes(out, b)
-		statPart("cell colours", len(b))
 	}
 	return out
 }

@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
-	"math/bits"
 )
 
 // The chat mode of block video (BlockVideoEncoder.Chat; the user's idea,
@@ -33,10 +32,6 @@ import (
 // chatColour is a colour of the chat mode: Y (as drawn), Cb and Cr's 5-bit
 // codes.
 type chatColour struct{ y, cb, cr byte }
-
-func (c chatColour) key(step byte) pkey {
-	return pkey{uint64(step)<<24 | uint64(c.y)<<16 | uint64(c.cb)<<8 | uint64(c.cr)}
-}
 
 func chatC5(v int) byte   { return byte(min(31, (v+4)>>3)) }
 func chatC8(c5 byte) byte { return c5 << 3 } // 128 stays 128: grey stays grey
@@ -182,10 +177,10 @@ func (s *signedModel) decode(d *ctxDecoder) int {
 	return a + 1
 }
 
-// BlockChatShared: a two-tone block of the chat mode with a side up to
+// blockChatShared: a two-tone block of the chat mode with a side up to
 // this has one Cb, Cr for its two tones (the whole block's), its second
 // colour only a Y (0: none).
-var BlockChatShared = 4
+var blockChatShared = 4
 
 // chatRoles are the colours' roles of blocks (side, two-tone): 0 a
 // block's first, 1 its second, 2 a shared block's second.
@@ -195,7 +190,7 @@ func chatRoles(n int, block func(int) (int, bool)) []byte {
 		side, two := block(i)
 		roles = append(roles, 0)
 		if two {
-			roles = append(roles, 1+byte(b2u(side <= BlockChatShared)))
+			roles = append(roles, 1+byte(b2u(side <= blockChatShared)))
 		}
 	}
 	return roles
@@ -270,24 +265,14 @@ func chatIn(cs []chatColour, c chatColour) bool {
 	return false
 }
 
-// chatWidth is a palette's index width.
-func chatWidth(t *palTab) int {
-	if t == nil || len(t.keys) < 2 {
-		return 0
-	}
-	return bits.Len(uint(len(t.keys) - 1))
-}
-
-// encodeChatColours codes the colours (cols) of a picture by the palette t
-// (nil: none).
+// encodeChatColours codes the colours (cols) of a picture.
 // m: the models (carried from picture to picture by video; nil: new);
 // above, left: each colour's neighbours' (chatNear).
-func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m *chatModels, above, left []int32) []byte {
+func encodeChatColours(cols []chatColour, roles []byte, step byte, m *chatModels, above, left []int32) []byte {
 	e := newCtxEncoder(make([]byte, 0, len(cols)))
 	if m == nil {
 		m = newChatModels()
 	}
-	w := chatWidth(t)
 	prev := [2]chatColour{{128, 16, 16}, {128, 16, 16}}
 	st := max(1, int(step))
 	for i, c := range cols {
@@ -300,7 +285,6 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 				pr = cols[above[i]]
 			}
 			prev[1] = c
-			statKind(statChatY)
 			m.sharedY.encode(e, (int(c.y)-int(pr.y))/st)
 			continue
 		}
@@ -308,7 +292,6 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 		prev[r] = c
 		s := i > 0 && c == cols[i-1]
 		if i > 0 {
-			statKind(statChatSame)
 			e.encode(&m.same[b2u(i > 1 && cols[i-1] == cols[i-2])], b2u(s))
 		}
 		if s {
@@ -327,7 +310,6 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 				continue
 			}
 			hit = c == cols[j]
-			statKind(statChatNear)
 			e.encode(&m.near[k][r], b2u(hit))
 			if hit {
 				break
@@ -340,42 +322,19 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, t *palTab, m 
 		if above[i] >= 0 {
 			prevOf = cols[above[i]] // the difference from the block above's
 		}
-		if t != nil && len(t.keys) > 0 {
-			idx, ok := t.idx[c.key(step)]
-			if dy := int(c.y) - int(prevOf.y); ok && dy%st == 0 {
-				// In the palette: its index or the differences, whichever
-				// costs less by the models now (the decoder reads either).
-				pc := bitCost(&m.inPal[m.lastHit], 1) + treeCost(&m.hi, idx>>8, max(0, w-8)) + treeCost(&m.lo, idx&255, min(w, 8))
-				dc := bitCost(&m.inPal[m.lastHit], 0) + m.diff[r][0].cost(dy/st) +
-					m.diff[r][1].cost(int(c.cb)-int(prevOf.cb)) + m.diff[r][2].cost(int(c.cr)-int(prevOf.cr))
-				ok = pc <= dc
-			}
-			statKind(statChatPal)
-			e.encode(&m.inPal[m.lastHit], b2u(ok))
-			m.lastHit = int(b2u(ok))
-			if ok {
-				encodeTree(e, &m.hi, idx>>8, max(0, w-8))
-				encodeTree(e, &m.lo, idx&255, min(w, 8))
-				continue
-			}
-		}
-		statKind(statChatY)
 		m.diff[r][0].encode(e, (int(c.y)-int(prevOf.y))/st)
-		statKind(statChatC)
 		m.diff[r][1].encode(e, int(c.cb)-int(prevOf.cb))
 		m.diff[r][2].encode(e, int(c.cr)-int(prevOf.cr))
 	}
-	statKind(statOther)
 	return e.finishShort()
 }
 
 // decodeChatColours decodes n colours coded by encodeChatColours.
-func decodeChatColours(src []byte, roles []byte, step byte, t *palTab, m *chatModels, above, left []int32) ([]chatColour, error) {
+func decodeChatColours(src []byte, roles []byte, step byte, m *chatModels, above, left []int32) ([]chatColour, error) {
 	d := newCtxDecoder(src)
 	if m == nil {
 		m = newChatModels()
 	}
-	w := chatWidth(t)
 	n := len(roles)
 	cols := make([]chatColour, n)
 	prev := [2]chatColour{{128, 16, 16}, {128, 16, 16}}
@@ -427,20 +386,6 @@ func decodeChatColours(src []byte, roles []byte, step byte, t *palTab, m *chatMo
 		if above[i] >= 0 && above[i] < int32(i) {
 			prevOf = cols[above[i]]
 		}
-		if t != nil && len(t.keys) > 0 {
-			ok := d.decode(&m.inPal[m.lastHit])
-			m.lastHit = int(ok)
-			if ok == 1 {
-				idx := int(decodeTree(d, &m.hi, max(0, w-8)))<<8 | int(decodeTree(d, &m.lo, min(w, 8)))
-				if idx >= len(t.keys) {
-					return nil, fmt.Errorf("block video: a colour index out of range")
-				}
-				k := t.keys[idx][0]
-				cols[i] = chatColour{byte(k >> 16), byte(k >> 8), byte(k)}
-				prev[r] = cols[i]
-				continue
-			}
-		}
 		y := int(prevOf.y) + m.diff[r][0].decode(d)*st
 		cb := int(prevOf.cb) + m.diff[r][1].decode(d)
 		cr := int(prevOf.cr) + m.diff[r][2].decode(d)
@@ -490,7 +435,7 @@ func chatColours(img *image.YCbCr, cells []CellAt, quartered bool, step int) []c
 			continue
 		}
 		f, b := mean(s1, n1), mean(s0, n0)
-		if c.Side <= BlockChatShared {
+		if c.Side <= blockChatShared {
 			// One Cb, Cr for both tones: the whole block's.
 			all := mean([3]int{s0[0] + s1[0], s0[1] + s1[1], s0[2] + s1[2]}, n0+n1)
 			f.cb, f.cr, b.cb, b.cr = all.cb, all.cr, all.cb, all.cr
@@ -504,7 +449,6 @@ func chatColours(img *image.YCbCr, cells []CellAt, quartered bool, step int) []c
 // palette, and what the decoding finds: the cells and their colours.
 type chatState struct {
 	part   []byte
-	ap     *AdaptivePalette
 	models *chatModels // the colours' models (the decoder's, carried)
 	cells  []CellAt
 	cols   []chatColour
@@ -527,16 +471,12 @@ func (st *chatState) chatLuma(cs *channelStreams, l palLayout) error {
 		return err
 	}
 	roles := chatRoles(len(blocks), func(i int) (int, bool) { return int(blocks[i].side), blocks[i].two })
-	var t *palTab
-	if st.ap != nil {
-		t = &st.ap.tab[0][pkColour]
-	}
 	cb := make([]chatBlock, len(blocks))
 	for i, b := range blocks {
 		cb[i] = chatBlock{int(b.x), int(b.y), int(b.side), b.two}
 	}
 	above, left := chatNear(cb)
-	if st.cols, err = decodeChatColours(st.part[1+k:1+k+int(n)], roles, step, t, st.models, above, left); err != nil {
+	if st.cols, err = decodeChatColours(st.part[1+k:1+k+int(n)], roles, step, st.models, above, left); err != nil {
 		return err
 	}
 	var fg, bg []byte
@@ -554,11 +494,6 @@ func (st *chatState) chatLuma(cs *channelStreams, l palLayout) error {
 	}
 	if cs.bg, err = newDeltaStream(palDeltas(bg), len(bg)); err != nil {
 		return err
-	}
-	if st.ap != nil {
-		for _, c := range st.cols {
-			st.ap.learn[0][pkColour] = append(st.ap.learn[0][pkColour], c.key(step))
-		}
 	}
 	return nil
 }
@@ -666,10 +601,6 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 	quartered := b[4]>>4 == 4 && b[4]&15 == 8
 	step := byte(e.ch[chY].quantStep) // the luma's as coded
 	cols := chatColours(img, e.ch[chY].cells, quartered, int(step))
-	var t *palTab
-	if e.Palette != nil {
-		t = &e.Palette.tab[0][pkColour]
-	}
 	cells := e.ch[chY].cells
 	roles := chatRoles(len(cells), func(i int) (int, bool) { return cells[i].Side, cells[i].Mask != 0 })
 	if v.chatModels == nil {
@@ -680,12 +611,8 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 		cb[i] = chatBlock{c.X, c.Y, c.Side, c.Mask != 0}
 	}
 	above, left := chatNear(cb)
-	coded := encodeChatColours(cols, roles, step, t, v.chatModels, above, left)
+	coded := encodeChatColours(cols, roles, step, v.chatModels, above, left)
 	part := binary.AppendUvarint([]byte{step}, uint64(len(coded)))
-	if BlockPartStats != nil {
-		BlockPartStats.ChatLuma += len(b)
-		BlockPartStats.ChatColour += len(part) + len(coded)
-	}
 	return b, append(part, coded...), nil
 }
 
@@ -704,7 +631,7 @@ func (d *Decoder) decodeChat(luma, colour []byte) (*image.RGBA, error) {
 	if d.chatModels == nil {
 		d.chatModels = newChatModels()
 	}
-	d.chat = &chatState{part: colour, ap: d.Palette, models: d.chatModels}
+	d.chat = &chatState{part: colour, models: d.chatModels}
 	defer func() { d.chat = nil }()
 	return d.Decode(luma, false)
 }

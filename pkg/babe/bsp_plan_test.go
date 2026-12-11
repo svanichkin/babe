@@ -92,23 +92,3 @@ func TestBSPRejectsRetiredFlags(t *testing.T) {
 		}
 	}
 }
-
-func TestBSPEnhancedSplitDoesNotChangeLossless(t *testing.T) {
-	img := splitTestImage(33, 17)
-	e := NewEncoder()
-	e.Mode = ModeSplit
-	modern, err := e.Encode(img, 100, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	modern = bytes.Clone(modern)
-	e.LegacySplit = true
-	legacy, err := e.Encode(img, 100, false)
-	if err != nil || !bytes.Equal(modern, legacy) {
-		t.Fatalf("lossless bitstream changed: %v", err)
-	}
-	out, err := NewDecoder().Decode(modern, false)
-	if err != nil || !bytes.Equal(out.Pix, img.Pix) {
-		t.Fatalf("lossless pixels changed: %v", err)
-	}
-}

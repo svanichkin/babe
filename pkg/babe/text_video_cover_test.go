@@ -60,7 +60,6 @@ func TestTextVideoSettings(t *testing.T) {
 			e.SetRefs(s.refs)
 			e.SetShapeHold(s.hold)
 			e.SetSkipEmpty(s.skip)
-			e.SetHoldDebug(false)
 			d := NewTextVideoDecoder()
 			for f := 0; f < 14; f++ {
 				c, r := cols, rows

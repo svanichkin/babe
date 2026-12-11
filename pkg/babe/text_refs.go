@@ -87,17 +87,6 @@ type encoderRefs struct {
 	acked   atomic.Int64 // Acknowledged: a frame to code against if kept, -1 none
 }
 
-// showsSame reports whether the receiver already shows these cells: an
-// empty change frame is skipped only then. Coded against an older frame
-// (RecoverFrom), the last frame sent may differ from it.
-func (r *encoderRefs) showsSame(glyphs, fg, bg []byte) bool {
-	if !r.on || !r.any || r.last == r.sent {
-		return true
-	}
-	f := r.frames.at(r.sent)
-	return f != nil && string(f.glyphs) == string(glyphs) && string(f.fg) == string(fg) && string(f.bg) == string(bg)
-}
-
 // SetRefs makes frames carry numbers and references (frame types 4-7), so
 // a peer that lost one asks to recover from a frame it holds (RecoverFrom)
 // instead of for a keyframe. Both sides must support it.
@@ -173,4 +162,15 @@ func (d *TextVideoDecoder) rewindLocked(id uint16, cols, rows int) bool {
 	d.lastPalette = append(d.lastPalette[:0], r.palette...)
 	r.model(&d.rc)
 	return true
+}
+
+// showsSame reports whether the receiver already shows these cells: an
+// empty change frame is skipped only then. Coded against an older frame
+// (RecoverFrom), the last frame sent may differ from it.
+func (r *encoderRefs) showsSame(glyphs, fg, bg []byte) bool {
+	if !r.on || !r.any || r.last == r.sent {
+		return true
+	}
+	f := r.frames.at(r.sent)
+	return f != nil && string(f.glyphs) == string(glyphs) && string(f.fg) == string(fg) && string(f.bg) == string(bg)
 }

@@ -4,7 +4,7 @@
 # as a camera's 4:2:0 frame; bytes, luma PSNR and SSIM, times of RUNS
 # rounds, default 1: the times here are not the ABAB measure), then the
 # codecs side by side at the same bits a pixel (rdsum.py; W x H the frames'
-# size; FLAGS: more of laddercurves' flags, as -codecs or -cblur). Size and
+# size; FLAGS: more of laddercurves' flags, as -codecs). Size and
 # quality do not depend on the load; ask before running all the same (it is
 # a codec comparison).
 set -e

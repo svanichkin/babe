@@ -42,7 +42,7 @@ type ffCodec struct {
 	opts         func(q int) []string
 }
 
-// ffCodecs are BabeCam's (cmd/babecam/video.go), held to one thread.
+// ffCodecs are BabeCam's, held to one thread.
 func ffCodecs() []ffCodec {
 	crf := func(q, hi int) string { return fmt.Sprint(int(math.Round(float64(hi) * float64(100-q) / 100))) }
 	g := fmt.Sprint(gop)
@@ -150,7 +150,7 @@ type split struct {
 	y   []byte
 }
 
-// splitCoders are BabeCam's split coders (cmd/babecam/codecs.go).
+// splitCoders are BabeCam's split coders.
 func splitCoders() (*babe.Encoder, *babe.Decoder) {
 	e, d := babe.NewEncoder(), babe.NewDecoder()
 	e.Mode = babe.ModeSplit
@@ -189,10 +189,7 @@ type block struct {
 
 func blockVideo() session {
 	e := babe.NewEncoder()
-	e.BlockPalette = true
 	ve, vd := babe.NewBlockVideoEncoder(e), babe.NewBlockVideoDecoder(babe.NewDecoder())
-	ve.UseAcknowledgedPalette()
-	vd.UseAcknowledgedPalette()
 	ve.Chat = true
 	return &block{ve, vd}
 }
@@ -205,15 +202,12 @@ func (b *block) decode(pk []byte) error {
 	if pk == nil {
 		return nil
 	}
-	if err := b.dec.Decode(pk); err != nil {
-		return err
-	}
-	return b.enc.AcknowledgePaletteFrame(pk)
+	return b.dec.Decode(pk)
 }
 
 func (b *block) luma() []byte { return luma(b.dec.Picture()) }
 
-// text is Babe text video as BabeCam's "Text (видео)" (cmd/babecam/codecs.go):
+// text is Babe text video as BabeCam's "Text (видео)":
 // the grid by the quality, the cell hold at 13, a frame with no changed cell
 // not sent but one at least every 200 ms (6 frames at 30 a second).
 type text struct {

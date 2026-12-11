@@ -8,7 +8,7 @@ import (
 	"image"
 )
 
-// Video with the split coder (error-split BSP1, experimental). A keyframe
+// Video with the split coder (error-split BSP1). A keyframe
 // is a picture alone; every other frame is coded against a frame before as
 // the decoder shows it (its planes, Decoder.DecodePlanes): each block of the
 // error-split tree may copy that reference instead of being coded (a bit
@@ -246,7 +246,7 @@ type SplitVideoEncoder struct {
 	lastQ         int
 	// NoRefresh: no refresh after a motion (a comparison).
 	NoRefresh bool
-	// The refresh after a motion (SplitVideoRefreshBelow): the camera's
+	// The refresh after a motion (splitVideoRefreshBelow): the camera's
 	// luma before; each 64 x 64 tile's frames standing still, moved since
 	// its last refresh; the copy-only mask of a refresh.
 	camY         []byte
@@ -262,30 +262,30 @@ type SplitVideoEncoder struct {
 // LastRefresh says whether the frame Encode returned last was a refresh.
 func (v *SplitVideoEncoder) LastRefresh() bool { return v.lastRefresh }
 
-// SplitVideoRefreshBelow, SplitVideoRefreshBoost, SplitVideoStill: below
+// splitVideoRefreshBelow, splitVideoRefreshBoost, splitVideoStill: below
 // this quality, once a motion stops (no tile moving), the tiles that moved
-// and have stood still SplitVideoStill frames are coded again in one frame
-// at the quality raised by SplitVideoRefreshBoost at q0 (falling to none at
-// SplitVideoRefreshBelow), the other tiles copied whole; once, until they
+// and have stood still splitVideoStill frames are coded again in one frame
+// at the quality raised by splitVideoRefreshBoost at q0 (falling to none at
+// splitVideoRefreshBelow), the other tiles copied whole; once, until they
 // move again (as block video's refresh).
 var (
-	SplitVideoRefreshBelow = 50
-	SplitVideoRefreshBoost = 30
-	SplitVideoStill        = 3
+	splitVideoRefreshBelow = 50
+	splitVideoRefreshBoost = 30
+	splitVideoStill        = 3
 )
 
-// SplitVideoOldFrom: a frame against an older one than the last (a lossy path)
+// splitVideoOldFrom: a frame against an older one than the last (a lossy path)
 // is coded at this quality at least: below it the old frame's copies were
 // cheaper than the change, frames of the past among the new.
-var SplitVideoOldFrom = 10
+var splitVideoOldFrom = 10
 
-// SplitVideoRefreshEvery: while something moves a refresh comes at most once in
+// splitVideoRefreshEvery: while something moves a refresh comes at most once in
 // this many frames (the moving tiles stand a frame).
-// SplitVideoRefreshFrom: a tile whose every 16 x 16 is this near the camera (a
+// splitVideoRefreshFrom: a tile whose every 16 x 16 is this near the camera (a
 // pixel's |dY| + |dCb| + |dCr|) or nearer is not refreshed.
 var (
-	SplitVideoRefreshEvery = 12
-	SplitVideoRefreshFrom  = 8
+	splitVideoRefreshEvery = 12
+	splitVideoRefreshFrom  = 8
 )
 
 // near reports whether the 64 x 64 tile t is shown near enough the camera's.
@@ -296,7 +296,7 @@ func (v *SplitVideoEncoder) near(frame *image.YCbCr, shown *[3][]byte, t int) bo
 	for y := y0; y < min(h, y0+bspTile); y += splitStill16 {
 		for x := x0; x < min(w, x0+bspTile); x += splitStill16 {
 			x1, y1 := min(w, x+splitStill16), min(h, y+splitStill16)
-			if splitDiff(frame, shown, w, x, y, x1, y1) > SplitVideoRefreshFrom*(x1-x)*(y1-y) {
+			if splitDiff(frame, shown, w, x, y, x1, y1) > splitVideoRefreshFrom*(x1-x)*(y1-y) {
 				return false
 			}
 		}
@@ -304,13 +304,13 @@ func (v *SplitVideoEncoder) near(frame *image.YCbCr, shown *[3][]byte, t int) bo
 	return true
 }
 
-// SplitVideoMoveRun: a tile is refreshed after it has moved this many
+// splitVideoMoveRun: a tile is refreshed after it has moved this many
 // frames in a row.
-var SplitVideoMoveRun = 3
+var splitVideoMoveRun = 3
 
-// SplitVideoMoveMean: a tile moves when one of its 8 x 8s' luma differs
+// splitVideoMoveMean: a tile moves when one of its 8 x 8s' luma differs
 // from the camera's frame before by more than this a pixel on average.
-var SplitVideoMoveMean = 4
+var splitVideoMoveMean = 4
 
 // motion marks the tiles moving since the camera's frame before (their
 // still count 0, rough), counts the others' frames still, keeps the frame's
@@ -346,7 +346,7 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 						}
 					}
 				}
-				moving = sum > SplitVideoMoveMean*(ex-bx)*(ey-by)
+				moving = sum > splitVideoMoveMean*(ex-bx)*(ey-by)
 			}
 		}
 		if moving {
@@ -354,9 +354,9 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 			if v.run[t] < 1<<15 {
 				v.run[t]++
 			}
-			// Rough once it has moved SplitVideoMoveRun frames in a row (a
+			// Rough once it has moved splitVideoMoveRun frames in a row (a
 			// small stir of a still person refreshes nothing).
-			v.rough[t] = v.rough[t] || int(v.run[t]) >= SplitVideoMoveRun
+			v.rough[t] = v.rough[t] || int(v.run[t]) >= splitVideoMoveRun
 		} else {
 			v.run[t] = 0
 			if v.still[t] < 1<<15 {
@@ -370,18 +370,18 @@ func (v *SplitVideoEncoder) motion(frame *image.YCbCr) bool {
 	return any
 }
 
-// SplitVideoHalfFrom: the copies are shifted by quarter pixels from this quality
+// splitVideoHalfFrom: the copies are shifted by quarter pixels from this quality
 // up (bsp_halfpel.go).
-var SplitVideoHalfFrom = 30
+var splitVideoHalfFrom = 30
 
 // NewSplitVideoEncoder codes with enc, the reference drawn by dec.
 //
-// Video draws its chroma unblurred (Decoder.ChromaBlur -1, on dec here and
+// Video draws its chroma unblurred (Decoder.noChromaBlur, on dec here and
 // on NewSplitVideoDecoder's): the blur works below q30 only, and there gave
 // nothing to the eye (Johnny q10 / q15 / q20 42 -> 43, 49, 62 -> 63 B a
 // frame, the luma within 0.04 dB, the chroma within 0.03; 2026-12-02).
 func NewSplitVideoEncoder(enc *Encoder, dec *Decoder) *SplitVideoEncoder {
-	dec.ChromaBlur = -1
+	dec.noChromaBlur = true
 	enc.splitVideo = true
 	return &SplitVideoEncoder{Enc: enc, Dec: dec}
 }
@@ -435,21 +435,21 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	v.against = v.against[:0]
 	key := !ok || v.forceKey || v.KeyEvery > 0 && v.n%v.KeyEvery == 0
 	v.forceKey = false
-	// A refresh once a motion stops (SplitVideoRefreshBelow): the rough
+	// A refresh once a motion stops (splitVideoRefreshBelow): the rough
 	// tiles standing still long enough coded at a raised quality, the
 	// others copied whole.
 	moving := v.motion(frame)
 	eq, refresh := q, false
 	if !key && refID != v.prev {
-		eq = max(eq, SplitVideoOldFrom)
+		eq = max(eq, splitVideoOldFrom)
 	}
 	v.sinceRefresh++
 	// Against an older frame (a lossy path) none: what it copies would be that
 	// frame's, a frame of the past among the new.
-	if !key && refID == v.prev && !v.NoRefresh && q < SplitVideoRefreshBelow && (!moving || v.sinceRefresh >= SplitVideoRefreshEvery) {
+	if !key && refID == v.prev && !v.NoRefresh && q < splitVideoRefreshBelow && (!moving || v.sinceRefresh >= splitVideoRefreshEvery) {
 		for t, r := range v.rough {
 			v.mask[t] = true
-			if !r || int(v.still[t]) < SplitVideoStill {
+			if !r || int(v.still[t]) < splitVideoStill {
 				continue
 			}
 			if v.near(frame, &ref, t) {
@@ -459,7 +459,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 			v.mask[t], refresh = false, true
 		}
 		if refresh {
-			eq = min(99, q+SplitVideoRefreshBoost*(SplitVideoRefreshBelow-q)/SplitVideoRefreshBelow)
+			eq = min(99, q+splitVideoRefreshBoost*(splitVideoRefreshBelow-q)/splitVideoRefreshBelow)
 		}
 	}
 	if key {
@@ -478,7 +478,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 			} else {
 				v.calm.quiet++
 			}
-			wait := !v.calm.moving && SplitVideoQuiet > 1 && v.calm.quiet%SplitVideoQuiet != 0
+			wait := !v.calm.moving && v.calm.quiet%splitVideoQuiet != 0
 			if !refresh {
 				if refID == v.prev && (!changed || wait) {
 					v.calm.keep(frame)
@@ -501,7 +501,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		stands = v.mask
 	}
 	v.Enc.CopyOnly = stands
-	half := !key && q >= SplitVideoHalfFrom
+	half := !key && q >= splitVideoHalfFrom
 	v.Enc.refHalf, v.Dec.refHalf = half, half
 	b, err := v.Enc.Encode(frame, eq, false)
 	v.Enc.Ref, v.Enc.CopyOnly, v.Enc.refHalf = [3][]byte{}, nil, false
@@ -700,7 +700,7 @@ type SplitVideoDecoder struct {
 // NewSplitVideoDecoder is split video's decoder (its chroma unblurred, as
 // NewSplitVideoEncoder's).
 func NewSplitVideoDecoder(dec *Decoder) *SplitVideoDecoder {
-	dec.ChromaBlur = -1
+	dec.noChromaBlur = true
 	return &SplitVideoDecoder{Dec: dec}
 }
 

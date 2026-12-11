@@ -5,7 +5,7 @@ import (
 	"math/bits"
 )
 
-// Textured leaves (BTC, experimental; Encoder.BTCLeaves). A textured block
+// Textured leaves (BTC; Encoder.BTCLeaves). A textured block
 // would need many small smooth leaves; as one leaf it can instead carry a
 // two-tone texture, as block truncation coding does, but stored small: a mask
 // of cells of 2 x 2 pixels (or, with Encoder.BTCFine, also single pixels),
@@ -355,7 +355,6 @@ func (c *bspCoder) btcBlurFit(x, y, w, h int, v byte, k int, mask texMask, st fl
 // is textured (want, encoder), its cell size, contrast and mask, and draws
 // it; it reports whether the leaf is textured.
 func (c *bspCoder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
-	statKind(statTexture)
 	var f btcFit
 	if c.sc.e != nil && want {
 		f, _, want = c.btcBest(x, y, w, h, v, math.Inf(1), c.splitT*c.splitRate, false)
@@ -364,7 +363,6 @@ func (c *bspCoder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
 	if c.sc.bit(&c.m.btcLeaf[btcCtx(w*h)], flag) == 0 {
 		return false, nil
 	}
-	statKind(statTexHead)
 	// The cell side: 1 or 2 pixels.
 	k := int(c.sc.bit(&c.m.btcShift[0], uint32(f.k)))
 	gx, gy, ok := btcGrid(w, h, k)
@@ -375,7 +373,6 @@ func (c *bspCoder) btcLeaf(x, y, w, h int, v byte, want bool) (bool, error) {
 	if dq > 255 {
 		return false, errCtxStream
 	}
-	statKind(statTexMask)
 	var mask texMask
 	s := 1 << k
 	// out is a cell outside the mask at cell coordinates (i, j): from the
@@ -577,21 +574,3 @@ func drawTexture(rec []byte, W int, t bspTex) {
 
 // minSideBits codes the least block side.
 const minSideBits = 3
-
-// minSideCode is the code of a least block side: 0 none, k for 1<<k (2 to
-// 32; others round down).
-func minSideCode(side int) uint32 {
-	k := uint32(0)
-	for k < 5 && 2<<k <= side {
-		k++
-	}
-	return k
-}
-
-// minSideOf is the least block side of a code.
-func minSideOf(code uint32) int {
-	if code == 0 {
-		return 0
-	}
-	return 1 << code
-}

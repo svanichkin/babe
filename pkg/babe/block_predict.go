@@ -3,7 +3,7 @@ package babe
 import "fmt"
 
 // Predicted values of the block payload (channel mask flag 16,
-// Encoder.BlockPredict, -cpred, experimental). The first value of each
+// block video from blockVideoPredictFrom). The first value of each
 // block is stored as its difference (encodeDelta8) from the JPEG-LS median
 // of the pixels left of, above and above-left of the block's top-left
 // corner, as decoded; the second value of a two-tone block as its

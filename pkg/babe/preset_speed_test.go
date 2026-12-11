@@ -54,8 +54,7 @@ func TestSplitParallelReuse(t *testing.T) {
 		e := NewEncoder()
 		e.Parallel = parallel
 		e.Mode = ModeSplit
-		e.BTCLeaves, e.BTCFine, e.Fast, e.FilmGrain = true, true, true, true
-		e.MinSide = 4
+		e.BTCLeaves, e.BTCFine, e.Fast = true, true, true
 		return e
 	}
 	parallel := makeEncoder(true)

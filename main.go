@@ -52,26 +52,21 @@ func main() {
 		os.Exit(1)
 	}
 	if ext == ".babe" {
-		postfilter, glyphsOnly, vertices := false, false, false
+		postfilter := false
 		outPath := base + ".png"
 		for _, a := range options {
 			switch a {
 			case "-postfilter":
 				postfilter = true
-			case "-glyphs-only":
-				glyphsOnly = true
-			case "-vertices":
-				vertices = true
 			default:
 				if strings.EqualFold(filepath.Ext(a), ".png") {
 					outPath = a
-				} else if !parseDecodeTuning(a) {
-					parseGrain(a)
+				} else {
+					parseDecodeTuning(a)
 				}
 			}
 		}
-		showVertices = vertices
-		if err := decodeBabe(inputPath, outPath, false, postfilter, glyphsOnly); err != nil {
+		if err := decodeBabe(inputPath, outPath, false, postfilter); err != nil {
 			fmt.Fprintln(os.Stderr, "decode error:", err)
 			os.Exit(1)
 		}
@@ -102,179 +97,15 @@ func main() {
 			options = options[1:]
 		}
 	}
-	bwmode, glyphsOnly, thin := false, false, false
+	bwmode := false
 	split := mode == "-s"
-	// split searches no 1:2:1 splits unless -thin asks for them.
-	fast := true
-	vertices := false
-	minSide := 0
-	stats := false
-	var hybBlocks [2]int
-	nohmask := false
-	hybrid := false
-	cchroma := false
-	cctx := false
-	cmask := false
-	cpred := false
-	cglyph := false
-	cchromaq := 0
-	ctextdirect := false
-	h2ctx := false
-	noblend := false
-	noBTC := false
-	noBTCFine := false
-	cellMapOut := ""
-	hybShare := 0.0
-	screenTol := 0
-	textNN := false
-	noTextNN := false
-	textNNThreshold := 0
-	hmask := false
-	hcchroma := false
-	hcompact := false
-	csolid := 0.0
-	grain := false
 	decodeOutPath := ""
 	for _, a := range options {
 		switch a {
-		case "-thin":
-			// Ternary splits across sides of 4 need the full search.
-			thin, fast = true, false
-		case "-textnn":
-			textNN = true
-		case "-notextnn":
-			noTextNN = true
-		case "-vertices":
-			vertices = true
-		case "-glyphs-only":
-			glyphsOnly = true
 		case "bw":
 			bwmode = true
 		default:
-			if value, ok := strings.CutPrefix(a, "-textnn="); ok {
-				threshold, err := strconv.Atoi(value)
-				if err != nil || threshold < 1 || threshold > 255 {
-					fmt.Fprintln(os.Stderr, "-textnn threshold must be between 1 and 255")
-					os.Exit(1)
-				}
-				textNN, textNNThreshold = true, threshold
-				continue
-			}
-			if a == "-grain" || parseGrain(a) {
-				grain = true
-				continue
-			}
-			if a == "-hybrid" {
-				hybrid = true
-				continue
-			}
-			if a == "-cchroma" {
-				cchroma = true
-				continue
-			}
-			if a == "-hcompact" {
-				hcompact = true
-				continue
-			}
-			if a == "-hcchroma" {
-				hcchroma = true
-				continue
-			}
-			if a == "-nohmask" {
-				nohmask = true
-				continue
-			}
-			if a == "-stats" {
-				stats = true
-				continue
-			}
-			if a == "-hmask" {
-				hmask = true
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-hybshare="); ok {
-				hybShare, _ = strconv.ParseFloat(v, 64)
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-cellmap="); ok {
-				cellMapOut = v
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-screen="); ok {
-				// -screen=T or -screen=TY,TC (luma, chroma).
-				f := strings.Split(v, ",")
-				y, _ := strconv.Atoi(f[0])
-				c := y
-				if len(f) > 1 {
-					c, _ = strconv.Atoi(f[1])
-				}
-				screenTol = (min(255, max(0, y)) | min(255, max(0, c))<<8) + 1
-				continue
-			}
-			if a == "-nobtcfine" {
-				noBTCFine = true
-				continue
-			}
-			if a == "-nobtc" {
-				noBTC = true
-				continue
-			}
-			if a == "-noblend" {
-				noblend = true
-				continue
-			}
-			if a == "-h2ctx" {
-				h2ctx = true
-				continue
-			}
-			if a == "-cpred" {
-				cpred = true
-				continue
-			}
-			if a == "-cglyph" {
-				cglyph = true
-				continue
-			}
-			if a == "-ctextdirect" {
-				ctextdirect = true
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-cchromaq="); ok {
-				cchromaq, _ = strconv.Atoi(v)
-				continue
-			}
-			if a == "-cmask" {
-				cmask = true
-				continue
-			}
-			if a == "-cctx" {
-				cctx = true
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-csolid="); ok {
-				csolid, _ = strconv.ParseFloat(v, 64)
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-hblock="); ok {
-				// M[:S]: the glyph layer's macroblock and small block sides.
-				ms, ss, _ := strings.Cut(v, ":")
-				m, _ := strconv.Atoi(ms)
-				s := m
-				if ss != "" {
-					s, _ = strconv.Atoi(ss)
-				}
-				if !ValidHybridBlocks(m, s) {
-					fmt.Fprintln(os.Stderr, "-hblock: M of 2, 4 or 8, S dividing it")
-					os.Exit(1)
-				}
-				hybBlocks = [2]int{m, s}
-				continue
-			}
 			if parseDecodeTuning(a) {
-				continue
-			}
-			if v, ok := strings.CutPrefix(a, "-minside="); ok {
-				minSide, _ = strconv.Atoi(v)
 				continue
 			}
 			if strings.EqualFold(filepath.Ext(a), ".png") {
@@ -282,110 +113,25 @@ func main() {
 			}
 		}
 	}
-	// split marks the screen cells by the text network (below q93) unless
-	// -notextnn asks for the cell rules alone.
-	if split && !noTextNN {
-		textNN = true
-	}
-	if noTextNN {
-		textNN = false
-	}
-	if textNN && !split {
-		fmt.Fprintln(os.Stderr, "-textnn requires -s")
-		os.Exit(1)
-	}
 	outPath := base + ".babe"
 	encoder, err := newCLIEncoder(split, mode == "-t")
 	if err == nil {
-		// -thin: also search ternary splits of thin blocks across sides of
-		// 4 (one-pixel lines); slower.
-		encoder.TernaryThin = thin
-		// Textured leaves: two-tone masks of one- and two-pixel cells.
-		// -nobtc (measurements): no textured leaves.
-		// -nobtcfine (measurements): no one-pixel cells.
-		encoder.BTCLeaves, encoder.BTCFine = !noBTC, !noBTC && !noBTCFine
-		// No 1:2:1 splits (but with -thin).
-		encoder.Fast = fast
-		// -minside=N: no luma block side below N (2, 4, 8, 16 or 32).
-		encoder.MinSide = minSide
-		// -hblock=M[:S]: the glyph layer's macroblock and small block sides.
-		encoder.HybridBlocks = hybBlocks
-		// -hybrid: noisy 8x8 blocks coded as glyphs without the search.
-		encoder.Hybrid = hybrid
-		// -cchroma (experimental, block mode): one solid value per chroma
-		// macroblock.
-		encoder.BlockChroma = cchroma
-		// -csolid=c (experimental, block mode and -hybrid cells): two-tone luma blocks must
-		// save c·step² of squared error per bit.
-		encoder.BlockSolidLuma = csolid
-		// -cctx (experimental, block mode): context-coded streams.
-		encoder.BlockCtx = cctx
-		// -cmask (experimental, block mode): context-coded masks.
-		encoder.BlockMask = cmask
-		// -cpred (experimental, block mode): block values predicted from
-		// the decoded pixels around them.
-		encoder.BlockPredict = cpred
-		// -cglyph (experimental, block mode): two-tone 8x8 blocks as two
-		// tiles of the text's glyphs.
-		encoder.BlockGlyphs = cglyph
-		// -cdown=f (experimental, block mode): coded at 1/f of the size,
-		// enlarged back: cells f times larger.
-		// -ctextdirect (experimental, -t): the text coder reads the cells from the picture,
-		// nothing resampled.
-		encoder.TextDirect = ctextdirect
-		// -cchromaq=N (experimental, block mode): the chroma's step and
-		// solid threshold of quality N when below the quality.
-		encoder.BlockChromaQ = cchromaq
-		// -h2ctx (experimental): the hybrid's second values context coded.
-		encoder.HybridCtxSecond = h2ctx
-		// -hybshare=P (experimental): the hybrid's share of cells t^P from
-		// QS to q99 instead of the noise threshold.
-		encoder.HybridShare = hybShare
-		// -screen=T (experimental): screen content all in block cells
-		// coded by our cell colour coder within T of the source.
-		encoder.ScreenTol = screenTol
-		encoder.TextNN, encoder.TextNNThreshold = textNN, textNNThreshold
-		// split blends its means along the quality scale (block/
-		// bsp_blend.go); -noblend: the plain modes as before.
-		encoder.Blend = split && !noblend
-		// -cellmap=FILE: the cells' kinds and coders as a PNG (block/
-		// bsp_cellmapimg.go).
-		encoder.CellMapOut = cellMapOut
-		// -hybrid also turns on -hmask (masks of the block cells' blocks of
-		// 4 and 8 at half resolution), -hcchroma and -hcompact.
-		// -nohmask: full masks even so.
-		encoder.HybridHalfMask = (hmask || hybrid) && !nohmask
-		// -hcchroma (experimental, -hybrid): one chroma value per block
-		// macroblock.
-		encoder.HybridFlatChroma = hcchroma || hybrid
-		// -hcompact (experimental, -hybrid): the cell map and stream lengths
-		// coded compactly.
-		encoder.HybridCompact = hcompact || hybrid
-		// -grain (or -grain=X, its strength): film grain; with the blend its
-		// grain, fading out by q66, otherwise a grain model at every quality.
-		encoder.FilmGrain = grain && !encoder.Blend
-		encoder.BlendGrain = grain && encoder.Blend
+		// Split: textured leaves (two-tone masks of one- and two-pixel
+		// cells), no 1:2:1 splits, the means blended along the quality
+		// scale (bsp_blend.go).
+		encoder.BTCLeaves, encoder.BTCFine, encoder.Fast = true, true, true
+		encoder.Blend = split
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if stats {
-		// -stats: what the file holds; sequential, so the counts add up.
-		encoder.Parallel = false
-		SetStats(true)
-	}
 	if err := encodeToBabe(encoder, inputPath, outPath, quality, bwmode); err != nil {
 		fmt.Fprintln(os.Stderr, "encode error:", err)
 		os.Exit(1)
 	}
-	if stats {
-		SetStats(false)
-		fmt.Print(StatsReport())
-	}
 	if decodeOutPath != "" {
-		showVertices = vertices
-		if err := decodeBabe(outPath, decodeOutPath, false, false, glyphsOnly); err != nil {
+		if err := decodeBabe(outPath, decodeOutPath, false, false); err != nil {
 			fmt.Fprintln(os.Stderr, "decode error:", err)
 			os.Exit(1)
 		}
@@ -397,7 +143,7 @@ func validateCLIFlags(args []string, decoding bool) error {
 		if !strings.HasPrefix(arg, "-") {
 			continue
 		}
-		if arg == "-glyphs-only" || arg == "-vertices" || arg == "-grain" || strings.HasPrefix(arg, "-grain=") || strings.HasPrefix(arg, "-cblur=") || strings.HasPrefix(arg, "-seam=") || arg == "-nograin" || arg == "-textnearest" || strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || arg == "-blockmap" || (decoding && arg == "-postfilter") || (!decoding && (arg == "-textnn" || arg == "-notextnn" || strings.HasPrefix(arg, "-textnn=") || arg == "-thin" || arg == "-hybrid" || arg == "-cchroma" || arg == "-cctx" || arg == "-cmask" || arg == "-cpred" || arg == "-cglyph" || strings.HasPrefix(arg, "-cchromaq=") || arg == "-ctextdirect" || arg == "-h2ctx" || arg == "-noblend" || arg == "-nobtc" || arg == "-nobtcfine" || strings.HasPrefix(arg, "-screen=") || strings.HasPrefix(arg, "-cellmap=") || strings.HasPrefix(arg, "-hybshare=") || arg == "-hmask" || arg == "-nohmask" || arg == "-stats" || arg == "-hcchroma" || arg == "-hcompact" || strings.HasPrefix(arg, "-csolid=") || strings.HasPrefix(arg, "-minside=") || strings.HasPrefix(arg, "-hblock="))) {
+		if strings.HasPrefix(arg, "-runs=") || strings.HasPrefix(arg, "-cpuprof=") || (decoding && arg == "-postfilter") {
 			continue
 		}
 		return fmt.Errorf("unknown option %q", arg)
@@ -492,42 +238,15 @@ func encodeToBabe(encoder *Encoder, inPath, outPath string, quality int, bwmode 
 	return nil
 }
 
-// -cblur=N and -seam=N tune the decoding of split images: the radius of
-// the chroma blur (0 by the level step, the default; -1 none) and the
-// largest step smoothed as a seam around textured leaves and block cells
-// (0 the default, four level steps up to 64; -1 none).
-var cliChromaBlur, cliSeam int
-
-// -nograin (measurements): the decoder lays no film grain, the file is the
-// same. -runs=N (measurements): encode and decode N times in the process,
+// -runs=N (measurements): encode and decode N times in the process,
 // timing the fastest (the first run pays the cold start).
-var cliNoGrain bool
-
-// -textnearest (experimental): text cells drawn by the nearest cell pixel.
-var cliTextNearest bool
 var cliRuns = 1
 
 // -cpuprof=FILE (measurements): a CPU profile of the encoding runs.
 var cliCPUProf string
 
-// -blockmap: the decoded PNG is the image enlarged with its coded blocks
-// framed by coder (block/bsp_blockmap.go).
-var cliBlockMap bool
-
-// parseDecodeTuning reads -cblur=N and -seam=N.
+// parseDecodeTuning reads -cpuprof=FILE and -runs=N.
 func parseDecodeTuning(a string) bool {
-	if a == "-nograin" {
-		cliNoGrain = true
-		return true
-	}
-	if a == "-textnearest" {
-		cliTextNearest = true
-		return true
-	}
-	if a == "-blockmap" {
-		cliBlockMap = true
-		return true
-	}
 	if v, ok := strings.CutPrefix(a, "-cpuprof="); ok {
 		cliCPUProf = v
 		return true
@@ -537,35 +256,10 @@ func parseDecodeTuning(a string) bool {
 		cliRuns = max(1, cliRuns)
 		return true
 	}
-	if v, ok := strings.CutPrefix(a, "-cblur="); ok {
-		cliChromaBlur, _ = strconv.Atoi(v)
-		return true
-	}
-	if v, ok := strings.CutPrefix(a, "-seam="); ok {
-		cliSeam, _ = strconv.Atoi(v)
-		return true
-	}
 	return false
 }
 
-// showVertices marks the error-split luma junctions in green when decoding.
-var showVertices bool
-
-// parseGrain reads -grain=X, the decoded film grain's strength (temporary).
-func parseGrain(a string) bool {
-	v, ok := strings.CutPrefix(a, "-grain=")
-	if !ok {
-		return false
-	}
-	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || f < 0 {
-		return false
-	}
-	SetFilmGrain(max(f, 1e-9))
-	return true
-}
-
-func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly bool) error {
+func decodeBabe(inPath, outPath string, splitChannels, postfilter bool) error {
 	pngEncoder := png.Encoder{CompressionLevel: png.DefaultCompression}
 
 	in, err := os.Open(inPath)
@@ -594,27 +288,16 @@ func decodeBabe(inPath, outPath string, splitChannels, postfilter, glyphsOnly bo
 		}
 		defer pprof.StopCPUProfile()
 	}
-	var blockMapImg *image.RGBA
 	for range cliRuns {
 		start := time.Now()
 		decoder := NewDecoder()
-		decoder.GlyphsOnly = glyphsOnly
-		decoder.ChromaBlur, decoder.Seam = cliChromaBlur, cliSeam
-		decoder.ShowVertices = showVertices
-		decoder.NoGrain = cliNoGrain
-		decoder.TextNearest = cliTextNearest
-		decoder.BlockMap = cliBlockMap
 		dec, err = decoder.Decode(compData, postfilter)
 		if err != nil {
 			return err
 		}
-		blockMapImg = decoder.BlockMapImg
 		finish = min(finish, time.Since(start))
 	}
 	var outImg image.Image = dec
-	if blockMapImg != nil {
-		outImg = blockMapImg
-	}
 
 	formatSize := func(size int64) string {
 		if size < 1024*1024 {

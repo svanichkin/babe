@@ -2,7 +2,7 @@ package babe
 
 import "sync"
 
-// Split video's copies by quarter pixels (from SplitVideoHalfFrom up; below,
+// Split video's copies by quarter pixels (from splitVideoHalfFrom up; below,
 // the shifts cost more than they save). A frame so coded is videoHalf, its
 // shifts in quarter pixels; half a pixel takes the reference through the filter
 // (1 -5 20 20 -5 1)/32 across, down or both, a quarter is the mean of the two

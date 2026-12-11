@@ -143,7 +143,7 @@ func TestQuadPlanesMatchOriginalDecoder(t *testing.T) {
 				raw := e.raw.Bytes()
 				// The original decoder knows the plain channels only: not the
 				// prediction, the merged macroblocks, the palette or glyphs.
-				if raw[9]&(channelFlagPredict|channelFlagMerge|channelFlagPalette|channelFlagGlyph) != 0 {
+				if raw[9]&(channelFlagPredict|channelFlagMerge) != 0 {
 					continue
 				}
 				compared++
@@ -168,7 +168,7 @@ func TestQuadPlanesMatchOriginalDecoder(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				ycbcrToRGB(want.Pix, want.Stride, pw, 0, ph, !bw, !bw)
+				ycbcrToRGB(want.Pix, want.Stride, pw, 0, ph, !bw)
 				cut := image.NewRGBA(image.Rect(0, 0, dims.X, dims.Y))
 				draw.Draw(cut, cut.Bounds(), want, image.Point{}, draw.Src)
 				got, err := d.Decode(encoded, false)

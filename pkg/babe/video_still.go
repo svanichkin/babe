@@ -4,18 +4,18 @@ import "image"
 
 // Split video's still picture, told as block video's: a 16 x 16 stands until
 // its colours differ by over a limit a pixel from the camera's where it was
-// last sent (block video's for the quality, SplitVideoStillFloor at least; half
+// last sent (block video's for the quality, splitVideoStillFloor at least; half
 // once it has stood splitStillAge frames), one beside a 16 x 16 that changed
 // also until its worst 4 x 4 does; one not moving is sent again only when the
 // picture shown is further from the camera's than just after its last sending
 // (splitStillGain tenths), and it is coded on until it has stood
 // splitStillAge frames. A frame with none changed is not sent, the 64 x 64
 // tiles with none are copied whole, and with nothing moving only every
-// SplitVideoQuiet-th frame is decided.
+// splitVideoQuiet-th frame is decided.
 var (
-	SplitVideoStillFloor   = 6
-	SplitVideoStillFloorTo = 60
-	SplitVideoQuiet        = 3
+	splitVideoStillFloor   = 6
+	splitVideoStillFloorTo = 60
+	splitVideoQuiet        = 3
 )
 
 const (
@@ -130,19 +130,19 @@ func (s *splitStill) look(frame *image.YCbCr, source, shown *[3][]byte, q int, o
 		s.cam = [3][]byte{}
 	}
 	// Block video's change limit at this quality, at least the floor up to
-	// SplitVideoStillFloorTo (the camera's noise).
+	// splitVideoStillFloorTo (the camera's noise).
 	_, floor, _ := BlockVideoLadder(q)
-	if q <= SplitVideoStillFloorTo {
-		floor = max(floor, SplitVideoStillFloor)
+	if q <= splitVideoStillFloorTo {
+		floor = max(floor, splitVideoStillFloor)
 	}
 	if old {
-		floor = min(floor, SplitVideoStillFloor)
+		floor = min(floor, splitVideoStillFloor)
 	}
 	hasCam := len(s.cam[0]) == w*h
 	s.moving = false
 	s.rects(w, h, func(i, x0, y0, x1, y1 int) {
 		limit := floor * (x1 - x0) * (y1 - y0)
-		moving := !hasCam || s.diff(frame, &s.cam, w, x0, y0, x1, y1)*10 > limit*BlockVideoMoving
+		moving := !hasCam || s.diff(frame, &s.cam, w, x0, y0, x1, y1)*10 > limit*blockVideoMoving
 		s.moving = s.moving || moving
 		if !moving && s.age[i] >= splitStillAge {
 			limit /= 2

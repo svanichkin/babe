@@ -2,7 +2,7 @@ package babe
 
 // The map of cell features: one pass over the luma plane gives each whole
 // 8x8 cell its count of values, its equal neighbours and its range; the
-// screen detector (screen), the tile rule (tiles) and -cellmap read it.
+// screen detector (screen) and the tile rule (tiles) read it.
 
 // cellFeat is one 8x8 luma cell's features.
 type cellFeat struct {

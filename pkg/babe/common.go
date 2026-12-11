@@ -37,10 +37,6 @@ var (
 var encQuality int = 70
 var qualityProfileFP int = 70 * 256
 
-// encodeDither is protected by codecStateMu, including channel workers.
-var encodeDither bool
-var encodePattern2 bool
-
 // channel presence flags for the header; at least Y must be set.
 const (
 	channelFlagY        = 1 << 0
@@ -1005,41 +1001,16 @@ func encodeBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, quantStep in
 	var fgCnt, bgCnt uint32
 
 	var bits uint64
-	if encodeDither && bw >= 4 && bh >= 4 {
-		lo, hi := byte(255), byte(0)
-		for _, v := range vals {
-			lo, hi = min(lo, v), max(hi, v)
-		}
-		bayer := [16]int{0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}
-		for i, v := range vals {
-			x, y := x0+i%bw, y0+i/bw
-			level := bayer[(y&3)*4+(x&3)]
-			// Modulate the existing threshold gently, rather than spreading it
-			// across the full block range and turning edges into heavy noise.
-			threshold := int(thr)*32 + (2*level-15)*(int(hi)-int(lo))/4
-			isFg := int(v)*32 >= threshold
-			bits <<= 1
-			if isFg {
-				bits |= 1
-				fgSum += uint64(v)
-				fgCnt++
-			} else {
-				bgSum += uint64(v)
-				bgCnt++
-			}
-		}
-	} else {
-		for _, v := range vals {
-			isFg := v >= thr
-			bits <<= 1
-			if isFg {
-				bits |= 1
-				fgSum += uint64(v)
-				fgCnt++
-			} else {
-				bgSum += uint64(v)
-				bgCnt++
-			}
+	for _, v := range vals {
+		isFg := v >= thr
+		bits <<= 1
+		if isFg {
+			bits |= 1
+			fgSum += uint64(v)
+			fgCnt++
+		} else {
+			bgSum += uint64(v)
+			bgCnt++
 		}
 	}
 
@@ -1048,7 +1019,7 @@ func encodeBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, quantStep in
 	// collapsing a nonuniform block. Preserve larger differences while
 	// allowing the lossy encoder to omit very small (under 8-level) changes.
 	retry := false
-	if (fgCnt == 0 || bgCnt == 0) && (encodeDither || sum > uint64(avg)*uint64(total)) {
+	if (fgCnt == 0 || bgCnt == 0) && sum > uint64(avg)*uint64(total) {
 		lo, hi := vals[0], vals[0]
 		for _, v := range vals[1:] {
 			lo, hi = min(lo, v), max(hi, v)
@@ -1078,68 +1049,14 @@ func encodeBlockBits(plane []uint8, stride, height, x0, y0, bw, bh, quantStep in
 	if fg == bg {
 		return fg, bg, false, 0, nil
 	}
-	if encodePattern2 && bw == bh && bw >= 4 {
-		bits = simplifyPattern2(bits, bw)
-		if bits == 0 {
-			return bg, bg, false, 0, nil
-		}
-		all := ^uint64(0) >> (64 - uint(bw*bh))
-		if bits == all {
-			return fg, fg, false, 0, nil
-		}
-	}
+
 	return fg, bg, true, bits, nil
 }
 
-// simplifyPattern2 expands 2x2 majority samples when at most 1/16 of the mask
-// bits change. It keeps the old bitstream layout, allowing entropy coding to
-// exploit repeated patterns; it does not guarantee a smaller file.
-func simplifyPattern2(bits uint64, size int) uint64 {
-	if size != 4 && size != 8 {
-		return bits
-	}
-	var out uint64
-	changes := 0
-	for y := 0; y < size; y += 2 {
-		for x := 0; x < size; x += 2 {
-			count := 0
-			for dy := 0; dy < 2; dy++ {
-				for dx := 0; dx < 2; dx++ {
-					count += int((bits >> uint(size*size-1-(y+dy)*size-x-dx)) & 1)
-				}
-			}
-			if count == 2 {
-				return bits
-			} // do not arbitrarily break a tie
-			changes += min(count, 4-count)
-			if count >= 3 {
-				for dy := 0; dy < 2; dy++ {
-					for dx := 0; dx < 2; dx++ {
-						out |= 1 << uint(size*size-1-(y+dy)*size-x-dx)
-					}
-				}
-			}
-		}
-	}
-	if changes > size*size/16 {
-		return bits
-	}
-	return out
-}
-
 // block encodes the block (x0, y0, bw, bh) of plane with the channel's
-// limits, writing its pattern bits to pw; with a lambda a two-tone block is
-// kept only when its error saving pays for its second value and its mask.
+// limits, writing its pattern bits to pw.
 func (s *encoderChannelScratch) block(plane []uint8, stride, height, x0, y0, bw, bh int, pw *bitWriter) (uint8, uint8, bool, error) {
 	fg, bg, pattern, bits, err := encodeChannelBlockBits(plane, stride, height, x0, y0, bw, bh, s.quantStep, s.solidThreshold)
-	if pattern && s.glyph && bw == 8 && bh == 8 {
-		fg, bg, pattern, bits = fitGlyphBlock(plane, stride, x0, y0, fg, bg, s.quantStep)
-	}
-	if pattern && s.lambda > 0 {
-		if v, solid := rdSolid(plane, stride, x0, y0, bw, bh, fg, bg, bits, s.quantStep, s.lambda); solid {
-			fg, bg, pattern = v, v, false
-		}
-	}
 	if pattern {
 		writePatternComposite(pw, bits, bw, bh)
 	}
@@ -1166,8 +1083,7 @@ func (s *encoderChannelScratch) quad(plane []uint8, stride, x0, y0 int, pw *bitW
 	return fg, bg, true
 }
 
-// square is block for an n x n block (4 or 8) without dithering, simplified
-// patterns, glyph tiles or a lambda: the same values and bits in one pass
+// square is block for an n x n block (4 or 8): the same values and bits in one pass
 // over the pixels and one more, the classification without a branch.
 func (s *encoderChannelScratch) squareCore(plane []uint8, stride, x0, y0, n int) (uint8, uint8, bool, uint64) {
 	total := uint32(n * n)
@@ -1230,7 +1146,7 @@ func (s *encoderChannelScratch) squareCore(plane []uint8, stride, x0, y0, n int)
 func (s *encoderChannelScratch) square(plane []uint8, stride, x0, y0, n int, pw *bitWriter) (uint8, uint8, bool) {
 	fg, bg, pat, bits := s.squareCore(plane, stride, x0, y0, n)
 	if pat {
-		s.writeMask(pw, bits, n)
+		pw.writeBits(bits, uint8(n*n))
 	}
 	return fg, bg, pat
 }
@@ -1244,34 +1160,6 @@ func pyr2Go(r0, r1 []uint8, sum []uint16, lo, hi []uint8, from int) {
 		sum[x] = uint16(a) + uint16(b) + uint16(c) + uint16(d)
 		lo[x], hi[x] = min(a, b, c, d), max(a, b, c, d)
 	}
-}
-
-// rdSolid weighs a two-tone block (raster pattern bits, set: fg) against
-// its quantized mean: it returns the mean and whether the two tones save
-// less squared error than lambda times their bits (a value and the mask).
-func rdSolid(plane []uint8, stride, x0, y0, bw, bh int, fg, bg uint8, bits uint64, step int, lambda float64) (uint8, bool) {
-	n := bw * bh
-	sum := 0
-	for y := y0; y < y0+bh; y++ {
-		for _, v := range plane[y*stride+x0 : y*stride+x0+bw] {
-			sum += int(v)
-		}
-	}
-	m := int(quantizeLevel(uint8(sum/n), step))
-	var sseS, sseT int
-	sh := n - 1
-	for y := y0; y < y0+bh; y++ {
-		for _, v := range plane[y*stride+x0 : y*stride+x0+bw] {
-			t := int(bg)
-			if bits>>sh&1 != 0 {
-				t = int(fg)
-			}
-			sh--
-			sseS += (int(v) - m) * (int(v) - m)
-			sseT += (int(v) - t) * (int(v) - t)
-		}
-	}
-	return uint8(m), float64(sseS-sseT) < lambda*float64(8+n)
 }
 
 // encodeChannelBlockBits codes a channel's block, a low-contrast one as its
@@ -1315,19 +1203,9 @@ type encoderChannelScratch struct {
 	solidThreshold int
 	levels         *[256]uint8 // the levels fitted to the picture (block_levels.go; nil: the step's)
 	toneMin        int         // the least contrast of a block's two tones (block_levels.go; 0: the levels')
-	wholeMacro     bool        // every macroblock whole (Encoder.BlockChroma)
-	// The palettes (block_palette.go): on, the channel's by kind, the
-	// stream rewritten, the scratch of its layout.
-	palOn       bool
-	palAdaptive bool
-	pal         [pkKinds]*palTab
-	palOut      []byte
-	palW        palWork
 	// The chat mode (block_chat.go): keep the blocks and masks.
 	recordCells bool
 	cells       []CellAt
-	lambda      float64 // two-tone blocks must pay this per bit (Encoder.BlockSolidLuma)
-	glyph       bool    // two-tone 8x8 blocks drawn by glyph tiles (Encoder.BlockGlyphs)
 	sizeBuf     bytes.Buffer
 	typeBuf     bytes.Buffer
 	patternBuf  bytes.Buffer

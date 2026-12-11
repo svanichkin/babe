@@ -32,8 +32,9 @@ less its magic.
 Channel mask bits 0, 1, 2 indicate the three color streams respectively. The
 first is required. Bit 3 indicates the reversible lossless RGB transform below;
 without it the streams use the original Y/Cb/Cr interpretation. Bit 4 marks
-predicted values (`-cpred`), bit 5 glyph tiles (`-cglyph`), bit 6 merged flat
-macroblocks (below). Bit 7 is invalid. Lossless mode requires small blocks of 1, macroblocks of 2, and either
+predicted values (block video at high qualities), bit 6 merged flat
+macroblocks (below, lossy only). Bits 5 (glyph tiles) and 7 (cell palettes)
+are retired and invalid. Lossless mode requires small blocks of 1, macroblocks of 2, and either
 all three channels or the first channel alone (for an already grayscale input).
 Each channel record begins with the block count (unsigned varint), followed by five streams:
 
@@ -62,12 +63,10 @@ Methods:
 
 | Method | Representation |
 |---:|---|
-| 0 | Read compatibility: adaptive binary range coding, no previous-byte context |
-| 4 | Read compatibility: range context is the high nibble of the preceding byte |
-| 8 | Read compatibility: range context is the whole preceding byte |
-| 16 | Byte-symbol range coding with a static model per block; current encoder |
+| 16 | Byte-symbol range coding with a static model per block |
 | 17 | Byte-symbol range coding of within-glyph foreground/background differences |
-| 254 | Read compatibility: Zstd frame |
+| 20 | Block video only: the size and type streams' bits by models carried from picture to picture |
+| 23 | Context range coding of a value stream |
 | 255 | Raw bytes; stored and raw lengths must be equal |
 
 ## Byte-symbol range coding (method 16)
