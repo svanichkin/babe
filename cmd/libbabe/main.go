@@ -17,8 +17,8 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/svanichkin/Babe/internal/preset"
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/internal/preset"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 // version is set by the build (-ldflags "-X main.version=...").

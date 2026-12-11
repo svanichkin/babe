@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/svanichkin/Babe/internal/preset"
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/internal/preset"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 // photoImage is a smooth picture with texture and an edge.

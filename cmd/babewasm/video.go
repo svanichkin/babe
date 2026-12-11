@@ -9,7 +9,7 @@ import (
 	"syscall/js"
 	"time"
 
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 // stream is one video coded and decoded as BabeCam does it (site/video.js):

@@ -8,7 +8,7 @@ import (
 	"image/png"
 	"os"
 
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 // Enc returns an encoder set as split.

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 // cliUsage lists the command line's variants.

@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 func main() {

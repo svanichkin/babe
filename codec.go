@@ -3,7 +3,7 @@ package main
 import (
 	"image"
 
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 type Encoder = babe.Encoder

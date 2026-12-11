@@ -32,7 +32,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 const gop = 300

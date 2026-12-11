@@ -11,7 +11,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 // blockNet is Babe block's video (babe.BlockVideoEncoder) through

@@ -1,4 +1,4 @@
-module github.com/svanichkin/Babe
+module github.com/svanichkin/babe
 
 go 1.25.1
 

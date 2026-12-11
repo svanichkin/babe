@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/svanichkin/Babe/tests/internal/bt"
+	"github.com/svanichkin/babe/tests/internal/bt"
 )
 
 func main() {

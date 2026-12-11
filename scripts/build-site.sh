@@ -14,7 +14,7 @@ CGO_ENABLED=0 GOOS=js GOARCH=wasm go build -trimpath -ldflags "-s -w" -o "$out/b
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$out/vendor/"
 
 # The other codecs: their single-thread builds and licences.
-printf 'Babe itself: AGPL-3.0 or commercial, https://github.com/svanichkin/Babe\n' > "$out/vendor/LICENSES.txt"
+printf 'Babe itself: AGPL-3.0 or commercial, https://github.com/svanichkin/babe\n' > "$out/vendor/LICENSES.txt"
 for p in jpeg@1.6.0 webp@1.5.0 avif@2.1.1 jxl@1.3.0; do
 	name=${p%@*}
 	ver=${p#*@}

@@ -20,8 +20,8 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"github.com/svanichkin/Babe/internal/preset"
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/internal/preset"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 // codec codes the picture at a quality (0-100): its file and the picture

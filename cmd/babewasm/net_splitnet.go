@@ -11,7 +11,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/svanichkin/Babe/pkg/babe"
+	"github.com/svanichkin/babe/pkg/babe"
 )
 
 // splitNet is Babe split's video (babe.SplitVideoEncoder) through a
