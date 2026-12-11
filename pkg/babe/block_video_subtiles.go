@@ -14,7 +14,6 @@ type videoSubtile struct {
 	mode  byte
 	shift [2]int8
 	off   int8
-	ref   byte
 }
 type videoSubtiles [4]videoSubtile
 
@@ -135,17 +134,17 @@ func (v *BlockVideoEncoder) refineSubtiles(frame *image.YCbCr, limit int, age []
 			}
 			sub[j].mode = tileCode
 			changed = true
-			held := d.subError(&d.refs[0], frame, x, y, 0, 0, 0)
-			for r := range d.refs {
+			held := d.subError(&d.ref, frame, x, y, 0, 0, 0)
+			{
 				for attempt := 0; attempt < 2; attempt++ {
-					p := &d.refs[r]
+					p := &d.ref
 					if attempt == 1 {
-						p = &v.sourceRefs[r] // as many as refs (kept in step)
+						p = &v.sourceRef // the camera's pixels of it
 					}
-					dx, dy, ok := d.subMotion(p, frame, x, y, r == 0)
+					dx, dy, ok := d.subMotion(p, frame, x, y, true)
 					if ok && d.subError(p, frame, x, y, dx, dy, 0) <= l &&
-						(attempt == 0 || d.subError(&d.refs[r], frame, x, y, dx, dy, 0)*10 <= held*9) {
-						sub[j] = videoSubtile{mode: tileCopy, shift: [2]int8{int8(dx), int8(dy)}, ref: byte(r)}
+						(attempt == 0 || d.subError(&d.ref, frame, x, y, dx, dy, 0)*10 <= held*9) {
+						sub[j] = videoSubtile{mode: tileCopy, shift: [2]int8{int8(dx), int8(dy)}}
 						useful = true
 						break
 					}
@@ -158,14 +157,14 @@ func (v *BlockVideoEncoder) refineSubtiles(frame *image.YCbCr, limit int, age []
 						if d.subError(p, frame, x, y, shift[0], shift[1], so) > l {
 							continue
 						}
-						off := d.subOffset(&d.refs[r], frame, x, y, shift[0], shift[1])
-						if r == 0 && shift[0] == 0 && shift[1] == 0 && off == 0 {
+						off := d.subOffset(&d.ref, frame, x, y, shift[0], shift[1])
+						if shift[0] == 0 && shift[1] == 0 && off == 0 {
 							continue
 						}
-						if attempt == 1 && d.subError(&d.refs[r], frame, x, y, shift[0], shift[1], off)*10 > held*9 {
+						if attempt == 1 && d.subError(&d.ref, frame, x, y, shift[0], shift[1], off)*10 > held*9 {
 							continue
 						}
-						sub[j] = videoSubtile{mode: tileCopy, shift: [2]int8{int8(shift[0]), int8(shift[1])}, off: int8(off), ref: byte(r)}
+						sub[j] = videoSubtile{mode: tileCopy, shift: [2]int8{int8(shift[0]), int8(shift[1])}, off: int8(off)}
 						useful = true
 						break
 					}
@@ -199,7 +198,7 @@ func encodeSubtiles(sub map[int]videoSubtiles, modes []byte) []byte {
 		last = i
 		for j, t := range s {
 			n := group*4 + j
-			child.mode[n], child.shift[n], child.off[n], child.ref[n] = t.mode, t.shift, t.off, t.ref
+			child.mode[n], child.shift[n], child.off[n] = t.mode, t.shift, t.off
 		}
 		group++
 	}
@@ -237,7 +236,7 @@ func decodeSubtiles(data []byte, modes []byte, w, h, tw int) (map[int]videoSubti
 		var sub videoSubtiles
 		for j := range 4 {
 			k := group*4 + j
-			sub[j] = videoSubtile{mode: child.mode[k], shift: child.shift[k], off: child.off[k], ref: child.ref[k]}
+			sub[j] = videoSubtile{mode: child.mode[k], shift: child.shift[k], off: child.off[k]}
 		}
 		out[i] = sub
 	}
@@ -303,11 +302,11 @@ func makeSubtileAtlas(a *image.YCbCr, f *image.YCbCr, modes []byte, sub map[int]
 func (d *BlockVideoDecoder) applySubtiles(sub map[int]videoSubtiles, im *atlasPlanes, tw int) error {
 	slot := 0
 	copyTile := func(x0, y0, x1, y1 int, t videoSubtile) error {
-		dx, dy, off, ref := int(t.shift[0]), int(t.shift[1]), int(t.off), int(t.ref)
-		if ref >= len(d.refs) || dx == 0 && dy == 0 && off == 0 && ref == 0 || absInt(dx) > 4*blockCopyReach || absInt(dy) > 4*blockCopyReach || off < -copyOffsetMax || off >= copyOffsetMax || off%2 != 0 || !copyInside(x0, y0, x1, y1, dx, dy, d.w, d.h) {
+		dx, dy, off := int(t.shift[0]), int(t.shift[1]), int(t.off)
+		if d.noRef || dx == 0 && dy == 0 && off == 0 || absInt(dx) > 4*blockCopyReach || absInt(dy) > 4*blockCopyReach || off < -copyOffsetMax || off >= copyOffsetMax || off%2 != 0 || !copyInside(x0, y0, x1, y1, dx, dy, d.w, d.h) {
 			return fmt.Errorf("block video: invalid subtile copy")
 		}
-		d.copyFrom(&d.refs[ref], x0, y0, x1, y1, dx, dy, off)
+		d.copyFrom(&d.ref, x0, y0, x1, y1, dx, dy, off)
 		return nil
 	}
 	for i, mode := range d.tiles.mode {
@@ -323,7 +322,7 @@ func (d *BlockVideoDecoder) applySubtiles(sub map[int]videoSubtiles, im *atlasPl
 			continue
 		}
 		if mode == tileCopy {
-			t := videoSubtile{mode: tileCopy, shift: d.tiles.shift[i], off: d.tiles.off[i], ref: d.tiles.ref[i]}
+			t := videoSubtile{mode: tileCopy, shift: d.tiles.shift[i], off: d.tiles.off[i]}
 			if err := copyTile(x0, y0, x1, y1, t); err != nil {
 				return err
 			}

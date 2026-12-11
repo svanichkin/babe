@@ -122,11 +122,11 @@ func TestBlockVideoMatchesCameraReference(t *testing.T) {
 	tx, ty := -1, -1
 	for yy := 0; yy < 4 && tx < 0; yy++ {
 		for xx := 0; xx < 4; xx++ {
-			if _, _, ok := enc.dec.bestCopy(&enc.dec.refs[0], next, xx, yy, limit, true); ok {
+			if _, _, ok := enc.dec.bestCopy(&enc.dec.ref, next, xx, yy, limit, true); ok {
 				continue
 			}
-			sx, sy, ok := enc.dec.bestCopy(&enc.sourceRefs[0], next, xx, yy, limit, true)
-			if ok && enc.dec.tileMeanOff(&enc.dec.refs[0], next, xx, yy, sx, sy, 0)*10 <= enc.dec.tileMean(next, xx, yy, 0, 0)*9 {
+			sx, sy, ok := enc.dec.bestCopy(&enc.sourceRef, next, xx, yy, limit, true)
+			if ok && enc.dec.tileMeanOff(&enc.dec.ref, next, xx, yy, sx, sy, 0)*10 <= enc.dec.tileMean(next, xx, yy, 0, 0)*9 {
 				tx, ty = xx, yy
 				break
 			}
@@ -185,7 +185,7 @@ func TestBlockVideoCameraReferenceBrightnessCopy(t *testing.T) {
 	for yy := 0; yy < 6 && tx < 0; yy++ {
 		for xx := 0; xx < 8; xx++ {
 			d := &enc.dec
-			p := &d.refs[0]
+			p := &d.ref
 			dx, dy, ok := d.bestCopy(p, next, xx, yy, limit, true)
 			if ok {
 				continue
@@ -201,10 +201,10 @@ func TestBlockVideoCameraReferenceBrightnessCopy(t *testing.T) {
 			if already {
 				continue
 			}
-			sx, sy, _ := d.bestCopy(&enc.sourceRefs[0], next, xx, yy, limit, true)
+			sx, sy, _ := d.bestCopy(&enc.sourceRef, next, xx, yy, limit, true)
 			for _, s := range [2][2]int{{sx, sy}, {0, 0}} {
-				so := d.lumaOffset(&enc.sourceRefs[0], next, xx, yy, s[0], s[1])
-				if d.tileMeanOff(&enc.sourceRefs[0], next, xx, yy, s[0], s[1], so) > limit {
+				so := d.lumaOffset(&enc.sourceRef, next, xx, yy, s[0], s[1])
+				if d.tileMeanOff(&enc.sourceRef, next, xx, yy, s[0], s[1], so) > limit {
 					continue
 				}
 				o := d.lumaOffset(p, next, xx, yy, s[0], s[1])
