@@ -25,17 +25,17 @@ func (d *BlockVideoDecoder) subError(p *videoPlanes, f *image.YCbCr, x0, y0, dx,
 		if r, ok := rowAt(f, y); ok {
 			for x := x0; x < x0+subTileSize; x++ {
 				fy, fb, fr := r.at(x)
-				sum += absInt(int(fy) - int(videoClamp(subAt(p.y, d.w, x, y, dx, dy, true)+off)))
-				sum += absInt(int(fb) - subAt(p.cb, d.w, x, y, dx, dy, true))
-				sum += absInt(int(fr) - subAt(p.cr, d.w, x, y, dx, dy, true))
+				sum += absInt(int(fy) - int(videoClamp(subAt(p.y, d.w, x, y, dx, dy)+off)))
+				sum += absInt(int(fb) - subAt(p.cb, d.w, x, y, dx, dy))
+				sum += absInt(int(fr) - subAt(p.cr, d.w, x, y, dx, dy))
 			}
 			continue
 		}
 		for x := x0; x < x0+subTileSize; x++ {
 			ci := f.COffset(x, y)
-			sum += absInt(int(f.Y[f.YOffset(x, y)]) - int(videoClamp(subAt(p.y, d.w, x, y, dx, dy, true)+off)))
-			sum += absInt(int(f.Cb[ci]) - subAt(p.cb, d.w, x, y, dx, dy, true))
-			sum += absInt(int(f.Cr[ci]) - subAt(p.cr, d.w, x, y, dx, dy, true))
+			sum += absInt(int(f.Y[f.YOffset(x, y)]) - int(videoClamp(subAt(p.y, d.w, x, y, dx, dy)+off)))
+			sum += absInt(int(f.Cb[ci]) - subAt(p.cb, d.w, x, y, dx, dy))
+			sum += absInt(int(f.Cr[ci]) - subAt(p.cr, d.w, x, y, dx, dy))
 		}
 	}
 	return sum * 4
@@ -70,7 +70,7 @@ func (d *BlockVideoDecoder) subOffset(p *videoPlanes, f *image.YCbCr, x0, y0, dx
 	sum := 0
 	for y := y0; y < y0+subTileSize; y++ {
 		for x := x0; x < x0+subTileSize; x++ {
-			sum += int(f.Y[f.YOffset(x, y)]) - subAt(p.y, d.w, x, y, dx, dy, true)
+			sum += int(f.Y[f.YOffset(x, y)]) - subAt(p.y, d.w, x, y, dx, dy)
 		}
 	}
 	return max(-copyOffsetMax, min(copyOffsetMax-2, int(math.Round(float64(sum)/float64(subTileSize*subTileSize)/2))*2))
@@ -140,10 +140,7 @@ func (v *BlockVideoEncoder) refineSubtiles(frame *image.YCbCr, limit int, age []
 				for attempt := 0; attempt < 2; attempt++ {
 					p := &d.refs[r]
 					if attempt == 1 {
-						if r >= len(v.sourceRefs) {
-							continue
-						}
-						p = &v.sourceRefs[r]
+						p = &v.sourceRefs[r] // as many as refs (kept in step)
 					}
 					dx, dy, ok := d.subMotion(p, frame, x, y, r == 0)
 					if ok && d.subError(p, frame, x, y, dx, dy, 0) <= l &&

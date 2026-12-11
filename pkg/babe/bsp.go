@@ -49,7 +49,6 @@ type bspChannel struct {
 	cells      []uint64     // BSP1 luma: the block cells with their own chroma, by tile (nil: none)
 	ccCells    bool         // the cells are coded by our cell colour coder: exact, no seams
 	ccRGB      [3][]byte    // luma: their exact R, G, B (nil: coded in Y, Cb, Cr)
-	ccBorder   bool         // luma: ccRGB also holds the part cells along the border
 	w, h       int
 	lv, gl     levelMap // levels and gradient corner levels
 	rec        []byte
@@ -446,7 +445,7 @@ func (c *bspCoder) codeTile(x, y int) error {
 		c.tilePlan = c.tilePlans[(y/bspTile)*((c.ch.w+bspTile-1)/bspTile)+x/bspTile]
 		c.tilePlanPos = 0
 	}
-	if c.sc.e != nil && c.hasPlan() && c.ch.ref != nil {
+	if c.sc.e != nil && c.ch.ref != nil {
 		c.plannedMVs((y/bspTile)*((c.ch.w+bspTile-1)/bspTile) + x/bspTile)
 	}
 	_, err := c.splitNode(x, y, bspTile, bspTile, 0, 0, splitSib{})
@@ -597,9 +596,6 @@ func unpackBSP(data []byte, chans *[3]*bspChannel, parallel, half bool, refs ...
 		}
 	}
 	cc := len(hybData) >= 3 && hybData[2] == 64
-	if chans[0] != nil {
-		chans[0].ccBorder = cc && hybData[1]&32 != 0
-	}
 	for _, c := range chans {
 		if c != nil {
 			c.ccCells = cc
@@ -1012,7 +1008,7 @@ func (d *Decoder) setYCCCells(y, cb, cr []byte, cStride, w, h int) {
 		copy(cbp[r*w:(r+1)*w], cb[r*cStride:])
 		copy(crp[r*w:(r+1)*w], cr[r*cStride:])
 	}
-	pasteCellYCC(yp, cbp, crp, l.ccRGB, l.cells, w, h, l.ccBorder)
+	pasteCellYCC(yp, cbp, crp, l.ccRGB, l.cells, w, h)
 	d.setYCC(yp, cbp, crp, w, w, w, h)
 }
 
@@ -1021,7 +1017,7 @@ func (d *Decoder) pasteCCRGB(pix []byte, stride, w, h int) {
 	if l == nil || l.ccRGB[0] == nil || l.cells == nil {
 		return
 	}
-	pasteCellRGB(pix, stride, l.ccRGB, l.cells, w, h, l.ccBorder)
+	pasteCellRGB(pix, stride, l.ccRGB, l.cells, w, h)
 }
 
 // bspChecksum covers the header fields and everything after the checksum.

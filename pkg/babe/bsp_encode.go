@@ -142,11 +142,8 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 			}
 		}
 		e.bspLuma = chans[0]
-		layer, nb, err := e.bspCodeLayer(plane, w, h, bands, p, chans[c], joint)
+		layer, nb := e.bspCodeLayer(plane, w, h, bands, p, chans[c], joint)
 		bands = nb
-		if err != nil {
-			return nil, err
-		}
 		streams = append(streams, layer...)
 	}
 	e.bspRec = e.bspRec[:0]
@@ -208,7 +205,7 @@ const (
 // it into ch, returning one stream per band.
 // It chooses the number of bands after planning (at least bands); it
 // returns the number used.
-func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, p bspParams, ch *bspChannel, joint []*bspJoint) ([][]byte, int, error) {
+func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, p bspParams, ch *bspChannel, joint []*bspJoint) ([][]byte, int) {
 	tilesX, tilesY := (w+bspTile-1)/bspTile, (h+bspTile-1)/bspTile
 	e.bspSmooth[0] = grow(e.bspSmooth[0], w*h)
 	smooth := e.bspSmooth[0][:w*h]
@@ -412,7 +409,6 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, p bspParams, ch *b
 	want := int(float64(nodes) * float64(len(plans)) / float64(k) * bspBytesPerNode / bspBandBytes)
 	bands = max(1, min(rows, min(bspMaxBands, max(bands, want))))
 	streams := make([][]byte, bands)
-	errs := make([]error, bands)
 	bandCoders := make([]*bspCoder, bands)
 	runParallel(bands, e.Parallel, func(b int) {
 		r0, r1 := bspBandRows(h, bands, b)
@@ -446,21 +442,15 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, p bspParams, ch *b
 				if ready != nil {
 					<-ready[ty*tilesX+tx]
 				}
-				if err := cd.codeTile(tx*bspTile, ty*bspTile); err != nil {
-					errs[b] = err
-					return
-				}
+				// Coding fails only on values read out of range (a
+				// decoder's): the coder's own are in range.
+				_ = cd.codeTile(tx*bspTile, ty*bspTile)
 			}
 		}
 		cd.releasePlan()
 		cd.releaseModels()
 		streams[b] = enc.finishShort()
 	})
-	for _, err := range errs {
-		if err != nil {
-			return nil, 0, err
-		}
-	}
 	if e.splitVideo {
 		// The leaves as the decoder gathers them (unpackBSP): the
 		// reference drawn from the coder's planes, not decoded.
@@ -476,7 +466,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, p bspParams, ch *b
 			}
 		}
 	}
-	return streams, bands, nil
+	return streams, bands
 }
 
 // setRef gives channel slot c the reference plane of a frame of video

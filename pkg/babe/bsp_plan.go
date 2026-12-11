@@ -857,12 +857,7 @@ func (c *bspCoder) plannedMVs(t int) {
 	if len(mvs) == 0 {
 		return
 	}
-	var nodes tilePlan
-	if c.tilePlan != nil {
-		nodes = c.tilePlan
-	} else {
-		nodes = c.keepPlan(c.tileX, c.tileY)
-	}
+	nodes := c.tilePlan // the coder's (codeTile)
 	used := make([]bool, len(mvs))
 	for _, nd := range nodes {
 		if nd.copy && nd.copyMV > 0 {
@@ -1291,15 +1286,10 @@ type bspKeptNode struct {
 	copyOff             int8    // ... its luma offset, in copyOffStep
 }
 
-func (c *bspCoder) hasPlan() bool { return c.splitPlan != nil || c.tilePlan != nil }
-
 // planNode returns the decisions of the plan's node index of the current
-// tile.
+// tile (the coder's: codeTile set its kept plan).
 func (c *bspCoder) planNode(index int) *bspKeptNode {
-	if c.tilePlan != nil {
-		return &c.tilePlan[index]
-	}
-	return &c.splitPlan.nodes[index].bspKeptNode
+	return &c.tilePlan[index]
 }
 
 // keepPlan collects the nodes of the planned tile at (tx, ty) that coding
@@ -1347,13 +1337,12 @@ func (c *bspCoder) keepPlan(tx, ty int) tilePlan {
 		}
 	}
 	walk(tx, ty, bspTile, bspTile, 0, false)
-	if a := c.planArena; a != nil {
-		// Into the layer's arena (planArena), not a slice of its own.
-		k := len(a.nodes)
-		a.nodes = append(a.nodes, out...)
-		return a.nodes[k:len(a.nodes):len(a.nodes)]
-	}
-	return append(tilePlan(nil), out...)
+	// Into the layer's arena (planArena, every planner's), not a slice of
+	// its own.
+	a := c.planArena
+	k := len(a.nodes)
+	a.nodes = append(a.nodes, out...)
+	return a.nodes[k:len(a.nodes):len(a.nodes)]
 }
 
 // planArena holds the kept plans of a layer's tiles (keepPlan), kept from

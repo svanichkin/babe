@@ -234,13 +234,10 @@ func chatIn(cs []chatColour, c chatColour) bool {
 }
 
 // encodeChatColours codes the colours (cols) of a picture.
-// m: the models (carried from picture to picture by video; nil: new);
+// m: the models (carried from picture to picture by video);
 // above, left: each colour's neighbours' (chatNear).
 func encodeChatColours(cols []chatColour, roles []byte, step byte, m *chatModels, above, left []int32) []byte {
 	e := newCtxEncoder(make([]byte, 0, len(cols)))
-	if m == nil {
-		m = newChatModels()
-	}
 	prev := [2]chatColour{{128, 16, 16}, {128, 16, 16}}
 	st := max(1, int(step))
 	for i, c := range cols {
@@ -300,19 +297,13 @@ func encodeChatColours(cols []chatColour, roles []byte, step byte, m *chatModels
 // decodeChatColours decodes n colours coded by encodeChatColours.
 func decodeChatColours(src []byte, roles []byte, step byte, m *chatModels, above, left []int32) ([]chatColour, error) {
 	d := newCtxDecoder(src)
-	if m == nil {
-		m = newChatModels()
-	}
 	n := len(roles)
 	cols := make([]chatColour, n)
 	prev := [2]chatColour{{128, 16, 16}, {128, 16, 16}}
 	st := max(1, int(step))
 	for i := range cols {
 		r := roles[i]
-		if r == 2 {
-			if i == 0 {
-				return nil, fmt.Errorf("block video: a shared colour first")
-			}
+		if r == 2 { // a two-tone block's second: its first before (chatRoles)
 			pr := prev[1]
 			if above[i] >= 0 && above[i] < int32(i) {
 				pr = cols[above[i]]
@@ -556,9 +547,7 @@ func (v *BlockVideoEncoder) encodeChat(img *image.YCbCr, q int) ([]byte, []byte,
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(b) < 5 || string(b[:4]) != blockMagic {
-		return nil, nil, fmt.Errorf("block video: the chat mode needs a block picture")
-	}
+	// A block picture (ModeBlock under q100; padded only by Encode).
 	quartered := b[4]>>4 == 4 && b[4]&15 == 8
 	step := byte(e.ch[chY].quantStep) // the luma's as coded
 	cols := chatColours(img, e.ch[chY].cells, quartered, int(step))

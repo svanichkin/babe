@@ -966,10 +966,7 @@ func decodeCellColours(data []byte, recs [][]byte, w, h int, parallel bool, rgbO
 	}
 	tol := [3]int{int(data[0]), int(data[3]), int(data[3])}
 	rgb, border, lossless, priors := data[1]&16 != 0, data[1]&32 != 0, data[1]&64 != 0, data[1]&128 != 0
-	if priors && len(ccPriors) == 0 {
-		return nil, errCellColours
-	}
-	if int(data[1]&15) != len(recs) || lossless && tol != [3]int{} || rgb && (len(recs) != 3 || rgbOut == nil) || border && !rgb {
+	if int(data[1]&15) != len(recs) || lossless && tol != [3]int{} || rgb && (len(recs) != 3 || rgbOut == nil) || border != rgb { // border: the RGB's (the coder's)
 		return nil, errCellColours
 	}
 	if rgb {
@@ -1092,14 +1089,12 @@ func cellsRGBToYCCRow(rgb, ycc [][]byte, masks []uint64, w, h, tr int) {
 }
 
 // pasteCellRGB writes the cells' exact colours rgb over the RGBA pixels.
-func pasteCellRGB(pix []byte, stride int, rgb [3][]byte, masks []uint64, w, h int, border bool) {
+func pasteCellRGB(pix []byte, stride int, rgb [3][]byte, masks []uint64, w, h int) {
 	tilesX := (w + bspTile - 1) / bspTile
 	runParallel((len(masks)+tilesX-1)/tilesX, true, func(tr int) {
 		pasteCellRGBRow(pix, stride, rgb, masks, w, h, tr)
 	})
-	if !border {
-		return
-	}
+	// The part cells along the border (RGB cells hold them).
 	// The part cells along the right and bottom sides.
 	wx, wy := w/bspHybridSide*bspHybridSide, h/bspHybridSide*bspHybridSide
 	put := func(x, y int) {
@@ -1141,7 +1136,7 @@ func pasteCellRGBRow(pix []byte, stride int, rgb [3][]byte, masks []uint64, w, h
 
 // pasteCellYCC is pasteCellRGB into Y, Cb, Cr planes (w a row): each
 // cell pixel's RGB as rgba2ycc turns it.
-func pasteCellYCC(y, cb, cr []byte, rgb [3][]byte, masks []uint64, w, h int, border bool) {
+func pasteCellYCC(y, cb, cr []byte, rgb [3][]byte, masks []uint64, w, h int) {
 	put := func(o int) {
 		r, g, b := int32(rgb[0][o]), int32(rgb[1][o]), int32(rgb[2][o])
 		y[o] = uint8((77*r + 150*g + 29*b + 128) >> 8)
@@ -1162,9 +1157,7 @@ func pasteCellYCC(y, cb, cr []byte, rgb [3][]byte, masks []uint64, w, h int, bor
 			}
 		}
 	}
-	if !border {
-		return
-	}
+	// The part cells along the border (RGB cells hold them).
 	// The part cells along the right and bottom sides.
 	wx, wy := w/bspHybridSide*bspHybridSide, h/bspHybridSide*bspHybridSide
 	for yy := 0; yy < h; yy++ {

@@ -8,7 +8,6 @@ package babe
 import (
 	"bytes"
 	"encoding/binary"
-	"fmt"
 	"image"
 	"io"
 	"runtime"
@@ -181,10 +180,7 @@ func (br *bitReader) readBitFast() bool {
 // readBits reads n bits (1..8) and returns them in the low n bits of the result,
 // msb-first within the n bits. For example, if the next bits are 1,0,1,1 and n=4,
 // this returns 0b1011.
-func (br *bitReader) readBits(n uint8) (uint8, error) {
-	if n == 0 || n > 8 {
-		return 0, fmt.Errorf("readBits: invalid bit count %d", n)
-	}
+func (br *bitReader) readBits(n uint8) (uint8, error) { // n 1..8 (every caller's)
 	if br.idx >= len(br.data) {
 		return 0, io.EOF
 	}

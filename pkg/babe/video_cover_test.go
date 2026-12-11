@@ -167,6 +167,20 @@ func TestBlockVideoDamage(t *testing.T) {
 		}
 	}
 	blockVideoDamageFrames(t, frames)
+	// The chat mode.
+	enc = NewBlockVideoEncoder(NewEncoder())
+	enc.Chat = true
+	frames = frames[:0]
+	for f := 0; f < 5; f++ {
+		b, err := enc.Encode(sceneFrame(f*2, 64, 48, image.YCbCrSubsampleRatio420), 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > 0 {
+			frames = append(frames, bytes.Clone(b))
+		}
+	}
+	blockVideoDamageFrames(t, frames)
 }
 
 // blockVideoDamageFrames decodes frames (a keyframe first) each without a

@@ -130,3 +130,17 @@ func TestBoxBlurLargeRadius(t *testing.T) {
 		}
 	}
 }
+
+// TestKernelsNoRows calls the kernels with no rows: nothing summed, the
+// tables left alone.
+func TestKernelsNoRows(t *testing.T) {
+	var sat [65 * 65]uint32
+	if sadRows(nil, nil, 64, 16, 0) != 0 || sadOffRows(nil, nil, 64, 16, 0, 3) != 0 || sumRows(nil, 64, 16, 0) != 0 || sad8(nil, nil, 8, 8, 0) != 0 {
+		t.Fatal("a sum of no rows")
+	}
+	satSqDiff(nil, nil, 64, &sat, 0)
+	satSum(nil, 64, &sat, 0)
+	if s, _ := halfSAD16(nil, nil, 16, 0, 1, 0); s != 0 {
+		t.Fatal("a half SAD of no rows")
+	}
+}

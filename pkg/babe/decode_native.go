@@ -92,19 +92,16 @@ func (z *textScratch) textYCC(d *Decoder, cols, rows, w, h int) {
 	d.setYCC(yp, cbp, crp, w, w, w, h)
 }
 
-// PictureNative is Picture handed over as DecodeNative hands a picture
-// over: the planes when converting them gives Picture's RGBA (the RGB
-// stages' last pass skipped), else the RGBA. The planes are the decoder's
-// own (a video's reference among them), valid until its next Decode.
+// PictureNative is Picture handed over as planes, as DecodeNative hands a
+// split picture over (converting them gives Picture's RGBA; the RGB
+// stages' last pass skipped). The planes are the decoder's own (a video's
+// reference among them), valid until its next Decode.
 func (d *Decoder) PictureNative() (image.Image, error) {
 	d.yccWanted, d.yccReady = true, false
-	im, err := d.Picture()
+	_, err := d.Picture() // bspRGB: the planes, wanted, are set
 	d.yccWanted = false
 	if err != nil {
 		return nil, err
 	}
-	if d.yccReady {
-		return &d.ycc, nil
-	}
-	return im, nil
+	return &d.ycc, nil
 }

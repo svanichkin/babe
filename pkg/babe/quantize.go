@@ -17,13 +17,12 @@ func profileForQuality(q int) int {
 		{60, 79 * 256}, {70, 88 * 256}, {75, 92 * 256}, {80, 95 * 256},
 		{85, 97 * 256}, {90, 98 * 256}, {99, 99*256 + 192}, {100, 100 * 256},
 	}
-	for i := 1; i < len(points); i++ {
-		a, b := points[i-1], points[i]
-		if q <= b[0] {
-			return a[1] + (q-a[0])*(b[1]-a[1])/(b[0]-a[0])
-		}
+	i := 1
+	for q > points[i][0] { // q is at most the last point's
+		i++
 	}
-	return 100 * 256
+	a, b := points[i-1], points[i]
+	return a[1] + (q-a[0])*(b[1]-a[1])/(b[0]-a[0])
 }
 
 // interpolateFP linearly interpolates integer quantization steps from a profile.

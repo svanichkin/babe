@@ -118,7 +118,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			ctx++
 		}
 		var v uint32
-		if c.sc.e != nil && c.hasPlan() && c.planNode(index).copy {
+		if c.sc.e != nil && c.planNode(index).copy {
 			v = 1
 		}
 		if c.sc.bit(&c.m.bcopy[ctx], v) != 0 {
@@ -145,7 +145,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			var mv [2]int
 			if len(c.tileMVs) > 0 {
 				use, which := uint32(0), 0
-				if c.sc.e != nil && c.hasPlan() {
+				if c.sc.e != nil {
 					if m := c.planNode(index).copyMV; m > 0 {
 						use, which = 1, c.mvMap[m-1]
 					}
@@ -162,7 +162,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			}
 			// The luma's offset.
 			off := 0
-			if c.sc.e != nil && c.hasPlan() {
+			if c.sc.e != nil {
 				off = int(c.planNode(index).copyOff)
 			}
 			var has uint32
@@ -225,7 +225,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			dir := dirs[0]
 			if len(dirs) == 2 {
 				var dv uint32
-				if c.sc.e != nil && c.hasPlan() {
+				if c.sc.e != nil {
 					nd := c.planNode(index)
 					if c.inherit && nd.dirL || !(c.inherit) && nd.dir {
 						dv = 1
@@ -240,7 +240,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			if len(c.joint) > 0 && !c.inherit {
 				// Chroma may be coded once here for the whole subtree.
 				var hv uint32
-				if c.sc.e != nil && c.hasPlan() && c.planNode(index).chere {
+				if c.sc.e != nil && c.planNode(index).chere {
 					hv = 1
 				}
 				if c.sc.bit(&c.m.bchere[min(depth, bspSplitDepths-1)], hv) != 0 {
@@ -253,7 +253,7 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			}
 			if ternaryAllowed(w, h, dir) {
 				var tv uint32
-				if c.sc.e != nil && c.hasPlan() {
+				if c.sc.e != nil {
 					nd := c.planNode(index)
 					if inherited && nd.ternL || !(inherited) && nd.tern {
 						tv = 1
@@ -331,8 +331,7 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 	// A row of the copy's id, size and copied flag, copied into each row.
 	var ids [bspTile]uint32
 	var sizes, ones [bspTile]uint8
-	tw := min(w, bspTile)
-	for i := range tw {
+	for i := range w { // a node of a tile: at most bspTile across
 		sizes[i], ones[i] = s, 1
 	}
 	copyIn := func(ch *bspChannel, off int) {
@@ -343,7 +342,7 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 			}
 		}
 		id := uint32(1 + y*ch.w + x)
-		for i := range tw {
+		for i := range w {
 			ids[i] = id
 		}
 		// Decoding, only the block's own pixels are made.
@@ -390,16 +389,9 @@ func (c *bspCoder) copyBlock(x, y, w, h, depth int, mv [2]int, off int) {
 				}
 			}
 			copy(ch.copyVal[o:o+w], rec)
-			if w <= bspTile {
-				copy(ch.copyID[o:o+w], ids[:w])
-				copy(ch.size[o:o+w], sizes[:w])
-				copy(ch.copied[o:o+w], ones[:w])
-			} else {
-				cid, size, copied := ch.copyID[o:o+w], ch.size[o:o+w], ch.copied[o:o+w]
-				for i := range cid {
-					cid[i], size[i], copied[i] = id, s, 1
-				}
-			}
+			copy(ch.copyID[o:o+w], ids[:w])
+			copy(ch.size[o:o+w], sizes[:w])
+			copy(ch.copied[o:o+w], ones[:w])
 		}
 	}
 	copyIn(c.ch, off)
@@ -662,14 +654,12 @@ func temporalPredict(ch *bspChannel, x, y, w, h, pred int) int {
 	return (pred + leafMean(ch, ch.ref, x, y, w, h) + 1) / 2
 }
 
-// leafMean is the level index of the source block's mean (encoder only).
+// leafMean is the level index of the mean of src's block (a plane of ch's
+// full resolution: temporalPredict's reference).
 func leafMean(ch *bspChannel, src []byte, x, y, w, h int) int {
 	lv := &ch.lv
 	var s int64
 	W := ch.w
-	if ch.sub != 0 {
-		W = ch.lw // the source at the luma's resolution
-	}
 	for py := y; py < y+h; py++ {
 		for _, v := range src[py*W+x : py*W+x+w] {
 			s += int64(v)
@@ -700,17 +690,10 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 	excl := sib.state == 1
 	var want [3]int
 	if c.sc.e != nil {
-		if c.hasPlan() {
-			nd := c.planNode(index)
-			want[0] = int(lv.idx[nd.level])
-			for n, j := range c.joint {
-				want[n+1] = int(j.ch.lv.idx[nd.clevel[n]])
-			}
-		} else {
-			want[0] = leafMean(ch, c.src, x, y, w, h)
-			for n, j := range c.joint {
-				want[n+1] = leafMean(j.ch, j.src, x, y, w, h)
-			}
+		nd := c.planNode(index)
+		want[0] = int(lv.idx[nd.level])
+		for n, j := range c.joint {
+			want[n+1] = int(j.ch.lv.idx[nd.clevel[n]])
 		}
 	}
 	var got [3]int
@@ -834,7 +817,7 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 	fillLeaf(ch, x, y, w, h, depth, lv.lvl[idx])
 	if c.btcOn && btcEligible(w, h) {
 		btc := false
-		if c.sc.e != nil && c.hasPlan() {
+		if c.sc.e != nil {
 			btc = c.planNode(index).btc
 		}
 		tex, err := c.btcLeaf(x, y, w, h, lv.lvl[idx], btc)

@@ -8,6 +8,7 @@ import (
 	"image/draw"
 	"math/rand"
 	"testing"
+	"time"
 )
 
 // mixedPicture has smooth gradients, fine noise, hard edges and flat
@@ -363,5 +364,118 @@ func (t tallImage) At(x, y int) color.Color { return color.RGBA{} }
 func TestBlockPaddedTooLarge(t *testing.T) {
 	if _, err := NewEncoder().Encode(tallImage{image.Rect(0, 0, 1, maxImagePixels)}, 50, false); err == nil {
 		t.Fatal("padded past the limit")
+	}
+}
+
+type failReader struct{}
+
+func (failReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+// TestSmallAPI covers the small public helpers: the text grid, block
+// video's frame kinds and pictures before a keyframe, a failing reader,
+// the native picture of every mode, the rate's owing and refreshes.
+func TestSmallAPI(t *testing.T) {
+	if c, r := TextGrid(320, 240, 1); c <= 0 || r <= 0 {
+		t.Fatal("no text grid")
+	}
+	enc := NewBlockVideoEncoder(NewEncoder())
+	key, _ := enc.Encode(sceneFrame(0, 32, 32, image.YCbCrSubsampleRatio420), 30)
+	key = bytes.Clone(key)
+	enc.Encode(sceneFrame(1, 32, 32, image.YCbCrSubsampleRatio420), 30)
+	enc.Resync(enc.FrameNumber() - 1)
+	resync, _ := enc.Encode(sceneFrame(2, 32, 32, image.YCbCrSubsampleRatio420), 30)
+	if !BlockVideoKeyframe(key) || BlockVideoKeyframe(resync) {
+		t.Fatal("keyframes told wrong")
+	}
+	if _, ok := BlockVideoResyncSince(resync); !ok {
+		t.Fatal("a resync frame not told")
+	}
+	if _, ok := BlockVideoResyncSince(key); ok {
+		t.Fatal("a keyframe told a resync frame")
+	}
+	sd := NewSplitVideoDecoder(NewDecoder())
+	if _, ok := sd.LastGood(); ok {
+		t.Fatal("a frame before any")
+	}
+	if _, ok := sd.LastMark(); ok {
+		t.Fatal("a mark before any")
+	}
+	bd := NewBlockVideoDecoder(NewDecoder())
+	if bd.Picture() != nil || bd.PictureNative() != nil {
+		t.Fatal("a picture before a keyframe")
+	}
+	if _, err := NewDecoder().DecodeFrom(failReader{}, false); err == nil {
+		t.Fatal("a failed read decoded")
+	}
+	for _, mode := range []Mode{ModeSplit} {
+		for _, q := range []int{40, 95} {
+			e := NewEncoder()
+			e.Mode = mode
+			data, err := e.Encode(damagePhoto(40, 30, 11), q, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := NewDecoder()
+			if _, _, _, _, _, err := d.DecodePlanes(data); err != nil {
+				t.Fatal(err)
+			}
+			if im, err := d.PictureNative(); err != nil || im == nil {
+				t.Fatalf("mode %v q%d: no native picture: %v", mode, q, err)
+			}
+		}
+	}
+	rate := NewBlockVideoRate(1000)
+	frame := sceneFrame(0, 32, 32, image.YCbCrSubsampleRatio420)
+	rate.Next(frame, 0)
+	rate.Sent(100000, false) // far over: owing
+	if _, send, _ := rate.Next(frame, time.Millisecond); send {
+		t.Fatal("sent while owing")
+	}
+	rate.Sent(0, false)
+	rate.Sent(500, true)
+}
+
+// TestChatNearOrder gives chatNear blocks out of raster order: a
+// neighbour not yet passed is none.
+func TestChatNearOrder(t *testing.T) {
+	above, left := chatNear([]chatBlock{{4, 4, 4, true}, {0, 4, 4, false}, {4, 0, 4, false}, {0, 0, 4, false}})
+	if above[0] != -1 || left[0] != -1 || left[2] != -1 {
+		t.Fatalf("above %v left %v", above, left)
+	}
+}
+
+// TestQuantizeLevels checks quantizeLevel against its formula at every
+// plain step, and the quality profile's ends and beyond.
+func TestQuantizeLevels(t *testing.T) {
+	for step := 1; step <= 200; step++ {
+		for v := 0; v < 256; v++ {
+			want := v
+			if step > 1 {
+				want = min(255, (v+step/2)/step*step)
+			}
+			if got := quantizeLevel(uint8(v), step); int(got) != want {
+				t.Fatalf("step %d v %d: %d, want %d", step, v, got, want)
+			}
+		}
+	}
+	for _, c := range [][2]int{{-5, 0}, {0, 0}, {1, 10 * 256}, {100, 100 * 256}, {150, 100 * 256}} {
+		if got := profileForQuality(c[0]); got != c[1] {
+			t.Fatalf("q%d: %d, want %d", c[0], got, c[1])
+		}
+	}
+}
+
+// TestSplitShortReference refuses a reference shorter than the planes.
+func TestSplitShortReference(t *testing.T) {
+	e := NewEncoder()
+	e.Mode = ModeSplit
+	data, err := e.Encode(damagePhoto(40, 30, 14), 50, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := NewDecoder()
+	d.Ref = [3][]byte{make([]byte, 10), make([]byte, 10), make([]byte, 10)}
+	if _, err := d.Decode(data, false); err == nil {
+		t.Fatal("a short reference used")
 	}
 }

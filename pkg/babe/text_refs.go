@@ -69,12 +69,6 @@ func (s *refs) at(id uint16) *refFrame {
 
 func (s *refs) slot(id uint16) *refFrame { return &s.ring[int(id)%refRing] }
 
-func (s *refs) clear() {
-	for i := range s.ring {
-		s.ring[i].valid = false
-	}
-}
-
 // encoderRefs is the encoder's side.
 type encoderRefs struct {
 	on      bool

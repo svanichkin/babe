@@ -142,11 +142,8 @@ func (c *bspCoder) btcCellSum(x0, y0, x1, y1 int, sat bool) float64 {
 // and q its bit less the share p of the leaf up, over the pixels Σr·q is
 // the sum up less its share of total, Σq² is the count up times 1-p, and a
 // texture of amplitude a removes 2a·Σr·q - a²·Σq².
-func (c *bspCoder) btcFitK(x, y, w, h, k int, total int, sat bool, st float64) (btcFit, bool) {
-	gx, gy, ok := btcGrid(w, h, k)
-	if !ok {
-		return btcFit{}, false
-	}
+// gx, gy: the cells across and down (btcGrid, which the caller checked).
+func (c *bspCoder) btcFitK(x, y, w, h, k, gx, gy int, total int, sat bool, st float64) (btcFit, bool) {
 	nn := w * h
 	var rows [64]uint64 // the mask by rows, column i at bit i
 	ones, sumUp := 0, 0
@@ -284,7 +281,7 @@ func (c *bspCoder) btcBest(x, y, w, h int, v byte, sse, lam float64, sat bool) (
 		if !ok || sse <= lam*btcBits(0.25*float64(gx*gy), 1) {
 			continue
 		}
-		f, ok := c.btcFitK(x, y, w, h, k, total, sat, st)
+		f, ok := c.btcFitK(x, y, w, h, k, gx, gy, total, sat, st)
 		if !ok {
 			continue
 		}

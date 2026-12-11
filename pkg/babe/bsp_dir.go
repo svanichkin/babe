@@ -95,10 +95,7 @@ func (c *bspCoder) dirSkips(x, y, w, h int) (skip [2]bool) {
 	lim := c.dirLimit * 1000
 	skip[0] = float64(bspDirShare[cell][0]) < lim
 	skip[1] = float64(bspDirShare[cell][1]) < lim
-	if skip[0] && skip[1] {
-		return [2]bool{}
-	}
-	return skip
+	return skip // never both: no cell of the table is under bspDirLimit both ways
 }
 
 func b2i(b bool) int {

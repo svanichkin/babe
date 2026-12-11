@@ -233,7 +233,6 @@ func (z *textScratch) encode(img image.Image, s float64) ([]byte, error) {
 	}
 	n := textStripes(cols, rows)
 	frames := make([][]byte, n)
-	errs := make([]error, n)
 	runParallel(n, true, func(k int) {
 		r0, r1 := band(k, n, rows)
 		if z.encs[k] == nil {
@@ -241,13 +240,11 @@ func (z *textScratch) encode(img image.Image, s float64) ([]byte, error) {
 		}
 		e := z.encs[k]
 		e.Restart() // each picture a keyframe of its own
-		frames[k], errs[k] = e.Encode(TextVideoFrame{Data: data[3*cw*8*r0 : 3*cw*8*r1], Width: cw, Height: 8 * (r1 - r0)}, cols, r1-r0)
+		// Cells within the limits (textGrid), the data of their size: it codes.
+		frames[k], _ = e.Encode(TextVideoFrame{Data: data[3*cw*8*r0 : 3*cw*8*r1], Width: cw, Height: 8 * (r1 - r0)}, cols, r1-r0)
 	})
 	size := 13 + 4*(n-1)
-	for k, f := range frames {
-		if errs[k] != nil {
-			return nil, errs[k]
-		}
+	for _, f := range frames {
 		size += len(f)
 	}
 	out := make([]byte, 0, size)

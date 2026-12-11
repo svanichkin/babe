@@ -54,12 +54,11 @@ var blendScreenTols = [...]struct{ q, tol int }{
 }
 
 func blendScreenTol(q int) int {
-	for _, t := range blendScreenTols {
-		if q >= t.q {
-			return t.tol
-		}
+	i := 0
+	for q < blendScreenTols[i].q { // q is at least the last's, 0
+		i++
 	}
-	return 160
+	return blendScreenTols[i].tol
 }
 
 // Screen content (cellMap.screen): text, interfaces, diagrams. From

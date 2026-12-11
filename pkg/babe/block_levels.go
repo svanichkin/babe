@@ -69,7 +69,7 @@ func blockLevels(sums []uint16, area, step int, t *[256]uint8) {
 		}
 		return
 	}
-	sortInts(lv)
+	// lv is ascending: v ascends, quantizeLevel keeps the order.
 	// Lloyd: each value to its nearest level, each level to its values' mean.
 	for range 12 {
 		sum := make([]int, len(lv))
@@ -108,13 +108,5 @@ func blockLevels(sums []uint16, area, step int, t *[256]uint8) {
 			k++
 		}
 		t[v] = uint8(lv[k])
-	}
-}
-
-func sortInts(a []int) {
-	for i := 1; i < len(a); i++ {
-		for j := i; j > 0 && a[j] < a[j-1]; j-- {
-			a[j], a[j-1] = a[j-1], a[j]
-		}
 	}
 }

@@ -197,24 +197,18 @@ var blockVideoSub = 4
 var blockVideoSubFrom = 20
 
 // subAt is plane (w wide) at x + hx/4, y + hy/4 (hx, hy in quarter pixels),
-// times 16 when round is false.
-func subAt(plane []byte, w, x, y, hx, hy int, round bool) int {
+// rounded.
+func subAt(plane []byte, w, x, y, hx, hy int) int {
 	ix, iy := x+hx>>2, y+hy>>2
 	fx, fy := hx&3, hy&3
 	i := iy*w + ix
 	if fx == 0 && fy == 0 {
-		if round {
-			return int(plane[i])
-		}
-		return 16 * int(plane[i])
+		return int(plane[i])
 	}
 	bx, by := min(fx, 1), min(fy, 1)
 	v := (4-fx)*(4-fy)*int(plane[i]) + fx*(4-fy)*int(plane[i+bx]) +
 		(4-fx)*fy*int(plane[i+by*w]) + fx*fy*int(plane[i+by*w+bx])
-	if round {
-		return (v + 8) >> 4
-	}
-	return v
+	return (v + 8) >> 4
 }
 
 // subRow is subAt (rounded) for len(dst) pixels of row y from x0 on.
@@ -316,8 +310,10 @@ type BlockVideoEncoder struct {
 	flate          videoFlate
 }
 
-// NewBlockVideoEncoder codes with enc (the block mode: its ladder off).
+// NewBlockVideoEncoder codes with enc in the block mode (ModeBlock, as
+// every caller had it; its ladder off).
 func NewBlockVideoEncoder(enc *Encoder) *BlockVideoEncoder {
+	enc.Mode = ModeBlock
 	enc.palCarry = &palCarry{}
 	v := &BlockVideoEncoder{Enc: enc, dec: BlockVideoDecoder{Dec: NewDecoder(), coder: true}, resync: -1}
 	v.dec.Dec.palCarry = &palCarry{}
@@ -1608,7 +1604,7 @@ func (d *BlockVideoDecoder) lumaOffset(p *videoPlanes, frame *image.YCbCr, tx, t
 			continue
 		}
 		for x := x0; x < x1; x++ {
-			s += int(frame.Y[frame.YOffset(x, y)]) - subAt(p.y, d.w, x, y, dx, dy, true)
+			s += int(frame.Y[frame.YOffset(x, y)]) - subAt(p.y, d.w, x, y, dx, dy)
 		}
 	}
 	n := (x1 - x0) * (y1 - y0)
@@ -1697,11 +1693,8 @@ func (d *BlockVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty,
 	}
 	// Every other shift first (by every other row), then the eight around
 	// the best (by all).
-	step := 2
-
-	if step > 1 {
-		rows = 2
-	}
+	const step = 2
+	rows = 2
 	for dy := -blockCopyReach; dy <= blockCopyReach; dy += step {
 		for dx := -blockCopyReach; dx <= blockCopyReach; dx += step {
 			try(dx, dy)
@@ -1710,20 +1703,14 @@ func (d *BlockVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty,
 	if best < 0 {
 		return 0, 0, false
 	}
-	if step > 1 {
-		cx, cy := bx, by
-		if rows > 1 {
-			// The coarse best again by all rows, to compare with.
-			rows, best = 1, -1
-			try(cx, cy)
-			if best < 0 {
-				return 0, 0, false
-			}
-		}
-		for dy := -1; dy <= 1; dy++ {
-			for dx := -1; dx <= 1; dx++ {
-				try(cx+dx, cy+dy)
-			}
+	// The coarse best again by all rows (a shift it took: allowed), to
+	// compare with.
+	cx, cy := bx, by
+	rows, best = 1, -1
+	try(cx, cy)
+	for dy := -1; dy <= 1; dy++ {
+		for dx := -1; dx <= 1; dx++ {
+			try(cx+dx, cy+dy)
 		}
 	}
 	// Then the eight half pixels around the best whole one, the eight

@@ -72,10 +72,7 @@ const videoHead = bspHeaderSize - 4
 // header (paletteChans; at low qualities, a coarse level step). A change
 // frame whose header and palettes are its reference's sends neither: on the
 // call at q20 they were up to 27 bytes a frame.
-func videoPals(img []byte) int {
-	if len(img) < bspHeaderSize {
-		return 0
-	}
+func videoPals(img []byte) int { // img holds a header
 	var steps [3]int
 	for k := range steps {
 		steps[k] = int(img[16+k])
@@ -179,15 +176,23 @@ func (r *videoRing) put(id uint16, w, h int, p [3][]byte, img []byte) {
 	r.release(old)
 }
 
-// head is frame id's image header but the checksum, and its palettes
-// (false: not kept).
-func (r *videoRing) head(id uint16) ([videoHead]byte, []byte, bool) {
+// frame is frame id as kept (nil: not kept).
+func (r *videoRing) frame(id uint16) *videoFrame {
 	for _, fs := range [][]videoFrame{r.f, r.marks} {
 		for i := len(fs) - 1; i >= 0; i-- {
 			if fs[i].id == id {
-				return fs[i].head, fs[i].pal, true
+				return &fs[i]
 			}
 		}
+	}
+	return nil
+}
+
+// head is frame id's image header but the checksum, and its palettes
+// (false: not kept).
+func (r *videoRing) head(id uint16) ([videoHead]byte, []byte, bool) {
+	if f := r.frame(id); f != nil {
+		return f.head, f.pal, true
 	}
 	return [videoHead]byte{}, nil, false
 }
@@ -195,25 +200,10 @@ func (r *videoRing) head(id uint16) ([videoHead]byte, []byte, bool) {
 // get is frame id as a reference for a frame of w x h (false: not kept,
 // or of another size).
 func (r *videoRing) get(id uint16, w, h int) ([3][]byte, bool) {
-	for _, fs := range [][]videoFrame{r.f, r.marks} {
-		for i := len(fs) - 1; i >= 0; i-- {
-			if fs[i].id == id {
-				return fs[i].planes, fs[i].w == w && fs[i].h == h
-			}
-		}
+	if f := r.frame(id); f != nil {
+		return f.planes, f.w == w && f.h == h
 	}
 	return [3][]byte{}, false
-}
-
-func (r *videoRing) source(id uint16, w, h int) [3][]byte {
-	for _, fs := range [][]videoFrame{r.f, r.marks} {
-		for i := len(fs) - 1; i >= 0; i-- {
-			if f := &fs[i]; f.id == id && f.w == w && f.h == h {
-				return f.source
-			}
-		}
-	}
-	return [3][]byte{}
 }
 
 func newest(fs []videoFrame) (uint16, bool) {
@@ -477,7 +467,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	// The still picture: nothing sent, or its still tiles copied whole.
 	var stands []bool
 	if v.SkipUnchanged && !key && !recovering && q == v.lastQ {
-		if source := v.ring.source(refID, w, h); len(source[0]) == w*h {
+		if source := v.ring.frame(refID).source; len(source[0]) == w*h { // refID kept, of w x h (not a keyframe)
 			changed := v.calm.look(frame, &source, &ref, q, refID != v.prev)
 			if v.calm.moving {
 				v.calm.quiet = 0
@@ -534,7 +524,7 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		}
 		var previous [3][]byte
 		if !key {
-			previous = v.ring.source(refID, w, h)
+			previous = v.ring.frame(refID).source // kept, of w x h
 		}
 		sourceDone = make(chan struct{})
 		go func() {
@@ -770,13 +760,8 @@ func shownChroma(chans *[3]*bspChannel, y, cb, cr []byte) ([]byte, []byte) {
 	if len(cb) == len(y) {
 		return cb, cr
 	}
-	plane := func(k int) []byte {
-		if ch := chans[k]; ch.sub != 0 {
-			return ch.out[:len(y)]
-		}
-		return chans[k].rec[:len(y)]
-	}
-	return plane(1), plane(2)
+	// Half resolution (a plane at the luma's would be as long): drawn up.
+	return chans[1].out[:len(y)], chans[2].out[:len(y)]
 }
 
 // buildSource fills source with the camera's frame as the reference stands

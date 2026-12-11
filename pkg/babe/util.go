@@ -143,8 +143,6 @@ func newLevelMap(step int) levelMap {
 	return m
 }
 
-func (m *levelMap) valid(v byte) bool { return m.lvl[m.idx[v]] == v }
-
 // symCoder runs the same modelling code for encoding and decoding.
 type symCoder struct {
 	e *ctxEncoder

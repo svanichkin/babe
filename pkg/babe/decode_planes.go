@@ -67,9 +67,6 @@ func parseChannel(data []byte, ext bool) channelStreams {
 	return cs
 }
 
-// left is the number of bits br has still to read.
-func (br *bitReader) left() int { return (len(br.data)-br.idx)*8 - int(br.bit) }
-
 // nibMask expands a row of four mask bits (the first pixel the most
 // significant) into four bytes (the first pixel the lowest), 0xff where set:
 // a row of a block drawn as fg&m | bg&^m in one word, as JPEG's decoders
@@ -150,9 +147,7 @@ func (cs *channelStreams) planeBlock(plane []byte, w, x, y, s int) {
 		b := cs.pattern.readBitsFast(4)
 		plane[o], plane[o+1] = pick(b>>3&1), pick(b>>2&1)
 		plane[o+w], plane[o+w+1] = pick(b>>1&1), pick(b&1)
-	case s == 1:
-		plane[o] = pick(cs.pattern.readBitsFast(1))
-	default:
+	default: // the other sides (a single pixel has no pattern: validatePayloadExt)
 		pattern, _ := readPatternComposite(&cs.pattern, s, s)
 		shift := s*s - 1
 		for r := 0; r < s; r++ {
@@ -193,15 +188,8 @@ func (cs *channelStreams) quadPlane(plane []byte, w, fullW, fullH int) {
 			}
 			var v [4]byte
 			for k := range v {
-				t := cs.typ.readBitFast()
-				fg := cs.fg.nextFast()
-				if t {
-					bg := cs.bg.nextFast()
-					if cs.pattern.readBitsFast(1) == 0 {
-						fg = bg
-					}
-				}
-				v[k] = fg
+				cs.typ.readBitFast() // 0: a pixel has no pattern (validateQuadChannel)
+				v[k] = cs.fg.nextFast()
 			}
 			a[0], a[1], b[0], b[1] = v[0], v[1], v[2], v[3]
 		}

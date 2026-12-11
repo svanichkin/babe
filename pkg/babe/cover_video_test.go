@@ -507,3 +507,64 @@ func TestSplitVideoStillAgainstOlder(t *testing.T) {
 		}
 	}
 }
+
+// TestBlockVideoChatWhite codes a white frame in the chat mode at a low
+// quality: its luma a multiple of a coarse step, under 256.
+func TestBlockVideoChatWhite(t *testing.T) {
+	enc := NewBlockVideoEncoder(NewEncoder())
+	enc.Chat = true
+	white := sceneFrame(0, 64, 48, image.YCbCrSubsampleRatio420)
+	for i := range white.Y {
+		white.Y[i] = 255
+	}
+	if _, err := enc.Encode(white, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTextVideoSkipAfterRecover skips an empty change frame only when the
+// last frame sent shows the same: coded against an older frame, it may not.
+func TestTextVideoSkipAfterRecover(t *testing.T) {
+	e := NewTextVideoEncoder(false, 0, 0, false)
+	e.SetRefs(true)
+	e.SetSkipEmpty(true)
+	d := NewTextVideoDecoder()
+	var ids []uint16
+	for _, f := range []int{0, 1, 2, 1} {
+		if len(ids) == 3 {
+			e.RecoverFrom(ids[1]) // frame 1 again against frame 1: unchanged, but 2 was sent last
+		}
+		b, err := e.Encode(textTestFrame(64, 48, f), 16, 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b == nil {
+			t.Fatalf("frame %d skipped", len(ids))
+		}
+		if _, err := d.Decode(b); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := d.LastGood()
+		ids = append(ids, id)
+	}
+}
+
+// TestBlockVideoOneTile codes frames of a single tile and of a single
+// subtile: no shift keeps a copy inside the frame, so none is found.
+func TestBlockVideoOneTile(t *testing.T) {
+	for _, side := range []int{16, 8} {
+		enc := NewBlockVideoEncoder(NewEncoder())
+		dec := NewBlockVideoDecoder(NewDecoder())
+		for f := 0; f < 8; f++ {
+			b, err := enc.EncodeLadder(sceneFrame(f*3, side, side, image.YCbCrSubsampleRatio420), 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(b) > 0 {
+				if err := dec.Decode(bytes.Clone(b)); err != nil {
+					t.Fatalf("%d: frame %d: %v", side, f, err)
+				}
+			}
+		}
+	}
+}

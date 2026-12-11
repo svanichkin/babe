@@ -332,3 +332,101 @@ func TestMergeLayoutShort(t *testing.T) {
 		}
 	}
 }
+
+// TestDamagePayloadCounts checks payloads whose layout and counts do not
+// agree: a merged channel's size stream empty, quad and pixel blocks past
+// the block count, a model of fewer than two symbols.
+func TestDamagePayloadCounts(t *testing.T) {
+	raw := func(q int) []byte {
+		e := NewEncoder()
+		if _, err := e.Encode(damagePhoto(64, 48, 12), q, false); err != nil {
+			t.Fatal(err)
+		}
+		return bytes.Clone(e.raw.Bytes())
+	}
+	merged := raw(10)
+	h, chans := splitPayload(merged)
+	if !h.merged {
+		t.Fatal("not merged")
+	}
+	chans[0].st[0] = nil
+	if validatePayloadExt(joinPayload(merged, 0, chans), false) == nil {
+		t.Fatal("an empty merged layout accepted")
+	}
+	for _, q := range []int{90, 100} { // 1/2 blocks: quads and pixels
+		quads := raw(q)
+		h, chans := splitPayload(quads)
+		if h.small != 1 || h.macro != 2 {
+			t.Fatalf("q%d: blocks %d/%d", q, h.small, h.macro)
+		}
+		for _, n := range []int{0, 1, 3} {
+			chans[0].blocks = n
+			validatePayloadExt(joinPayload(quads, 0, chans), false)
+		}
+		if h.merged { // flagged (none merged): a group merged, never with macroblocks of 2
+			chans[0].st[0] = bytes.Repeat([]byte{0xff}, len(chans[0].st[0]))
+			if validatePayloadExt(joinPayload(quads, 0, chans), false) == nil {
+				t.Fatal("merged macroblocks of 2 accepted")
+			}
+		}
+	}
+	var m byteRangeModel
+	if _, err := readByteRangeModel(make([]byte, 32), 2, &m); err == nil {
+		t.Fatal("a model of no symbols read")
+	}
+}
+
+// TestLosslessPalette16 refuses a paletted picture with 16-bit colours at
+// q100 (its colours not 8-bit).
+func TestLosslessPalette16(t *testing.T) {
+	p := image.NewPaletted(image.Rect(0, 0, 8, 8), color.Palette{color.RGBA64{1, 2, 3, 0xffff}, color.RGBA64{0xffff, 0, 0, 0xffff}})
+	if _, err := NewEncoder().Encode(p, 100, false); err == nil {
+		t.Fatal("a 16-bit palette coded losslessly")
+	}
+}
+
+// TestDamageSplitHybrid changes the bytes of split files' block layers
+// (a screen's cell colours, a photo's noisy cells above blendTop) a few
+// ways, the
+// checksum made right.
+func TestDamageSplitHybrid(t *testing.T) {
+	for _, c := range []struct {
+		pic image.Image
+		q   int
+	}{{damageScreen(64, 48), 40}, {damagePhoto(64, 48, 13), 95}, {damageScreen(64, 48), 99}} {
+		e := NewEncoder()
+		e.Mode, e.Blend = ModeSplit, true
+		data, err := e.Encode(c.pic, c.q, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = bytes.Clone(data)
+		for i := bspHeaderSize; i < min(len(data), bspHeaderSize+400); i++ {
+			for _, v := range []byte{0, 1, 2, 0x7f, 0x80, 0xff} {
+				bad := bytes.Clone(data)
+				bad[i] = v
+				binary.BigEndian.PutUint32(bad[20:], bspChecksum(bad))
+				if err := decodeAll(bad); err != nil {
+					t.Fatalf("q%d byte %d = %d: %v", c.q, i, v, err)
+				}
+			}
+		}
+	}
+}
+
+// TestUnpackDeltaShort reads change frames cut inside their reference's
+// number and inside their palettes.
+func TestUnpackDeltaShort(t *testing.T) {
+	var rh [videoHead]byte
+	rh[12], rh[16] = 128|8|32, 32 // a luma palette of step 32
+	head := func(uint16) ([videoHead]byte, []byte, bool) { return rh, nil, true }
+	for _, data := range [][]byte{
+		{videoDelta | videoRefBack, 0, 5},
+		{videoDelta | videoRefID, 0, 5, 1},
+		{videoDelta, 0, 5, 0, 0, 1}, // the checksum's half, then one byte of the palette
+	} {
+		if _, _, err := unpackDelta(data, head); err == nil {
+			t.Fatalf("%x: a short frame read", data)
+		}
+	}
+}

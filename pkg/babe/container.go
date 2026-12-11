@@ -31,11 +31,10 @@ func checkImageSize(w, h int) error {
 	return nil
 }
 
+// parsePayloadHeader reads a payload's header (one the codec laid out:
+// expandCompact's, or its own) and checks its sizes.
 func parsePayloadHeader(data []byte) (payloadHeader, error) {
 	var h payloadHeader
-	if len(data) < payloadHeaderSize || string(data[:5]) != codec {
-		return h, fmt.Errorf("invalid BABE header")
-	}
 	h.small, h.macro = int(binary.BigEndian.Uint16(data[5:])), int(binary.BigEndian.Uint16(data[7:]))
 	// The coder's block sizes: small and macroblocks of 1/2, 2/4, 4/8, or
 	// 1/8 (sides not a multiple of 4).

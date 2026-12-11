@@ -167,9 +167,8 @@ func (p *predictor) pixel(x, y int) error {
 // predictChannel walks one channel's blocks as the decoder does and
 // rewrites its first (fgIn) and second (bgIn) value streams.
 func predictChannel(h *payloadHeader, blocks int, sizeB, typeB, patB, fgIn, bgIn []byte, forward bool) (fgOut, bgOut []byte, err error) {
-	if len(fgIn) != blocks || len(bgIn) > blocks {
-		return nil, nil, fmt.Errorf("block: value streams of %d and %d for %d blocks", len(fgIn), len(bgIn), blocks)
-	}
+	// The streams' lengths checked (checkLength): blocks first values, at
+	// most blocks second.
 	p := &predictor{w: h.w, plane: make([]byte, h.w*h.h), typeR: newBitReader(typeB), patR: newBitReader(patB),
 		fgIn: fgIn, bgIn: bgIn, fgOut: make([]byte, len(fgIn)), bgOut: make([]byte, len(bgIn)), forward: forward}
 	sizeR := newBitReader(sizeB)

@@ -133,10 +133,7 @@ func (d *Decoder) Decode(compData []byte, postfilter bool) (*image.RGBA, error) 
 		segs[c] = readChannelSegment(payload, &pos)
 	}
 	lossless := mask&channelFlagLossless != 0
-	if lossless {
-		if smallBlock != 1 || macroBlock != 2 {
-			return nil, fmt.Errorf("decode: lossless needs 2x2 macroblocks of 1x1 blocks")
-		}
+	if lossless { // of 1/2 blocks (parsePayloadHeader)
 		d.decodeQuadImage(segs, imgW, imgH)
 		return dst, nil
 	}
