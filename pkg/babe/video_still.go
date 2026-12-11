@@ -123,12 +123,7 @@ func (*splitStill) rects(w, h int, f func(i, x0, y0, x1, y1 int)) {
 // frame (old) by the floor alone: the limit's leave would show that frame's.
 func (s *splitStill) look(frame *image.YCbCr, source, shown *[3][]byte, q int, old bool) (changed bool) {
 	w, h := frame.Rect.Dx(), frame.Rect.Dy()
-	tw, th := (w+splitStill16-1)/splitStill16, (h+splitStill16-1)/splitStill16
-	if len(s.changed) != tw*th {
-		s.changed, s.near = make([]bool, tw*th), make([]bool, tw*th)
-		s.age, s.stood, s.after = make([]uint16, tw*th), make([]uint16, tw*th), make([]int, tw*th)
-		s.cam = [3][]byte{}
-	}
+	tw, th := (w+splitStill16-1)/splitStill16, (h+splitStill16-1)/splitStill16 // sized by sent: a frame of this size was sent (source is its)
 	// Block video's change limit at this quality, at least the floor up to
 	// splitVideoStillFloorTo (the camera's noise).
 	_, floor, _ := BlockVideoLadder(q)

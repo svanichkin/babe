@@ -395,10 +395,14 @@ func TestSplitVideoRing(t *testing.T) {
 
 // TestBlockVideoStillAfterMotion moves a scene, holds it long (the rough
 // tiles refreshed, the tiles aged), moves it again and resyncs, at low
-// qualities through the ladder and plainly, in both modes.
+// qualities through the ladder and plainly (and lossless: the atlas from
+// its RGBA), in both modes.
 func TestBlockVideoStillAfterMotion(t *testing.T) {
 	for _, chat := range []bool{false, true} {
-		for _, q := range []int{0, 10, 25, 40} {
+		for _, q := range []int{0, 10, 25, 40, 100} {
+			if chat && q == 100 {
+				continue // the chat mode's luma is grey: lossless refuses a colour frame
+			}
 			enc := NewBlockVideoEncoder(NewEncoder())
 			enc.Chat = chat
 			dec := NewBlockVideoDecoder(NewDecoder())
@@ -413,7 +417,7 @@ func TestBlockVideoStillAfterMotion(t *testing.T) {
 				frame := sceneFrame(pos, 96, 64, image.YCbCrSubsampleRatio420)
 				var b []byte
 				var err error
-				if q%20 == 0 {
+				if q%20 == 0 && q < 100 {
 					b, err = enc.EncodeLadder(frame, q)
 				} else {
 					b, err = enc.Encode(frame, q)
@@ -458,7 +462,7 @@ func TestBlockVideoOtherSubsampling(t *testing.T) {
 					if f < 8 || f >= 16 {
 						pos++
 					}
-					b, err := enc.EncodeLadder(sceneFrame(pos, 96, 64, ratio), q)
+					b, err := enc.EncodeLadder(sceneFrame(pos, 70, 45, ratio), q) // partial tiles and macroblocks
 					if err != nil {
 						t.Fatalf("%v chat %v q%d frame %d: %v", ratio, chat, q, f, err)
 					}
@@ -479,5 +483,27 @@ func TestSplitVideoEmpty(t *testing.T) {
 	enc, _ := splitSourceTestEncoder()
 	if _, _, _, _, err := enc.Encode(image.NewYCbCr(image.Rect(0, 0, 0, 0), image.YCbCrSubsampleRatio420), 40); err == nil {
 		t.Fatal("an empty frame coded")
+	}
+}
+
+// TestSplitVideoStillAgainstOlder skips unchanged frames at one quality
+// while coding against an older frame the receiver holds.
+func TestSplitVideoStillAgainstOlder(t *testing.T) {
+	enc, _ := splitSourceTestEncoder()
+	enc.SkipUnchanged = true
+	dec := NewSplitVideoDecoder(NewDecoder())
+	for f := 0; f < 16; f++ {
+		if f >= 6 && f%3 == 0 {
+			enc.CodeAgainst(enc.LastID() - 1)
+		}
+		b, _, _, _, err := enc.Encode(sceneFrame(min(f, 4), 72, 48, image.YCbCrSubsampleRatio420), 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > 0 {
+			if _, _, _, _, _, err := dec.Decode(b); err != nil {
+				t.Fatalf("frame %d: %v", f, err)
+			}
+		}
 	}
 }

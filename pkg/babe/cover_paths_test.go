@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/draw"
 	"math/rand"
 	"testing"
 )
@@ -321,5 +322,46 @@ func TestTextBoxScale(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestSplitScreenPictureTypes codes a screen as RGBA, NRGBA and another
+// type (its cells' colours read from each): the same file.
+func TestSplitScreenPictureTypes(t *testing.T) {
+	rgba := damageScreen(96, 64)
+	nrgba := image.NewNRGBA(rgba.Rect)
+	draw.Draw(nrgba, nrgba.Rect, rgba, image.Point{}, draw.Src)
+	gen := image.NewRGBA64(rgba.Rect)
+	draw.Draw(gen, gen.Rect, rgba, image.Point{}, draw.Src)
+	for _, q := range []int{40, 95, 99} {
+		var want []byte
+		for i, pic := range []image.Image{rgba, nrgba, gen} {
+			e := NewEncoder()
+			e.Mode, e.Blend = ModeSplit, true
+			data, err := e.Encode(pic, q, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				want = bytes.Clone(data)
+			} else if !bytes.Equal(data, want) {
+				t.Fatalf("q%d: picture type %d codes another file", q, i)
+			}
+		}
+	}
+}
+
+// tallImage is a picture of its bounds alone (never read).
+type tallImage struct{ r image.Rectangle }
+
+func (t tallImage) ColorModel() color.Model { return color.RGBAModel }
+func (t tallImage) Bounds() image.Rectangle { return t.r }
+func (t tallImage) At(x, y int) color.Color { return color.RGBA{} }
+
+// TestBlockPaddedTooLarge refuses a picture that fits but whose padding
+// to whole 4 x 4 blocks does not.
+func TestBlockPaddedTooLarge(t *testing.T) {
+	if _, err := NewEncoder().Encode(tallImage{image.Rect(0, 0, 1, maxImagePixels)}, 50, false); err == nil {
+		t.Fatal("padded past the limit")
 	}
 }

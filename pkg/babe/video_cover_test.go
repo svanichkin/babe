@@ -142,17 +142,40 @@ func TestBlockVideoDamage(t *testing.T) {
 		}
 		frames = append(frames, bytes.Clone(b))
 	}
-	// Change and resync frames without a keyframe; a resync frame's bad
-	// number.
-	for _, b := range append(frames[1:], []byte{frames[4][0], 0xff}) {
+	// A resync frame's bad number, with a keyframe before and without.
+	bad := []byte{frames[4][0], 0xff}
+	dec := NewBlockVideoDecoder(NewDecoder())
+	if dec.Decode(bad) == nil {
+		t.Fatal("decoded without a keyframe")
+	}
+	dec.Decode(frames[0])
+	if dec.Decode(bad) == nil {
+		t.Fatal("a bad resync frame decoded")
+	}
+	blockVideoDamageFrames(t, frames)
+	// The ladder's low qualities (subtiles, the tile store): a scene going
+	// back and forth.
+	enc = NewBlockVideoEncoder(NewEncoder())
+	frames = frames[:0]
+	for f := 0; f < 10; f++ {
+		b, err := enc.EncodeLadder(sceneFrame([]int{0, 4, 8, 4, 0, 4, 8, 12, 8, 4}[f], 70, 45, image.YCbCrSubsampleRatio420), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > 0 {
+			frames = append(frames, bytes.Clone(b))
+		}
+	}
+	blockVideoDamageFrames(t, frames)
+}
+
+// blockVideoDamageFrames decodes frames (a keyframe first) each without a
+// keyframe, cut, and changed after the ones before.
+func blockVideoDamageFrames(t *testing.T, frames [][]byte) {
+	for _, b := range frames[1:] {
 		if NewBlockVideoDecoder(NewDecoder()).Decode(b) == nil {
 			t.Fatal("decoded without a keyframe")
 		}
-	}
-	dec := NewBlockVideoDecoder(NewDecoder())
-	dec.Decode(frames[0])
-	if dec.Decode([]byte{frames[4][0], 0xff}) == nil {
-		t.Fatal("a bad resync frame decoded")
 	}
 	for fi, b := range frames {
 		step := max(1, len(b)/60)

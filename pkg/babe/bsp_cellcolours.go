@@ -268,16 +268,6 @@ func (c *ccState) dist(a, b [3]byte, tk *ccTol, o int) int {
 	return d
 }
 
-// near reports whether a is within the tolerance of b in every channel.
-func (c *ccState) near(a, b [3]byte) bool {
-	for k := 0; k < c.n; k++ {
-		if d := int(a[k]) - int(b[k]); d > c.tol[k] || -d > c.tol[k] {
-			return false
-		}
-	}
-	return true
-}
-
 // ccCode codes the pixels of the cells of masks: with s.e set it encodes
 // tgt (len(out) planes) and draws the reconstruction into out, else it
 // decodes into out. tol is each channel's tolerance for the candidates and

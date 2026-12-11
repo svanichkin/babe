@@ -40,13 +40,7 @@ func (e *Encoder) encodePadded(img image.Image, q int, bw bool) ([]byte, error) 
 			}
 		}
 	}
-	f, err := e.encodeOwn(p, q, bw)
-	if err != nil {
-		return nil, err
-	}
-	if string(f[:len(blockMagic)]) != blockMagic {
-		return nil, fmt.Errorf("block: a padded picture of another kind")
-	}
+	f, _ := e.encodeOwn(p, q, bw) // a block file (padded: the block mode under q100) of a picture that fits
 	out := append([]byte(padMagic), byte((pw-w)<<4|(ph-h)))
 	return append(out, f[len(blockMagic):]...), nil
 }

@@ -321,3 +321,14 @@ func TestDamageTextStripes(t *testing.T) {
 		t.Fatal("stripes of two widths decoded")
 	}
 }
+
+// TestMergeLayoutShort reads merge layouts from size streams that end
+// before the merged bit and inside the quadtree.
+func TestMergeLayoutShort(t *testing.T) {
+	for _, b := range [][]byte{nil, {0x80}} {
+		r := newBitReader(b)
+		if _, err := mergeLayout(&r, 16, 16, nil); err == nil {
+			t.Fatalf("%x: a short layout read", b)
+		}
+	}
+}

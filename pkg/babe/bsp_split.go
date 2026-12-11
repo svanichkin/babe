@@ -496,7 +496,8 @@ func box3RowGo(p, c, n, o []byte, w, x0 int) {
 	}
 }
 
-// boxSmoothRowsGen writes rows [y0, y1) of boxSmooth3 (the 3x3 window; small planes).
+// boxSmoothRowsGen writes rows [y0, y1) of boxSmooth3 (the 3x3 window) of a
+// plane under 3 pixels across or down (boxSmoothRows takes the others).
 func boxSmoothRowsGen(plane []byte, w, h int, out []byte, y0, y1 int) {
 	// Separable running sums: per row the horizontal window sums, then a
 	// running vertical sum of them; one rounding at the end, so the result
@@ -514,12 +515,9 @@ func boxSmoothRowsGen(plane []byte, w, h int, out []byte, y0, y1 int) {
 			s += int32(row[x])
 		}
 		x := 0
-		for ; x < min(r+1, w); x++ {
+		for ; x < min(r+1, w); x++ { // nothing leaves the window yet
 			if j := x + r; j < w {
 				s += int32(row[j])
-			}
-			if j := x - r - 1; j >= 0 {
-				s -= int32(row[j])
 			}
 			dst[x] = s
 		}
@@ -527,10 +525,7 @@ func boxSmoothRowsGen(plane []byte, w, h int, out []byte, y0, y1 int) {
 			s += int32(row[x+r]) - int32(row[x-r-1])
 			dst[x] = s
 		}
-		for ; x < w; x++ {
-			if j := x + r; j < w {
-				s += int32(row[j])
-			}
+		for ; x < w; x++ { // nothing enters the window any more
 			if j := x - r - 1; j >= 0 {
 				s -= int32(row[j])
 			}
@@ -547,7 +542,6 @@ func boxSmoothRowsGen(plane []byte, w, h int, out []byte, y0, y1 int) {
 			acc[x] += v
 		}
 	}
-	full := int32((2*r + 1) * (2*r + 1))
 	for y := y0; y < y1; y++ {
 		if j := y - r - 1; j >= first {
 			for x, v := range ring[(j%k)*w : (j%k)*w+w] {
@@ -561,15 +555,6 @@ func boxSmoothRowsGen(plane []byte, w, h int, out []byte, y0, y1 int) {
 		}
 		rows := int32(min(h-1, y+r) - max(0, y-r) + 1)
 		o := out[y*w : y*w+w]
-		if rows*int32(2*r+1) == full && full == 9 && w > 2 {
-			// Interior rows of the 3x3 window: a constant divisor.
-			o[0] = byte((acc[0] + cols[0]*rows/2) / (cols[0] * rows))
-			for x := 1; x < w-1; x++ {
-				o[x] = byte((acc[x] + 4) / 9)
-			}
-			o[w-1] = byte((acc[w-1] + cols[w-1]*rows/2) / (cols[w-1] * rows))
-			continue
-		}
 		for x := range o {
 			n := cols[x] * rows
 			o[x] = byte((acc[x] + n/2) / n)

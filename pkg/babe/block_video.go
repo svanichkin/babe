@@ -2262,7 +2262,6 @@ type tileDecoder struct {
 	span, code uint32
 	src        []byte
 	pos        int
-	err        error
 }
 
 func (r *tileDecoder) bit(p *uint16) uint32 {
@@ -2321,9 +2320,6 @@ func (t *tileMap) decode(src []byte, tw int) error {
 		t.mode[i] = tileCopy
 		if j, s := t.near(i, tw); j >= 0 && r.bit(&m.same[s]) == 1 {
 			t.ref[i], t.shift[i], t.off[i] = t.ref[j], t.shift[j], t.off[j]
-			if r.err != nil {
-				return r.err
-			}
 			continue
 		}
 		t.ref[i] = 0
@@ -2347,14 +2343,8 @@ func (t *tileMap) decode(src []byte, tw int) error {
 			}
 			t.off[i] = int8((node-32)*2 - copyOffsetMax)
 		}
-		if r.err != nil {
-			return r.err
-		}
 	}
-	if r.err != nil {
-		return r.err
-	}
-	copy(t.prev, t.mode)
+	copy(t.prev, t.mode) // a stream read past its end reads zeros (tileDecoder.next)
 	return nil
 }
 
