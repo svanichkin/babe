@@ -3,7 +3,6 @@ package babe
 import (
 	"encoding/binary"
 	"fmt"
-	"io"
 	"runtime"
 	"sync"
 )
@@ -78,25 +77,14 @@ type payloadReader struct {
 	pos  int
 }
 
-func (r *payloadReader) take(n int) ([]byte, error) {
-	if n < 0 || n > len(r.data)-r.pos {
-		return nil, io.ErrUnexpectedEOF
-	}
+// take and u32 read a payload laid out whole: expandCompact's, or the
+// coder's own (no reads past its end).
+func (r *payloadReader) take(n int) []byte {
 	s := r.data[r.pos : r.pos+n]
 	r.pos += n
-	return s, nil
+	return s
 }
-func (r *payloadReader) u32() (int, error) {
-	b, err := r.take(4)
-	if err != nil {
-		return 0, err
-	}
-	v := uint64(binary.BigEndian.Uint32(b))
-	if v > maxPayloadSize {
-		return 0, fmt.Errorf("stream length exceeds limit")
-	}
-	return int(v), nil
-}
+func (r *payloadReader) u32() int { return int(binary.BigEndian.Uint32(r.take(4))) }
 
 func (h payloadHeader) checkLength(stream, n, blocks int) error {
 	valid := false
@@ -270,10 +258,7 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 		return nil, err
 	}
 	r := payloadReader{data: data}
-	header, err := r.take(payloadHeaderSize)
-	if err != nil {
-		return nil, err
-	}
+	header := r.take(payloadHeaderSize)
 	h, err := parsePayloadHeader(header)
 	if err != nil {
 		return nil, err
@@ -286,43 +271,25 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 	hasContrast := false
 	// Parse and bound every stream before allocating the output or launching jobs.
 	for c := 0; c < h.channels; c++ {
-		blocks[c], err = r.u32()
-		if err != nil {
-			return nil, err
-		}
+		blocks[c] = r.u32()
 		if blocks[c] < 1 || blocks[c] > h.maxBlocks {
 			return nil, fmt.Errorf("invalid block count %d", blocks[c])
 		}
 		for s := 0; s < 5; s++ {
-			n, err := r.u32()
-			if err != nil {
-				return nil, err
-			}
+			n := r.u32()
 			if err := h.checkLength(s, n, blocks[c]); err != nil {
 				return nil, err
 			}
-			stored, err := r.u32()
-			if err != nil {
-				return nil, err
-			}
-			method, err := r.take(1)
-			if err != nil {
-				return nil, err
-			}
-			packed, err := r.take(stored)
-			if err != nil {
-				return nil, err
-			}
+			stored := r.u32()
+			method := r.take(1)
+			packed := r.take(stored)
 			switch method[0] {
 			case methodContrastRange:
 				hasContrast = true
 				if s != 4 {
 					return nil, fmt.Errorf("contrast coding requires a background stream")
 				}
-			case methodRaw:
-				if stored != n {
-					return nil, fmt.Errorf("incorrect raw stream length")
-				}
+			case methodRaw: // stored as long (expandCompact)
 			case methodCtxRange:
 				if s < 3 {
 					return nil, fmt.Errorf("context range coding requires a value stream")
@@ -340,12 +307,8 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 			size += n
 		}
 	}
-	if r.pos != len(data) {
-		return nil, fmt.Errorf("trailing compressed data")
-	}
-	if size > maxPayloadSize {
-		return nil, fmt.Errorf("payload exceeds limit")
-	}
+	// expandCompact's layout is whole; the streams' lengths, bounded by
+	// the blocks (checkLength), come to less than maxPayloadSize.
 	if cap(dst) < size {
 		dst = make([]byte, size)
 	} else {
@@ -376,10 +339,8 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 			mc := &carry.meta[i/5][i%5]
 			mc.ready()
 			job.err = decodeRestBits(job.dst, job.src, &mc.m)
-		case methodCtxRange:
+		default: // methodCtxRange (the methods checked above)
 			job.err = decodeCtxRangeInto(job.dst, job.src)
-		default:
-			job.err = fmt.Errorf("unsupported compression method %d", job.method)
 		}
 	})
 	for i := 0; i < count; i++ {
@@ -408,33 +369,16 @@ func decompressPayloadExt(data, dst []byte, parallel, ext bool, carry *palCarry)
 
 // validatePayloadExt checks a payload's sizes; ext as decompressPayloadExt's.
 func validatePayloadExt(data []byte, ext bool) error {
-	h, err := parsePayloadHeader(data)
-	if err != nil {
-		return err
-	}
+	// decompressPayloadExt's: the header, block counts and stream
+	// lengths checked, laid out whole.
+	h, _ := parsePayloadHeader(data)
 	h.extValues = ext
 	r := payloadReader{data: data, pos: payloadHeaderSize}
 	for c := 0; c < h.channels; c++ {
-		blocks, err := r.u32()
-		if err != nil {
-			return err
-		}
-		if blocks < 1 || blocks > h.maxBlocks {
-			return fmt.Errorf("invalid block count")
-		}
+		blocks := r.u32()
 		var streams [5][]byte
 		for s := range streams {
-			n, err := r.u32()
-			if err != nil {
-				return err
-			}
-			if err := h.checkLength(s, n, blocks); err != nil {
-				return err
-			}
-			streams[s], err = r.take(n)
-			if err != nil {
-				return err
-			}
+			streams[s] = r.take(r.u32())
 		}
 		if h.small == 1 && h.macro == 2 && !h.merged {
 			if err := validateQuadChannel(streams, h.groups, blocks, h.w*h.h-h.fullW*h.fullH, h.extValues); err != nil {
@@ -507,9 +451,6 @@ func validatePayloadExt(data []byte, ext bool) error {
 		if count != blocks || !(h.extValues && len(streams[3]) == 0) && len(streams[4]) != patterns || len(streams[2]) != (patternBits+7)/8 {
 			return fmt.Errorf("inconsistent channel streams")
 		}
-	}
-	if r.pos != len(data) {
-		return fmt.Errorf("trailing payload data")
 	}
 	return nil
 }

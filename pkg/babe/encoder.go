@@ -123,7 +123,7 @@ func (e *Encoder) encodeChannelReuse(plane []uint8, stride, w4, h4, fullW, fullH
 		// The blocks and masks kept (the chat mode: block_chat.go); the
 		// streams are the coder's own, so they walk.
 		l := palLayout{w4, h4, fullW, fullH, macroBlock, smallBlock, scratch.merge}
-		scratch.cells, _ = layoutCells(l, sz, ty, pat, nil)
+		scratch.cells = layoutCells(l, sz, ty, pat)
 	}
 	return n, sz, ty, pat, fg, bg
 }

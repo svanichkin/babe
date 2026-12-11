@@ -362,3 +362,33 @@ func TestSplitVideoRefresh(t *testing.T) {
 		}
 	}
 }
+
+// TestSplitVideoRing codes more frames than the ring keeps (the last
+// frames and the marks fill and turn over), then numbers past 65535 back
+// onto frames still kept (a long call): the old frames' planes go spare,
+// a frame kept twice once.
+func TestSplitVideoRing(t *testing.T) {
+	enc, _ := splitSourceTestEncoder()
+	enc.SkipUnchanged = true
+	dec := NewSplitVideoDecoder(NewDecoder())
+	code := func(f int) {
+		b, _, _, _, err := enc.Encode(sceneFrame(f, 24, 16, image.YCbCrSubsampleRatio420), 40)
+		if err != nil {
+			t.Fatalf("frame %d: %v", f, err)
+		}
+		if len(b) > 0 {
+			if _, _, _, _, _, err := dec.Decode(b); err != nil {
+				t.Fatalf("frame %d: decode: %v", f, err)
+			}
+		}
+	}
+	n := videoMarkEvery*videoMarks + 2*videoKeep
+	for f := 0; f < n; f++ {
+		code(f)
+	}
+	enc.id -= videoKeep / 2 // wrapped: on frames the ring still holds
+	enc.id -= enc.id % videoMarkEvery
+	for f := n; f < n+videoKeep; f++ {
+		code(f)
+	}
+}

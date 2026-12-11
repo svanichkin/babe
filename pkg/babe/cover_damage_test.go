@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"math/rand"
 	"testing"
 )
@@ -124,6 +125,13 @@ func damageFile(t *testing.T, ci int, data []byte) {
 			if err := decodeAll(data[:n]); err != nil {
 				t.Fatalf("file %d cut at %d: %v", ci, n, err)
 			}
+			if string(data[:4]) == splitMagic && n >= bspHeaderSize {
+				cut := bytes.Clone(data[:n]) // its checksum made right
+				binary.BigEndian.PutUint32(cut[20:], bspChecksum(cut))
+				if err := decodeAll(cut); err != nil {
+					t.Fatalf("file %d cut at %d (checksum right): %v", ci, n, err)
+				}
+			}
 		}
 		for i := 0; i < len(data); i += step {
 			for _, x := range []byte{0x01, 0x80, 0xff} {
@@ -141,6 +149,110 @@ func damageFile(t *testing.T, ci int, data []byte) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// TestDamageBlockSmall sets every byte of small block files to every
+// value: the header's sizes, the streams' lengths and methods.
+func TestDamageBlockSmall(t *testing.T) {
+	for _, pic := range []image.Image{damagePhoto(9, 7, 5), damageScreen(16, 8)} {
+		for _, q := range []int{20, 60, 90} {
+			for _, predict := range []bool{false, true} {
+				e := NewEncoder()
+				e.blockPredict = predict
+				data, err := e.Encode(pic, q, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := range data {
+					bad := bytes.Clone(data)
+					for v := 0; v < 256; v++ {
+						bad[i] = byte(v)
+						if err := decodeAll(bad); err != nil {
+							t.Fatalf("q%d byte %d = %d: %v", q, i, v, err)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestDamagePhotoLossless changes every byte of lossless photos of two
+// and three bands a few ways; pictures of other types and with
+// transparency refused; a flat picture goes to the other lossless coder.
+func TestDamagePhotoLossless(t *testing.T) {
+	e := NewEncoder()
+	e.Mode = ModeSplit
+	nrgba := image.NewNRGBA(image.Rect(0, 0, 20, 12))
+	draw.Draw(nrgba, nrgba.Rect, damagePhoto(20, 12, 8), image.Point{}, draw.Src)
+	if _, err := e.Encode(nrgba, 100, false); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := e.Encode(damageScreen(32, 24), 100, false); err != nil || string(data[:4]) == photoLosslessMagic {
+		t.Fatalf("a flat picture as a photo: %v", err)
+	}
+	if _, err := e.Encode(image.NewNRGBA(nrgba.Rect), 100, false); err == nil {
+		t.Fatal("transparent lossless accepted")
+	}
+	for _, pic := range []image.Image{damagePhoto(24, 260, 6), damagePhoto(16, 390, 7)} {
+		data, err := e.Encode(pic, 100, false)
+		if err != nil || string(data[:4]) != photoLosslessMagic {
+			t.Fatalf("not a lossless photo: %v", err)
+		}
+		for _, bad := range [][]byte{data[:4], data[:12], append(bytes.Clone(data), 0)} {
+			if err := decodeAll(bad); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := 0; i < len(data); i++ {
+			if i >= 300 && i < len(data)-300 {
+				i += 36 // the residuals between: a few
+			}
+			o := data[i]
+			for _, v := range []byte{o ^ 1, o ^ 2, o ^ 3, 0, 0x80, 0xff} {
+				bad := bytes.Clone(data)
+				bad[i] = v
+				if err := decodeAll(bad); err != nil {
+					t.Fatalf("byte %d = %d: %v", i, v, err)
+				}
+			}
+		}
+	}
+}
+
+// TestDamageSplitBands cuts and pads a split file of several bands at its
+// stream lengths, the checksum made right, and damages its streams.
+func TestDamageSplitBands(t *testing.T) {
+	e := NewEncoder()
+	e.Mode = ModeSplit
+	data, err := e.Encode(damagePhoto(400, 300, 9), 90, false)
+	if err != nil || data[19] < 2 {
+		t.Fatalf("%d bands: %v", data[19], err)
+	}
+	fix := func(b []byte) []byte {
+		binary.BigEndian.PutUint32(b[20:], bspChecksum(b))
+		return b
+	}
+	var bad [][]byte
+	for n := bspHeaderSize; n < bspHeaderSize+64; n++ {
+		bad = append(bad, fix(bytes.Clone(data[:n])))
+	}
+	bad = append(bad, fix(append(bytes.Clone(data), 0)))
+	for i := bspHeaderSize; i < bspHeaderSize+400; i++ { // the streams' starts
+		b := bytes.Clone(data)
+		b[i] ^= 0xff
+		bad = append(bad, fix(b))
+	}
+	for i := len(data) / 2; i < len(data); i += len(data) / 40 {
+		b := bytes.Clone(data)
+		b[i] ^= 0x5a
+		bad = append(bad, fix(b))
+	}
+	for i, b := range bad {
+		if err := decodeAll(b); err != nil {
+			t.Fatalf("%d: %v", i, err)
 		}
 	}
 }

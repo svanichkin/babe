@@ -271,25 +271,7 @@ func newDeltaStream(packed []byte, n int) deltaStream {
 	return deltaStream{packed: packed, n: n, prev: packed[0]}
 }
 
-func (ds *deltaStream) next() (byte, error) {
-	if ds.n == 0 {
-		return 0, io.EOF
-	}
-	if ds.i >= ds.n {
-		return 0, io.EOF
-	}
-	if ds.i == 0 {
-		ds.i = 1
-		return ds.prev, nil
-	}
-	d := int8(ds.packed[ds.i])
-	v := decodeDelta8(ds.prev, d)
-	ds.prev = v
-	ds.i++
-	return v, nil
-}
-
-// nextFast is a no-error variant of next. The caller must ensure the stream
+// nextFast returns the next value. The caller must ensure the stream
 // has at least one remaining value.
 func (ds *deltaStream) nextFast() byte {
 	if ds.i == 0 {

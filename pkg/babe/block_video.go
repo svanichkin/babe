@@ -380,7 +380,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			}
 			out = append([]byte{blockVideoKey}, b...)
 		}
-		d.Decode(out) // the coder's own keyframe: it decodes
+		d.Decode(out)     // the coder's own keyframe: it decodes
 		v.tiles.restart() // the maps before: none after a keyframe
 		v.age = make([]uint16, d.tilesW*d.tilesH)
 		v.debt = make([]bool, d.tilesW*d.tilesH)

@@ -37,34 +37,19 @@ func chatC5(v int) byte   { return byte(min(31, (v+4)>>3)) }
 func chatC8(c5 byte) byte { return c5 << 3 } // 128 stays 128: grey stays grey
 
 // layoutCells lists a channel's blocks in the stream's order with their
-// masks (in the stream's order; 0: solid): from its pattern stream as
-// written (pattern), or from the masks drawn by two-tone ordinal (drawn).
-func layoutCells(l palLayout, sizes, types, pattern []byte, drawn []uint64) ([]CellAt, error) {
-	blocks, err := walkLayout(l, sizes, types, nil)
-	if err != nil {
-		return nil, err
-	}
+// masks (in the stream's order; 0: solid) from its pattern stream as
+// written (the streams walkLayout's).
+func layoutCells(l palLayout, sizes, types, pattern []byte) []CellAt {
+	blocks := walkLayout(l, sizes, types, nil)
 	out := make([]CellAt, len(blocks))
 	pr := newBitReader(pattern)
-	k := 0
 	for i, b := range blocks {
 		out[i] = CellAt{int(b.x), int(b.y), int(b.side), 0}
-		if !b.two {
-			continue
-		}
-		if drawn != nil {
-			if k >= len(drawn) {
-				return nil, fmt.Errorf("block: more two-tone blocks than masks drawn")
-			}
-			out[i].Mask = drawn[k]
-			k++
-			continue
-		}
-		if out[i].Mask, err = readBitsN(&pr, int(b.side*b.side)); err != nil {
-			return nil, err
+		if b.two {
+			out[i].Mask = readBitsN(&pr, int(b.side*b.side))
 		}
 	}
-	return out, nil
+	return out
 }
 
 // cellRaster is a cell's mask raster (an 8x8 mask of 4x4 quarters
@@ -466,16 +451,14 @@ func (st *chatState) chatLuma(cs *channelStreams, l palLayout) error {
 	if k <= 0 || n > uint64(len(st.part)-1-k) {
 		return fmt.Errorf("block video: a bad colour part")
 	}
-	blocks, err := walkLayout(l, cs.size.data, cs.typ.data, nil)
-	if err != nil {
-		return err
-	}
+	blocks := walkLayout(l, cs.size.data, cs.typ.data, nil)
 	roles := chatRoles(len(blocks), func(i int) (int, bool) { return int(blocks[i].side), blocks[i].two })
 	cb := make([]chatBlock, len(blocks))
 	for i, b := range blocks {
 		cb[i] = chatBlock{int(b.x), int(b.y), int(b.side), b.two}
 	}
 	above, left := chatNear(cb)
+	var err error
 	if st.cols, err = decodeChatColours(st.part[1+k:1+k+int(n)], roles, step, st.models, above, left); err != nil {
 		return err
 	}

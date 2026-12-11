@@ -442,18 +442,9 @@ func (c *bspCoder) codeTile(x, y int) error {
 	if c.noisyMasks != nil {
 		c.noisyCells = c.noisyMasks[(y/bspTile)*((c.ch.w+bspTile-1)/bspTile)+x/bspTile]
 	}
-	if c.tilePlans != nil {
+	if c.tilePlans != nil { // the encoder's: planned before (bspCodeLayer)
 		c.tilePlan = c.tilePlans[(y/bspTile)*((c.ch.w+bspTile-1)/bspTile)+x/bspTile]
 		c.tilePlanPos = 0
-	} else if c.sc.e != nil {
-		if c.splitPlan == nil {
-			c.usePlan(getBSPPlan())
-		}
-		c.splitPlan.cur++
-		c.tileX, c.tileY = x, y
-		c.preparePlanStats(x, y)
-		c.planSplit(x, y, bspTile, bspTile, 0, 0)
-
 	}
 	if c.sc.e != nil && c.hasPlan() && c.ch.ref != nil {
 		c.plannedMVs((y/bspTile)*((c.ch.w+bspTile-1)/bspTile) + x/bspTile)
@@ -580,16 +571,10 @@ func unpackBSP(data []byte, chans *[3]*bspChannel, parallel, half bool, refs ...
 			cw, chh := chromaDims(w, h, half)
 			chans[k] = newBSPChannel(cw, chh, gstep, gstep, chans[k])
 			chans[k].setSub(half, w, h)
-			if pals[k] != nil {
-				chans[k].lv = *pals[k]
-			}
 		}
 	}
 	var masks []uint64
 	if len(hybData) > 0 {
-		if flags&8 == 0 {
-			return 0, 0, false, fmt.Errorf("bsp: block layer without a split luma")
-		}
 		recs := [][]byte{nil}
 		if flags&64 != 0 {
 			recs = append(recs, nil, nil)

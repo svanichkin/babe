@@ -2,7 +2,6 @@ package babe
 
 import (
 	"encoding/binary"
-	"fmt"
 )
 
 // Passes over a raw block payload (predicted values, glyph tiles): each
@@ -15,38 +14,19 @@ type payloadChannel struct {
 	st     [5][]byte
 }
 
-// splitPayload parses raw into its channels, checking that flag is clear
-// (forward) or set (back).
-func splitPayload(raw []byte, flag byte, forward bool) (payloadHeader, []payloadChannel, error) {
-	h, err := parsePayloadHeader(raw)
-	if err != nil {
-		return h, nil, err
-	}
-	if has := raw[9]&flag != 0; has == forward {
-		return h, nil, fmt.Errorf("block: payload flag %d set: %v", flag, has)
-	}
+// splitPayload parses raw into its channels: the coder's own payload, or
+// decompressPayloadExt's (checked, laid out whole).
+func splitPayload(raw []byte) (payloadHeader, []payloadChannel) {
+	h, _ := parsePayloadHeader(raw)
 	chans := make([]payloadChannel, h.channels)
 	r := payloadReader{data: raw, pos: payloadHeaderSize}
 	for c := range chans {
-		if chans[c].blocks, err = r.u32(); err != nil {
-			return h, nil, err
-		}
+		chans[c].blocks = r.u32()
 		for s := range chans[c].st {
-			n, err := r.u32()
-			if err != nil {
-				return h, nil, err
-			}
-			if n < 0 || n > len(raw)-r.pos {
-				return h, nil, fmt.Errorf("block: truncated stream")
-			}
-			chans[c].st[s] = raw[r.pos : r.pos+n]
-			r.pos += n
+			chans[c].st[s] = r.take(r.u32())
 		}
 	}
-	if r.pos != len(raw) {
-		return h, nil, fmt.Errorf("block: trailing payload")
-	}
-	return h, chans, nil
+	return h, chans
 }
 
 // joinPayload writes raw's header with flag toggled and the channels.

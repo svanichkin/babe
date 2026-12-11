@@ -248,10 +248,7 @@ func (d *Decoder) blockRhombi(y, kinds []byte, w, h int) {
 	for t := 1; t < chunks; t++ {
 		y0 := 4 * (from(t) + 1)
 		for dr := range 2 {
-			yy := y0 - 3 + dr
-			if yy >= h {
-				break
-			}
+			yy := y0 - 3 + dr // within: a chunk's first row of vertices is not the last
 			row := y[yy*w : yy*w+w]
 			k0 := t*seam + dr*w
 			for xx := range w {

@@ -226,7 +226,7 @@ func decodeChannelToPlane(data []byte, w, h int, plane []byte, merged bool, kind
 		pat := cs.pattern.data
 		defer func() {
 			if err == nil {
-				chat.cells, err = layoutCells(l, cs.size.data, cs.typ.data, pat, nil)
+				chat.cells = layoutCells(l, cs.size.data, cs.typ.data, pat)
 			}
 		}()
 	}

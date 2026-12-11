@@ -63,12 +63,10 @@ func TestContrastPayload(t *testing.T) {
 		var jobs []payloadStream
 		var blocks []int
 		for c := 0; c < h.channels; c++ {
-			n, _ := r.u32()
-			blocks = append(blocks, n)
+			blocks = append(blocks, r.u32())
 			var streams [5][]byte
 			for s := range streams {
-				n, _ := r.u32()
-				streams[s], _ = r.take(n)
+				streams[s] = r.take(r.u32())
 			}
 			for s, src := range streams {
 				packed, method := src, byte(methodRaw)

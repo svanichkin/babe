@@ -17,87 +17,65 @@ type lblock struct {
 }
 
 // walkLayout lists a channel's blocks in the stream's order from its size
-// and type streams.
-func walkLayout(l palLayout, sizes, types []byte, out []lblock) ([]lblock, error) {
+// and type streams: the coder's own, or checked (validatePayloadExt), so
+// they hold every block.
+func walkLayout(l palLayout, sizes, types []byte, out []lblock) []lblock {
 	out = out[:0]
 	sizeR, typeR := newBitReader(sizes), newBitReader(types)
 	gw := l.fullW / l.macro
 	var lead []int8
 	if l.merged {
-		var err error
-		if lead, err = mergeLayout(&sizeR, gw, (l.fullH / l.macro), nil); err != nil {
-			return nil, err
-		}
+		lead, _ = mergeLayout(&sizeR, gw, (l.fullH / l.macro), nil)
 	}
-	one := func(x, y, s int) error {
-		t, err := typeR.readBit()
-		if err != nil {
-			return err
-		}
+	one := func(x, y, s int) {
+		t, _ := typeR.readBit()
 		out = append(out, lblock{int32(x), int32(y), int32(s), t})
-		return nil
 	}
 	for my := 0; my < l.fullH; my += l.macro {
 		for mx := 0; mx < l.fullW; mx += l.macro {
 			if lead != nil {
 				if g := lead[(my/l.macro)*gw+mx/l.macro]; g != 0 {
 					if g > 0 {
-						if err := one(mx, my, int(g)*l.macro); err != nil {
-							return nil, err
-						}
+						one(mx, my, int(g)*l.macro)
 					}
 					continue
 				}
 			}
-			big, err := sizeR.readBit()
-			if err != nil {
-				return nil, err
-			}
-			if l.macro > l.small && big {
-				if err := one(mx, my, l.macro); err != nil {
-					return nil, err
-				}
+			if big, _ := sizeR.readBit(); l.macro > l.small && big {
+				one(mx, my, l.macro)
 				continue
 			}
 			for by := 0; by < l.macro; by += l.small {
 				for bx := 0; bx < l.macro; bx += l.small {
-					if err := one(mx+bx, my+by, l.small); err != nil {
-						return nil, err
-					}
+					one(mx+bx, my+by, l.small)
 				}
 			}
 		}
 	}
 	for my := 0; my < l.fullH; my += l.small {
 		for mx := l.fullW; mx < l.w4; mx += l.small {
-			if err := one(mx, my, l.small); err != nil {
-				return nil, err
-			}
+			one(mx, my, l.small)
 		}
 	}
 	for my := l.fullH; my < l.h4; my += l.small {
 		for mx := 0; mx < l.w4; mx += l.small {
-			if err := one(mx, my, l.small); err != nil {
-				return nil, err
-			}
+			one(mx, my, l.small)
 		}
 	}
-	return out, nil
+	return out
 }
 
-// readBitsN reads n bits (at most 64) as they were written.
-func readBitsN(br *bitReader, n int) (uint64, error) {
+// readBitsN reads n bits (at most 64) as they were written (a stream
+// holding them).
+func readBitsN(br *bitReader, n int) uint64 {
 	var m uint64
 	for n > 0 {
 		k := min(8, n)
-		v, err := br.readBits(uint8(k))
-		if err != nil {
-			return 0, err
-		}
+		v, _ := br.readBits(uint8(k))
 		m = m<<k | uint64(v)
 		n -= k
 	}
-	return m, nil
+	return m
 }
 
 // palCarry is block video's models carried from picture to picture (anew

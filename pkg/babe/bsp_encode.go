@@ -64,18 +64,11 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 			hsteps[c] = bspSplitStepFor(p.step, c)
 		}
 	}
+	// Each layer chooses its bands after planning, by its expected size
+	// (see bspCodeLayer), at least these.
 	bands := bspBands(w, h)
-	// A single BSP1 layer chooses its bands after planning, by its
-	// expected size (see bspCodeLayer).
-	autoBands := true
 	var chans [3]*bspChannel
 	var streams [][]byte
-	// A single band codes every layer into one stream, saving the stream
-	// ends and lengths that matter in small files.
-	var shared *ctxEncoder
-	if bands == 1 && !autoBands {
-		shared = newCtxEncoder(nil)
-	}
 	// params returns the parameters of channel slot c.
 	params := func(c int) bspParams {
 		k := c % 3
@@ -141,9 +134,6 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 				chans[k].setSub(half, w, h)
 				e.bspChans[k] = chans[k]
 				e.setRef(chans[k], k, w, h)
-				if pals[k] != nil {
-					chans[k].lv = *pals[k]
-				}
 				src := [][]byte{e.cbPlane, e.crPlane}[k-1][:w*h]
 				e.bspSmooth[k] = grow(e.bspSmooth[k], w*h)
 				smooth := e.bspSmooth[k][:w*h]
@@ -152,15 +142,12 @@ func (e *Encoder) encodeBSP(w, h, quality int, color bool) ([]byte, error) {
 			}
 		}
 		e.bspLuma = chans[0]
-		layer, nb, err := e.bspCodeLayer(plane, w, h, bands, autoBands, p, chans[c], shared, joint)
+		layer, nb, err := e.bspCodeLayer(plane, w, h, bands, p, chans[c], joint)
 		bands = nb
 		if err != nil {
 			return nil, err
 		}
 		streams = append(streams, layer...)
-	}
-	if shared != nil {
-		streams = [][]byte{shared.finishShort()}
 	}
 	e.bspRec = e.bspRec[:0]
 	for _, ch := range chans[:3] {
@@ -219,10 +206,9 @@ const (
 
 // bspCodeLayer chooses the tree of one layer plane, tile by tile, and codes
 // it into ch, returning one stream per band.
-// With shared (one band only), the layer is coded into shared and no
-// streams are returned. With autoBands it chooses the number of bands after
-// planning (at least bands); it returns the number used.
-func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p bspParams, ch *bspChannel, shared *ctxEncoder, joint []*bspJoint) ([][]byte, int, error) {
+// It chooses the number of bands after planning (at least bands); it
+// returns the number used.
+func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, p bspParams, ch *bspChannel, joint []*bspJoint) ([][]byte, int, error) {
 	tilesX, tilesY := (w+bspTile-1)/bspTile, (h+bspTile-1)/bspTile
 	e.bspSmooth[0] = grow(e.bspSmooth[0], w*h)
 	smooth := e.bspSmooth[0][:w*h]
@@ -394,75 +380,43 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 		}
 	}
 	feed := func() {
-		if autoBands {
-			// Every eighth tile first: the sample the bands are
-			// chosen by.
-			for t := 0; t < len(plans); t += 8 {
+		// Every eighth tile first: the sample the bands are chosen by.
+		for t := 0; t < len(plans); t += 8 {
+			next <- t
+		}
+		for t := range plans {
+			if t%8 != 0 {
 				next <- t
-			}
-			for t := range plans {
-				if t%8 != 0 {
-					next <- t
-				}
-			}
-		} else {
-			// Video: the tiles to plan first, the ones copied whole
-			// (Encoder.CopyOnly, next to nothing to do) after, so that
-			// no long tile is left to the end.
-			stands := func(t int) bool { return t < len(ch.copyOnly) && ch.copyOnly[t] }
-			for t := range plans {
-				if !stands(t) {
-					next <- t
-				}
-			}
-			for t := range plans {
-				if stands(t) {
-					next <- t
-				}
 			}
 		}
 		close(next)
 	}
-	switch {
-	case !e.Parallel:
-		feed()
+	feed() // queued: the planners take them
+	if !e.Parallel {
 		work()
-	case ready != nil:
-		feed() // queued: no waiting
-	default:
-		feed()
-		wg.Wait()
 	}
-	if autoBands && plans != nil {
-		// Bands parse in parallel but each starts its models afresh (about
-		// 100 bytes): one band per bspBandBytes of the expected stream,
-		// at about bspBytesPerNode per kept plan node, and at least the
-		// one per half megapixel that filling the leaves wants. Every
-		// eighth tile (planned first) stands for the image, so the coding
-		// still follows the planners.
-		k, nodes := 0, 0
-		for t := 0; t < len(plans); t += 8 {
-			if ready != nil {
-				<-ready[t]
-			}
-			k, nodes = k+1, nodes+len(plans[t])
+	// Bands parse in parallel but each starts its models afresh (about
+	// 100 bytes): one band per bspBandBytes of the expected stream,
+	// at about bspBytesPerNode per kept plan node, and at least the
+	// one per half megapixel that filling the leaves wants. Every
+	// eighth tile (planned first) stands for the image, so the coding
+	// still follows the planners.
+	k, nodes := 0, 0
+	for t := 0; t < len(plans); t += 8 {
+		if ready != nil {
+			<-ready[t]
 		}
-		if ready == nil {
-			wg.Wait()
-		}
-		rows := (h + bspTile - 1) / bspTile
-		want := int(float64(nodes) * float64(len(plans)) / float64(k) * bspBytesPerNode / bspBandBytes)
-		bands = max(1, min(rows, min(bspMaxBands, max(bands, want))))
+		k, nodes = k+1, nodes+len(plans[t])
 	}
+	rows := (h + bspTile - 1) / bspTile
+	want := int(float64(nodes) * float64(len(plans)) / float64(k) * bspBytesPerNode / bspBandBytes)
+	bands = max(1, min(rows, min(bspMaxBands, max(bands, want))))
 	streams := make([][]byte, bands)
 	errs := make([]error, bands)
 	bandCoders := make([]*bspCoder, bands)
 	runParallel(bands, e.Parallel, func(b int) {
 		r0, r1 := bspBandRows(h, bands, b)
-		enc := shared
-		if enc == nil {
-			enc = newCtxEncoder(nil)
-		}
+		enc := newCtxEncoder(nil)
 		cd := newBSPCoder(&symCoder{e: enc}, ch, r0*bspTile, min(h, r1*bspTile))
 		cd.keepBlocks = e.splitVideo
 		bandCoders[b] = cd
@@ -500,9 +454,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 		}
 		cd.releasePlan()
 		cd.releaseModels()
-		if shared == nil {
-			streams[b] = enc.finishShort()
-		}
+		streams[b] = enc.finishShort()
 	})
 	for _, err := range errs {
 		if err != nil {
@@ -523,9 +475,6 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 				jc.blocks = append(jc.blocks, cd.joint[k].blocks...)
 			}
 		}
-	}
-	if shared != nil {
-		return nil, bands, nil
 	}
 	return streams, bands, nil
 }

@@ -204,8 +204,8 @@ func BenchmarkRangeStreams(b *testing.B) {
 		for c := 0; c < 3; c++ {
 			r.u32()
 			for s := 0; s < 5; s++ {
-				n, _ := r.u32()
-				src, _ := r.take(n)
+				n := r.u32()
+				src := r.take(n)
 				if n > 0 {
 					streams = append(streams, src)
 					total += n

@@ -17,17 +17,10 @@ func paletteLevels(step int) int { return (255+step-1)/step + 1 }
 func paletteBytes(step int) int { return (paletteLevels(step) + 1) / 2 }
 
 // paletteChans reports which of channels 0-2 carry a palette, given the
-// header's flags and level steps.
+// header's flags and level steps: the luma's alone (the chroma's split
+// steps, at most 8, stay under bspPaletteMinStep).
 func paletteChans(flags byte, steps [3]int) (use [3]bool) {
-	if flags&128 == 0 {
-		return
-	}
-	for k := 0; k < 3; k++ {
-		if k > 0 && flags&1 == 0 {
-			continue
-		}
-		use[k] = bspSplitChan(flags, k) && steps[k] >= bspPaletteMinStep
-	}
+	use[0] = flags&128 != 0 && steps[0] >= bspPaletteMinStep
 	return
 }
 

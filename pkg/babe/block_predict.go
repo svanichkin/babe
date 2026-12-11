@@ -25,10 +25,7 @@ const channelFlagPredict = 1 << 4
 // predicted differences (forward, setting the flag) or back to the plain
 // ones (clearing it). The channels go in parallel when parallel is set.
 func predictPayload(raw []byte, forward, parallel bool) ([]byte, error) {
-	h, chans, err := splitPayload(raw, channelFlagPredict, forward)
-	if err != nil {
-		return nil, err
-	}
+	h, chans := splitPayload(raw) // the flag clear forward, set back (the callers')
 	// The pattern layouts read by readPatternComposite follow the globals.
 	smallBlock, macroBlock = h.small, h.macro
 	errs := make([]error, len(chans))

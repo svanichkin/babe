@@ -263,3 +263,32 @@ func TestSplitLosslessCache(t *testing.T) {
 		}
 	}
 }
+
+// TestBlockRhombiEdge draws the rhombi where blocks of 8's sizes reach
+// the last, partial cells (block video's copies carry them there): the
+// rhombi at those vertices are cut by the frame's edges.
+func TestBlockRhombiEdge(t *testing.T) {
+	NewDecoder().blockRhombi(make([]byte, 4*9), make([]byte, 3), 4, 9) // no vertex
+	for _, d := range [][2]int{{69, 45}, {70, 46}, {71, 47}, {1025, 515}} {
+		w, h := d[0], d[1]
+		y := make([]byte, w*h)
+		for i := range y {
+			y[i] = byte(100 + i*7919%13)
+			if x := i % w; x >= 32 && x < 40 {
+				y[i] = 250 // an edge
+			}
+		}
+		kinds := make([]byte, ((w+3)/4)*((h+3)/4))
+		for _, r := range []byte{8, 4} {
+			for i := range kinds {
+				kinds[i] = r
+			}
+			kinds[len(kinds)/2] = 2 // no rhombi beside smaller blocks
+			was := bytes.Clone(y)
+			NewDecoder().blockRhombi(y, kinds, w, h)
+			if bytes.Equal(was, y) {
+				t.Fatalf("%v: nothing drawn", d)
+			}
+		}
+	}
+}
