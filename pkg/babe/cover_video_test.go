@@ -392,3 +392,92 @@ func TestSplitVideoRing(t *testing.T) {
 		code(f)
 	}
 }
+
+// TestBlockVideoStillAfterMotion moves a scene, holds it long (the rough
+// tiles refreshed, the tiles aged), moves it again and resyncs, at low
+// qualities through the ladder and plainly, in both modes.
+func TestBlockVideoStillAfterMotion(t *testing.T) {
+	for _, chat := range []bool{false, true} {
+		for _, q := range []int{0, 10, 25, 40} {
+			enc := NewBlockVideoEncoder(NewEncoder())
+			enc.Chat = chat
+			dec := NewBlockVideoDecoder(NewDecoder())
+			pos := 0
+			for f := 0; f < 48; f++ {
+				if f < 6 || f >= 36 && f < 40 {
+					pos++
+				}
+				if f == 42 {
+					enc.Resync(enc.FrameNumber() - 4)
+				}
+				frame := sceneFrame(pos, 96, 64, image.YCbCrSubsampleRatio420)
+				var b []byte
+				var err error
+				if q%20 == 0 {
+					b, err = enc.EncodeLadder(frame, q)
+				} else {
+					b, err = enc.Encode(frame, q)
+				}
+				if err != nil {
+					t.Fatalf("chat %v q%d frame %d: %v", chat, q, f, err)
+				}
+				if len(b) == 0 {
+					continue
+				}
+				if err := dec.Decode(bytes.Clone(b)); err != nil {
+					t.Fatalf("chat %v q%d frame %d: decode: %v", chat, q, f, err)
+				}
+			}
+		}
+	}
+}
+
+// TestBlockVideoEmptyFrame refuses an empty frame in both modes.
+func TestBlockVideoEmptyFrame(t *testing.T) {
+	for _, chat := range []bool{false, true} {
+		enc := NewBlockVideoEncoder(NewEncoder())
+		enc.Chat = chat
+		if _, err := enc.Encode(image.NewYCbCr(image.Rect(0, 0, 0, 0), image.YCbCrSubsampleRatio420), 30); err == nil {
+			t.Fatalf("chat %v: an empty frame coded", chat)
+		}
+	}
+}
+
+// TestBlockVideoOtherSubsampling codes block video from 4:4:0 and 4:1:1
+// frames (read pixel by pixel, not by rows), moving and still, through
+// the ladder (subtiles at its low qualities) in both modes.
+func TestBlockVideoOtherSubsampling(t *testing.T) {
+	for _, ratio := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio440, image.YCbCrSubsampleRatio411} {
+		for _, chat := range []bool{false, true} {
+			for _, q := range []int{10, 50} {
+				enc := NewBlockVideoEncoder(NewEncoder())
+				enc.Chat = chat
+				dec := NewBlockVideoDecoder(NewDecoder())
+				pos := 0
+				for f := 0; f < 20; f++ {
+					if f < 8 || f >= 16 {
+						pos++
+					}
+					b, err := enc.EncodeLadder(sceneFrame(pos, 96, 64, ratio), q)
+					if err != nil {
+						t.Fatalf("%v chat %v q%d frame %d: %v", ratio, chat, q, f, err)
+					}
+					if len(b) == 0 {
+						continue
+					}
+					if err := dec.Decode(bytes.Clone(b)); err != nil {
+						t.Fatalf("%v chat %v q%d frame %d: decode: %v", ratio, chat, q, f, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestSplitVideoEmpty refuses an empty frame.
+func TestSplitVideoEmpty(t *testing.T) {
+	enc, _ := splitSourceTestEncoder()
+	if _, _, _, _, err := enc.Encode(image.NewYCbCr(image.Rect(0, 0, 0, 0), image.YCbCrSubsampleRatio420), 40); err == nil {
+		t.Fatal("an empty frame coded")
+	}
+}

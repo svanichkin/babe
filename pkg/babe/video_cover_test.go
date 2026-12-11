@@ -132,26 +132,45 @@ func TestBlockVideoSequences(t *testing.T) {
 func TestBlockVideoDamage(t *testing.T) {
 	enc := NewBlockVideoEncoder(NewEncoder())
 	var frames [][]byte
-	for f := 0; f < 4; f++ {
+	for f := 0; f < 5; f++ {
+		if f == 4 {
+			enc.Resync(enc.FrameNumber() - 2)
+		}
 		b, err := enc.Encode(sceneFrame(f*3, 64, 48, image.YCbCrSubsampleRatio444), 30)
 		if err != nil {
 			t.Fatal(err)
 		}
 		frames = append(frames, bytes.Clone(b))
 	}
-	for _, b := range frames {
-		step := max(1, len(b)/30)
+	// Change and resync frames without a keyframe; a resync frame's bad
+	// number.
+	for _, b := range append(frames[1:], []byte{frames[4][0], 0xff}) {
+		if NewBlockVideoDecoder(NewDecoder()).Decode(b) == nil {
+			t.Fatal("decoded without a keyframe")
+		}
+	}
+	dec := NewBlockVideoDecoder(NewDecoder())
+	dec.Decode(frames[0])
+	if dec.Decode([]byte{frames[4][0], 0xff}) == nil {
+		t.Fatal("a bad resync frame decoded")
+	}
+	for fi, b := range frames {
+		step := max(1, len(b)/60)
 		for n := 0; n < len(b); n += step {
 			dec := NewBlockVideoDecoder(NewDecoder())
 			dec.Decode(frames[0])
 			dec.Decode(b[:n])
 		}
 		for i := 0; i < len(b); i += step {
-			dec := NewBlockVideoDecoder(NewDecoder())
-			dec.Decode(frames[0])
-			bad := bytes.Clone(b)
-			bad[i] ^= 0x3c
-			dec.Decode(bad)
+			for _, x := range []byte{0x3c, 0x01, 0x80} {
+				dec := NewBlockVideoDecoder(NewDecoder())
+				for _, p := range frames[:fi] {
+					dec.Decode(p)
+				}
+				bad := bytes.Clone(b)
+				bad[i] ^= x
+				dec.Decode(bad)
+			}
 		}
 	}
 }

@@ -805,36 +805,24 @@ func (d *Decoder) decodePlanes(data []byte, buf func(n int) []byte) (w, h int, y
 	return w, h, y, cb, cr, nil
 }
 
-// drawCoded is decodePlanes of the image data e has just coded, drawn from
-// the encoder's channels as it left them (Encoder.splitVideo keeps their
-// leaves) instead of unpacked from data: split video's reference.
-func (d *Decoder) drawCoded(e *Encoder, data []byte, buf func(n int) []byte) (w, h int, y, cb, cr []byte, err error) {
-	if len(data) < bspHeaderSize || string(data[:4]) != splitMagic || e.bspChans[0] == nil {
-		return d.decodePlanes(data, buf)
-	}
-	w, h = int(binary.BigEndian.Uint32(data[4:])), int(binary.BigEndian.Uint32(data[8:]))
-	color := data[12]&1 != 0
+// drawCoded is decodePlanes of the split image data e has just coded (in
+// colour: split video's frames), drawn from the encoder's channels as it
+// left them (Encoder.splitVideo keeps their leaves) instead of unpacked
+// from data: split video's reference.
+func (d *Decoder) drawCoded(e *Encoder, data []byte, buf func(n int) []byte) (y, cb, cr []byte) {
+	w, h := int(binary.BigEndian.Uint32(data[4:])), int(binary.BigEndian.Uint32(data[8:]))
 	own := d.bspChans
 	d.bspChans = e.bspChans
 	defer func() { d.bspChans = own }()
-	d.bspDrawUnpacked(data, w, h, color)
+	d.bspDrawUnpacked(data, w, h, true)
 	d.drawn = drawnPlanes{} // Picture draws from the decoder's own
 	y = buf(w * h)
 	copy(y, d.bspChans[0].rec[:w*h])
-	n := w * h
-	if color {
-		n = d.bspChans[1].w * d.bspChans[1].h
-	}
+	n := d.bspChans[1].w * d.bspChans[1].h
 	cb, cr = buf(n), buf(n)
-	if color {
-		copy(cb, d.bspChans[1].rec[:n])
-		copy(cr, d.bspChans[2].rec[:n])
-	} else {
-		for i := range cb {
-			cb[i], cr[i] = 128, 128
-		}
-	}
-	return w, h, y, cb, cr, nil
+	copy(cb, d.bspChans[1].rec[:n])
+	copy(cr, d.bspChans[2].rec[:n])
+	return y, cb, cr
 }
 
 // drawnPlanes is the image DecodePlanes drew last, for Picture.

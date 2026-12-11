@@ -539,10 +539,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 					// A decoded reference can miss a match because of quantization.
 					// Search camera references, then check the actual copy error.
 					held := d.tileMean(frame, tx, ty, 0, 0)
-					for r := range d.refs {
-						if r >= len(v.sourceRefs) {
-							break
-						}
+					for r := range d.refs { // as many as sourceRefs (kept in step)
 						sx, sy, match := d.bestCopy(&v.sourceRefs[r], frame, tx, ty, l, r == 0)
 						if match && d.tileMeanOff(&d.refs[r], frame, tx, ty, sx, sy, 0)*10 <= held*9 {
 							dx, dy, off, ref, ok = sx, sy, 0, r, true
@@ -1355,12 +1352,9 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 				if !copyInside(x0, y0, x1, y1, dx, dy, d.w, d.h) {
 					return fmt.Errorf("block video: a copy from outside the frame")
 				}
-				off, ref := int(d.tiles.off[i]), int(d.tiles.ref[i])
+				off, ref := int(d.tiles.off[i]), int(d.tiles.ref[i]) // ref 0: not coded (blockVideoRefs 1)
 				if dx == 0 && dy == 0 && off == 0 && ref == 0 {
 					return fmt.Errorf("block video: a copy of itself")
-				}
-				if ref >= len(d.refs) {
-					return fmt.Errorf("block video: a copy from a frame not kept")
 				}
 				d.copyFrom(&d.refs[ref], x0, y0, x1, y1, dx, dy, off)
 				continue

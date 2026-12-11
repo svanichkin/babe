@@ -283,3 +283,41 @@ func TestDamageCtxRange(t *testing.T) {
 		}
 	}
 }
+
+// TestDamageTextStripes damages text files of several stripes: their
+// lengths, a cut, and stripes of two widths put together.
+func TestDamageTextStripes(t *testing.T) {
+	enc := func(w, h int) []byte {
+		e := NewEncoder()
+		e.Mode = ModeText
+		data, err := e.Encode(damagePhoto(w, h, 10), 100, false)
+		if err != nil || data[12] < 2 {
+			t.Fatalf("%dx%d: %d stripes: %v", w, h, data[12], err)
+		}
+		return bytes.Clone(data)
+	}
+	a, b := enc(640, 480), enc(480, 480)
+	if err := decodeAll(a); err != nil {
+		t.Fatal(err)
+	}
+	n := int(a[12])
+	head := 13 + 4*(n-1)
+	for i := 12; i < head+8; i++ {
+		for _, v := range []byte{0, 1, 0x7f, 0xff} {
+			bad := bytes.Clone(a)
+			bad[i] = v
+			if err := decodeAll(bad); err != nil {
+				t.Fatalf("byte %d = %d: %v", i, v, err)
+			}
+		}
+	}
+	// a's first stripe, then b's others: two widths.
+	hb := 13 + 4*(int(b[12])-1)
+	la, lb := int(binary.BigEndian.Uint32(a[13:])), int(binary.BigEndian.Uint32(b[13:]))
+	mixed := append(bytes.Clone(b[:hb]), a[head:head+la]...)
+	binary.BigEndian.PutUint32(mixed[13:], uint32(la))
+	mixed = append(mixed, b[hb+lb:]...)
+	if _, err := NewDecoder().Decode(mixed, false); err == nil {
+		t.Fatal("stripes of two widths decoded")
+	}
+}

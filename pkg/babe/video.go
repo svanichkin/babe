@@ -384,10 +384,11 @@ var splitVideoHalfFrom = 30
 // Video codes without the screen layer (Encoder.NoScreen), as every caller
 // did: with it a frame's reference drawn from the coder's planes could
 // differ from the decoder's (4:4:0 frames turning to screen content: a
-// stream the receiver could not read).
+// stream the receiver could not read). It codes in the split mode
+// (ModeSplit), as every caller set: its reference is the split coder's.
 func NewSplitVideoEncoder(enc *Encoder, dec *Decoder) *SplitVideoEncoder {
 	dec.noChromaBlur = true
-	enc.splitVideo, enc.NoScreen = true, true
+	enc.Mode, enc.splitVideo, enc.NoScreen = ModeSplit, true, true
 	return &SplitVideoEncoder{Enc: enc, Dec: dec}
 }
 
@@ -550,14 +551,8 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 	defer waitSource()
 	// The reference drawn from the coder's planes (x264's way: its own
 	// stream is never decoded), the same as decoding it.
-	dw, dh, y, cb, cr, err := v.Dec.drawCoded(v.Enc, b, v.ring.buf)
+	y, cb, cr = v.Dec.drawCoded(v.Enc, b, v.ring.buf)
 	v.Dec.Ref, v.Dec.refHalf = [3][]byte{}, false
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	if dw != w || dh != h {
-		return nil, nil, nil, nil, fmt.Errorf("video: decoded %dx%d of %dx%d", dw, dh, w, h)
-	}
 	// Every block copied the frame before as it was: nothing to send (as
 	// a skipped frame; no new reference).
 	if v.SkipUnchanged && !key && !refresh && !recovering && refID == v.prev && q == v.lastQ &&
@@ -571,9 +566,6 @@ func (v *SplitVideoEncoder) Encode(frame *image.YCbCr, q int) (data []byte, y, c
 		return nil, ref[0], cb, cr, nil
 	}
 	id := v.id
-	if len(b) < bspHeaderSize {
-		return nil, nil, nil, nil, fmt.Errorf("video: a short image")
-	}
 	refHead, refPal, _ := v.ring.head(refID)
 	waitSource()
 	if v.SkipUnchanged {
