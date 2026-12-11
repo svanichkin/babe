@@ -12,8 +12,8 @@ import (
 // class of the delta before (deltaCtx: 0, under 4, under 16, more) picks
 // one of four models, each sent as the byte range coder's (a bitmap or a
 // sparse list of symbols and their frequencies). One symbol per value, as
-// the byte range coder, where the context-coded deltas (methodCtxDelta)
-// take six to ten binary decisions: about as small, as fast as the plain
+// the byte range coder, where context-coded deltas (retired) took six
+// to ten binary decisions: about as small, as fast as the plain
 // stream. The packer takes it for a stream when its estimate is smaller.
 //
 // The stream: a byte with bit c set for each context c in use, the model

@@ -168,27 +168,13 @@ var (
 // shifts: 579 / 294 B, twice the time), 10 584 / 287 B.
 var blockCopyReach = 7
 
-// A copy's shift is in quarter pixels (shiftUnit of them a step: 4 / the
-// blockVideoSub steps a pixel); the map codes shift/shiftUnit, from
+// A copy's shift is in quarter pixels (the pixels around weighted by
+// nearness; on the call against whole pixels block q12 716 / 269 -> 490 /
+// 222 B a frame, q50 3348 / 975 -> 2040 / 735); the map codes it from
 // -shiftReach() to shiftReach().
-func shiftUnit() int { return 4 / blockVideoSub }
-
-func shiftReach() int { return 4 * blockCopyReach / shiftUnit() }
+func shiftReach() int { return 4 * blockCopyReach }
 
 func blockShiftBits() int { return bits.Len(uint(2 * shiftReach())) }
-
-// blockVideoSub is a copy's steps a pixel: 1 whole pixels, 2 half, 4
-// quarter (the pixels around weighted by nearness). On the call (hold 25 /
-// 40): 1 -> 2, block q12 716 / 269 -> 490 / 222 B a frame, q26 531 / 270
-// -> 424 / 212, q50 3348 / 975 -> 2185 / 745, the quality 0.1-0.6 dB higher
-// (the mean takes some noise); 2 -> 4 q12 and q26 within 1%, q50 2185 / 745
-// -> 2040 / 735, the coding 15-25% longer.
-// With blockVideoGain a tile stands as copies longer, copied again and
-// again: half pixels then blurred it more each time (the user: "muddy
-// blocks, not ours"); whole pixels move the decoder's own. Half pixels again
-// since 2026-11-30: muddier, but the traffic less; quarters since
-// 2026-12-01 (the user's choice).
-var blockVideoSub = 4
 
 // blockVideoSubFrom: below this video quality a copy is searched by whole pixels
 // only (as split's below splitVideoHalfFrom): a tile copied by parts of a pixel
@@ -1683,10 +1669,10 @@ func (d *BlockVideoDecoder) bestCopy(p *videoPlanes, frame *image.YCbCr, tx, ty,
 		}
 	}
 	// Then the eight half pixels around the best whole one, the eight
-	// quarter pixels around the best half (as blockVideoSub allows).
+	// quarter pixels around the best half.
 	hx, hy := 4*bx, 4*by
 	best16 := 16 * best
-	for step := 2; step >= 4/blockVideoSub && step >= 1 && !d.wholeOnly; step /= 2 {
+	for step := 2; step >= 1 && !d.wholeOnly; step /= 2 {
 		cx, cy := hx, hy
 		for sy := -step; sy <= step; sy += step {
 			for sx := -step; sx <= step; sx += step {
@@ -1766,7 +1752,7 @@ type storeTile [3][blockTile * blockTile]byte
 // luma offset. Range coded, the models carried from the map before (both
 // sides alike; a keyframe starts them anew): whether it changed (its
 // context the tiles left and above and the tile in the map before), then whether a copy (its context the tile left), then a
-// copy's shift across and down (each in shiftUnit quarter pixels, a value of 0
+// copy's shift across and down (each in quarter pixels, a value of 0
 // to 2 shiftReach in
 // blockShiftBits bits), whether it has an offset, the offset (5
 // bits, by twos from -copyOffsetMax; a copy in place has one). The stream
@@ -2019,8 +2005,8 @@ type atlasStream struct {
 }
 
 // atlasMethods are the block streams' methods, an atlas's description
-// naming each in 3 bits.
-var atlasMethods = [8]byte{methodRaw, methodByteRange, methodContrastRange, methodCtxBits, methodCtxDelta, methodCtxMask, methodCtxRange, methodPalette}
+// naming each in 3 bits (methodRetired: indices of retired methods, refused).
+var atlasMethods = [8]byte{methodRaw, methodByteRange, methodContrastRange, methodCtxBits, methodRetired, methodRetired, methodCtxRange, methodRetired}
 
 // atlasMethodIndex is method m's index in atlasMethods (every method the
 // block coder writes is there).
@@ -2189,7 +2175,7 @@ func (t *tileMap) encode(tw int) []byte {
 		}
 
 		for a := 0; a < 2; a++ {
-			v, node := int(t.shift[i][a])/shiftUnit()+shiftReach(), 1
+			v, node := int(t.shift[i][a])+shiftReach(), 1
 			for bit := blockShiftBits() - 1; bit >= 0; bit-- {
 				b := uint32(v>>bit) & 1
 				e.bit(&m.shift[a][node], b)
@@ -2285,7 +2271,7 @@ func (t *tileMap) decode(src []byte, tw int) error {
 			if v < -shiftReach() || v > shiftReach() {
 				return fmt.Errorf("block video: a bad copy shift")
 			}
-			t.shift[i][a] = int8(v * shiftUnit())
+			t.shift[i][a] = int8(v)
 		}
 		t.off[i] = 0
 		if r.bit(&m.hasOff) == 1 {

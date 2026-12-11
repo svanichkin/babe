@@ -226,15 +226,14 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, p bspParams, ch *b
 				hq = e.hybridQ
 			}
 			qs := float64(blendTop)
-			if hq >= blendScreenQS && e.isScreen(plane, w, h) {
-				// The blend's cells start at blendTop, on screen content at
-				// blendScreenQS.
-				qs = blendScreenQS
+			if e.isScreen(plane, w, h) {
+				// The blend's cells start at blendTop, on screen content at q0.
+				qs = 0
 			}
 			// Our cell colour coder over all cells: the blend's screen
-			// content from blendScreenCC on.
+			// content at every quality.
 			screenTol = -1
-			if hq >= blendScreenCC && e.isScreen(plane, w, h) {
+			if e.isScreen(plane, w, h) {
 				t := blendScreenTol(hq)
 				screenTol = t | t<<8
 			}

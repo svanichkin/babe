@@ -24,13 +24,11 @@ import "math"
 
 // A means already set is left as set.
 const (
-	blendTop      = 93
-	blendScreenQS = 0 // screen content: the block cells from here
-	blendScreenCC = 0 // screen content: our colour coder from here
+	blendTop = 93
 )
 
 // blendScreenTol is the candidates' tolerance of our cell colour coder on
-// screen content at quality q (from blendScreenCC on), capped per pixel by
+// screen content at quality q, capped per pixel by
 // the source's local range (ccState.nearAt). GB82-SC at q99 by tolerance:
 // 0 0.379/57.9 (lossless counted as 60 dB), 1 0.303/57.6, 2 0.285/57.4,
 // 4 0.265/55.8, 6 0.251/53.9, 8 0.240/51.8, 12 0.222/48.8, 16 0.210/46.5,
@@ -39,7 +37,7 @@ const (
 // The coder starts at once: easing it in by tiles made the files shrink as
 // q rose (the tree's part dearer than the coder's); below about 0.12 bits a
 // pixel it cannot go, the tree tops out about 30 dB there, so the curve
-// rises steeply at blendScreenCC. Below q22 the tolerance grows to 96 at
+// rises steeply at q0. Below q22 the tolerance grows to 96 at
 // q12: on text the tree there costs more for less (a text page at q20:
 // the tree 36 KB at 24.4 dB, our coder 17 KB at 24.0; at q12 10.8 KB for
 // what the tree gave at q8 in 19 KB); GB82-SC q16 -10% bytes at the same
@@ -61,12 +59,12 @@ func blendScreenTol(q int) int {
 	return blendScreenTols[i].tol
 }
 
-// Screen content (cellMap.screen): text, interfaces, diagrams. From
-// blendScreenCC on all its cells are coded by our cell colour coder within
+// Screen content (cellMap.screen): text, interfaces, diagrams. At every
+// quality all its cells are coded by our cell colour coder within
 // blendScreenTol (bsp_cellcolours.go). The tree's
 // smooth leaves stop gaining on it early (GB82-SC: about 33 dB from q55 on),
 // while the block mode keeps going (40 dB at 0.7 bits a pixel, 46 at 0.95),
-// so there the block cells' share grows from blendScreenQS instead of
+// so there the block cells' share grows from q0 instead of
 // blendTop: +1.7 to +2.5 dB at 0.5-0.75 bits a pixel. On photos the same
 // would cost several dB. An image is screen content when at least
 // screenFlat of its 8x8 luma cells are of one value and at least screenFew
@@ -110,7 +108,7 @@ func (e *Encoder) applyBlend(q int) func() {
 		e.screen = 0
 		e.hybrid, e.hybridQ = hyb, hq
 	}
-	if !e.hybrid && !e.NoScreen && q >= blendScreenQS {
+	if !e.hybrid && !e.NoScreen {
 		// Below blendTop only on screen content (the encoder tells).
 		e.hybrid, e.hybridQ = true, q
 	}
