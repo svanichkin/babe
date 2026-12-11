@@ -429,9 +429,7 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, p bspParams, ch *b
 			cd.joint = append(cd.joint, &jc)
 		}
 		if ch == e.bspLuma {
-			cd.sc.direct(0, 1) // film grain (retired): none
 			cd.btcOn = cd.sc.direct(uint32(b2i(btcOn)), 1) != 0
-			cd.sc.direct(0, minSideBits) // a least block side (retired): none
 			cd.noisyMasks = masks
 			cd.btcFine = e.BTCFine
 			cd.fast = e.Fast

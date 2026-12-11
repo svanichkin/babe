@@ -549,6 +549,3 @@ func drawTexture(rec []byte, W int, t bspTex) {
 		}
 	}
 }
-
-// minSideBits codes the least block side.
-const minSideBits = 3

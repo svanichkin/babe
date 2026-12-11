@@ -238,7 +238,7 @@ type bspModels struct {
 	csign    [12]bitModel
 	cmag     [12]uintModel
 	btern    [bspSplitDepths]bitModel
-	fgTile   [3]bitModel // film grain tile factor: high bit, low bit by high
+	fgTile   [3]bitModel // retired (film grain); kept in place for the trained priors
 	btcLeaf  [3]bitModel // two-tone leaf, by size class
 	btcShift [1]bitModel // textured leaf: log2 cell side
 	btcD     uintModel   // textured leaf: half difference in steps - 1
@@ -654,20 +654,9 @@ func unpackBSP(data []byte, chans *[3]*bspChannel, parallel, half bool, refs ...
 		est := min(w*(min(h, r1*bspTile)-r0*bspTile), 4*len(own))
 		cd.blocks = reserveBlocks(chans[c].bandBlocks[b], est)
 		applyPrior(cd.m, chans[c].lv.step)
-		{
-			// Every band says whether there is film grain (retired: never).
-			if cd.sc.direct(0, 1) != 0 {
-				errs[i] = errCtxStream
-				return
-			}
-			cd.btcOn = cd.sc.direct(0, 1) != 0
-			if cd.sc.direct(0, minSideBits) != 0 {
-				// A least block side (Encoder.MinSide, retired).
-				errs[i] = errCtxStream
-				return
-			}
-			cd.noisyMasks = masks
-		}
+		// Every band says whether its leaves may be textured.
+		cd.btcOn = cd.sc.direct(0, 1) != 0
+		cd.noisyMasks = masks
 		if flags&64 != 0 {
 			for k := 1; k <= 2; k++ {
 				cd.joint = append(cd.joint, &bspJoint{ch: chans[k], lastIdx: chans[k].lv.kmax / 2, blocks: reserveBlocks(chans[k].bandBlocks[b], est)})
