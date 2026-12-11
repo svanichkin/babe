@@ -100,9 +100,6 @@ type glyphValCoder struct {
 
 // ctxBytes ends the context-coded values (encoder).
 func (v *glyphValCoder) ctxBytes() []byte {
-	if v.ce == nil {
-		return nil
-	}
 	return v.ce.finishShort()
 }
 

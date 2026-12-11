@@ -1319,10 +1319,8 @@ func (d *BlockVideoDecoder) Decode(data []byte) error {
 				if im == nil {
 					return fmt.Errorf("block video: coded tiles without an atlas")
 				}
+				// Within the atlas: its size is the coded tiles' (atlasDims).
 				sx, sy := (slot%tw)*blockTile, (slot/tw)*blockTile
-				if sx+blockTile > im.w || sy+blockTile > im.h {
-					return fmt.Errorf("block video: the atlas is too small")
-				}
 				d.paste(im, sx, sy, x0, y0, x1, y1)
 				slot++
 			}
@@ -1417,8 +1415,8 @@ func (f *videoFlate) inflateDict(z, dict []byte) ([]byte, error) {
 	f.dict = append(f.dict[:0], dict...)
 	if f.r == nil {
 		f.r = flate.NewReaderDict(&f.in, f.dict)
-	} else if err := f.r.(flate.Resetter).Reset(&f.in, f.dict); err != nil {
-		return nil, err
+	} else {
+		_ = f.r.(flate.Resetter).Reset(&f.in, f.dict) // flate's reader resets without an error
 	}
 	f.out.Reset()
 	if _, err := f.out.ReadFrom(io.LimitReader(f.r, maxPayloadSize)); err != nil {

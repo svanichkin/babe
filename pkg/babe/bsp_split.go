@@ -703,7 +703,8 @@ func (c *bspCoder) splitLeaf(x, y, w, h, depth, index int, sib splitSib) (splitS
 	var wpPreds [4]int
 	wpOK := false
 	if c.avail(x, y-1) && c.avail(x-1, y) {
-		pred, wpPreds, wpOK = c.wpPredict(x, y, w, h, c.lastIdx)
+		pred, wpPreds = c.wpPredict(x, y, w, h)
+		wpOK = true
 	} else {
 		pred = c.leafPredict(ch, x, y, w, h, c.lastIdx)
 	}
@@ -1589,14 +1590,11 @@ func (c *bspCoder) initWPEdges() {
 
 }
 
-// wpPredict returns the mixed prediction (a level index), the four
-// predictions in pixel units and whether both edges were available.
-func (c *bspCoder) wpPredict(x, y, w, h, fallback int) (int, [4]int, bool) {
+// wpPredict returns the mixed prediction (a level index) and the four
+// predictions in pixel units.
+func (c *bspCoder) wpPredict(x, y, w, h int) (int, [4]int) { // both edges available (the caller's)
 	ch := c.ch
 	var p [4]int
-	if !c.avail(x, y-1) || !c.avail(x-1, y) {
-		return fallback, p, false
-	}
 	c.initWPEdges()
 	ts, ls := 0, 0
 	for _, v := range ch.rec[(y-1)*ch.w+x : (y-1)*ch.w+x+w] {
@@ -1615,7 +1613,7 @@ func (c *bspCoder) wpPredict(x, y, w, h, fallback int) (int, [4]int, bool) {
 		sw += wt
 		sv += wt * uint64(p[k])
 	}
-	return int(ch.lv.near[min(255, (sv+sw/2)/sw)]), p, true
+	return int(ch.lv.near[min(255, (sv+sw/2)/sw)]), p
 }
 
 // Traversal advances left-to-right within each row and top-to-bottom within

@@ -98,10 +98,7 @@ func (c *bspCoder) feasibleDirs(x, y, w, h int) []bool {
 func hybridMasksShare(src, smooth []byte, w, h int, splitT, splitD, share float64, parallel bool) []uint64 {
 	const s, n = bspHybridSide, bspTile / bspHybridSide
 	tilesX, tilesY := (w+bspTile-1)/bspTile, (h+bspTile-1)/bspTile
-	masks := make([]uint64, tilesX*tilesY)
-	if share <= 0 {
-		return masks
-	}
+	masks := make([]uint64, tilesX*tilesY) // share above 0 (the caller's)
 	f := bspSplitFactor(s * s)
 	ratio := make([]float64, tilesX*tilesY*n*n) // the noise share; -1: no candidate
 	runParallel(tilesY, parallel, func(ty int) {
