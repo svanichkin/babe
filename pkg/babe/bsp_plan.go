@@ -888,40 +888,6 @@ func (c *bspCoder) copySSE(p, x, y, w, h int) float64 {
 // bspChromaFlagBits is the plan's price of a chroma-here flag.
 var bspChromaFlagBits = 2.0
 
-// planChroma marks the nodes of the planned tree that code the chroma of
-// their subtree and returns the subtree's chroma cost.
-func (c *bspCoder) planChroma(x, y, w, h, depth int) float64 {
-	if x >= c.ch.w || y >= c.ch.h {
-		return 0
-	}
-	index := rectID(c.tileX, c.tileY, x, y, w, h)
-	nd := &c.splitPlan.nodes[index]
-	cw, ch := min(w, c.ch.w-x), min(h, c.ch.h-y)
-	lam := c.splitT * c.splitRate
-	here := lam * bspJointChromaBits
-	for k, j := range c.joint {
-		st := c.rectStats(k+1, index, x, y, w, h, cw, ch)
-		_, sse := st.level(&j.ch.lv, cw*ch)
-		here += sse * c.splitT / j.splitT
-	}
-	if !nd.split {
-		return here
-	}
-	var kids float64
-	if !nd.dir {
-		kids = c.planChroma(x, y, w/2, h, depth+1) + c.planChroma(x+w/2, y, w/2, h, depth+1)
-	} else {
-		kids = c.planChroma(x, y, w, h/2, depth+1) + c.planChroma(x, y+h/2, w, h/2, depth+1)
-	}
-	flag := lam * bspChromaFlagBits
-	if here <= kids {
-		nd.chere = true
-		return here + flag
-	}
-	nd.chere = false
-	return kids + flag
-}
-
 // bspLeafBits is the plan's estimate of a leaf's luma bits.
 var bspLeafBits = 4.0
 

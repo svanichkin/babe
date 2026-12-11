@@ -220,3 +220,46 @@ func TestEncoderEdges(t *testing.T) {
 		}
 	}
 }
+
+// paletteNoise is w x h pixels of n colours scattered at random: colours
+// recur far from where they were last, as a cache holds them.
+func paletteNoise(w, h, n int) *image.RGBA {
+	rng := rand.New(rand.NewSource(int64(n)))
+	pal := make([]color.RGBA, n)
+	for i := range pal {
+		pal[i] = color.RGBA{uint8(rng.Intn(256)), uint8(rng.Intn(256)), uint8(rng.Intn(256)), 255}
+	}
+	im := image.NewRGBA(image.Rect(0, 0, w, h))
+	c := pal[0]
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if rng.Intn(4) == 0 { // runs: three in four pixels as the one before
+				c = pal[rng.Intn(n)]
+			}
+			im.SetRGBA(x, y, c)
+		}
+	}
+	return im
+}
+
+// TestSplitLosslessCache codes scattered palettes losslessly with split:
+// exact back, with the colour cache taking recurring colours.
+func TestSplitLosslessCache(t *testing.T) {
+	for _, n := range []int{16, 64, 200} {
+		img := paletteNoise(96, 64, n)
+		e := NewEncoder()
+		e.Mode, e.Blend = ModeSplit, true
+		e.BTCLeaves, e.BTCFine, e.Fast = true, true, true
+		data, err := e.Encode(img, 100, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := NewDecoder().Decode(data, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(out.Pix, img.Pix) {
+			t.Fatalf("%d colours: not lossless", n)
+		}
+	}
+}

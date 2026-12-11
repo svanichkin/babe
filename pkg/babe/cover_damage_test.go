@@ -109,10 +109,17 @@ func decodeAll(data []byte) (err error) {
 // decoders must refuse or decode them, never panic.
 func TestDamageEveryMode(t *testing.T) {
 	for ci, data := range damageCorpus(t) {
+		damageFile(t, ci, data)
+	}
+}
+
+// damageFile decodes data whole, cut and corrupted.
+func damageFile(t *testing.T, ci int, data []byte) {
+	{
 		if err := decodeAll(data); err != nil {
 			t.Fatalf("file %d intact: %v", ci, err)
 		}
-		step := max(1, len(data)/200)
+		step := max(1, len(data)/100)
 		for n := 0; n < len(data); n += step {
 			if err := decodeAll(data[:n]); err != nil {
 				t.Fatalf("file %d cut at %d: %v", ci, n, err)

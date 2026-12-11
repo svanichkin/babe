@@ -37,9 +37,6 @@ const (
 func photoLosslessRGBA(img image.Image) *image.RGBA {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 || checkImageSize(w, h) != nil {
-		return nil
-	}
 	im, ok := img.(*image.RGBA)
 	if !ok || im.Rect.Min != (image.Point{}) {
 		im = image.NewRGBA(image.Rect(0, 0, w, h))

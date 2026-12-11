@@ -294,3 +294,47 @@ func TestTextVideoRecover(t *testing.T) {
 		m.forget()
 	}
 }
+
+// TestSplitVideoScenario runs split video as a call does, at every
+// subsampling and up to high qualities: keyframes every few frames, frames
+// skipped when unchanged, frames lost on the way, recovery from and coding
+// against the frames the receiver holds (known and unknown numbers).
+func TestSplitVideoScenario(t *testing.T) {
+	for _, ratio := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio420,
+		image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio440, image.YCbCrSubsampleRatio411} {
+		enc, _ := splitSourceTestEncoder()
+		enc.KeyEvery, enc.SkipUnchanged = 9, true
+		dec := NewSplitVideoDecoder(NewDecoder())
+		for f := 0; f < 30; f++ {
+			q := []int{20, 60, 90, 95, 40, 99, 10, 75}[f%8]
+			frame := sceneFrame(f/3, 72, 48, ratio) // three frames alike in a row
+			switch f {
+			case 11:
+				enc.RecoverFrom(enc.LastID() - 2)
+			case 14:
+				enc.CodeAgainst(enc.LastID()-1, 60000)
+			case 19:
+				enc.RecoverFrom(60000) // unknown: a keyframe
+			case 23:
+				enc.ForceKeyframe()
+			}
+			b, _, _, _, err := enc.Encode(frame, q)
+			if err != nil {
+				t.Fatalf("%v frame %d: %v", ratio, f, err)
+			}
+			if len(b) == 0 || f == 10 || f == 13 {
+				continue // unchanged, or lost on the way
+			}
+			if _, _, _, _, _, err := dec.Decode(b); err != nil && f != 11 && f != 14 {
+				t.Fatalf("%v frame %d: decode: %v", ratio, f, err)
+			}
+			dec.LastGood()
+			dec.LastMark()
+			enc.LastKey()
+			enc.LastRefresh()
+		}
+		if _, err := dec.Picture(); err != nil {
+			t.Log(err)
+		}
+	}
+}

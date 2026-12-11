@@ -380,9 +380,14 @@ var splitVideoHalfFrom = 30
 // on NewSplitVideoDecoder's): the blur works below q30 only, and there gave
 // nothing to the eye (Johnny q10 / q15 / q20 42 -> 43, 49, 62 -> 63 B a
 // frame, the luma within 0.04 dB, the chroma within 0.03; 2026-12-02).
+//
+// Video codes without the screen layer (Encoder.NoScreen), as every caller
+// did: with it a frame's reference drawn from the coder's planes could
+// differ from the decoder's (4:4:0 frames turning to screen content: a
+// stream the receiver could not read).
 func NewSplitVideoEncoder(enc *Encoder, dec *Decoder) *SplitVideoEncoder {
 	dec.noChromaBlur = true
-	enc.splitVideo = true
+	enc.splitVideo, enc.NoScreen = true, true
 	return &SplitVideoEncoder{Enc: enc, Dec: dec}
 }
 

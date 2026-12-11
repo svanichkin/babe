@@ -211,22 +211,10 @@ func (c *bspCoder) splitNode(x, y, w, h, depth, index int, sib splitSib) (splitS
 			ctx++
 		}
 		var v uint32
-		if c.sc.e != nil {
-			if c.hasPlan() {
-				nd := c.planNode(index)
-				if c.inherit && nd.splitL || !(c.inherit) && nd.split {
-					v = 1
-				}
-			} else {
-				f := bspSplitFactor(cw * chh)
-				if mse, dev := c.splitError(x, y, cw, chh); mse > c.splitT*f || dev > c.splitD*f {
-					v = 1
-				}
-				for _, j := range c.joint {
-					if blockSplitStats(j.src, j.smooth, ch.w, x, y, cw, chh).exceeds(cw*chh, j.splitT*f, j.splitD*f) {
-						v = 1
-					}
-				}
+		if c.sc.e != nil { // the coder always has its plan (codeTile)
+			nd := c.planNode(index)
+			if c.inherit && nd.splitL || !(c.inherit) && nd.split {
+				v = 1
 			}
 		}
 		ctx = (min(depth, bspSplitDepths-1)*3+ctx)*4 + c.edgeActivity(x, y, cw, chh)
@@ -448,26 +436,6 @@ func (c *bspCoder) edgeActivity(x, y, w, h int) int {
 		return 3
 	}
 	return min((hi-lo)/ch.lv.step, 2)
-}
-
-// splitError returns the mean squared error of filling the source block
-// with its mean, and the largest distance of a smoothed pixel from the
-// smoothed mean (encoder only).
-func (c *bspCoder) splitError(x, y, w, h int) (float64, float64) {
-	var sum, sq, ssum int64
-	lo, hi := byte(255), byte(0)
-	for py := y; py < y+h; py++ {
-		for i, v := range c.src[py*c.ch.w+x : py*c.ch.w+x+w] {
-			sum += int64(v)
-			sq += int64(v) * int64(v)
-			sv := c.smooth[py*c.ch.w+x+i]
-			ssum += int64(sv)
-			lo, hi = min(lo, sv), max(hi, sv)
-		}
-	}
-	n := float64(w * h)
-	m, sm := float64(sum)/n, float64(ssum)/n
-	return float64(sq)/n - m*m, max(sm-float64(lo), float64(hi)-sm)
 }
 
 // boxSmoothPar is boxSmooth3 over bands of rows in parallel.
