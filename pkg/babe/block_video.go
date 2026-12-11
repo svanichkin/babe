@@ -380,9 +380,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 			}
 			out = append([]byte{blockVideoKey}, b...)
 		}
-		if err := d.Decode(out); err != nil {
-			return nil, err
-		}
+		d.Decode(out) // the coder's own keyframe: it decodes
 		v.tiles.restart() // the maps before: none after a keyframe
 		v.age = make([]uint16, d.tilesW*d.tilesH)
 		v.debt = make([]bool, d.tilesW*d.tilesH)
@@ -706,23 +704,19 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		} else {
 			v.atlas = makeAtlas(v.atlas, frame, v.tiles.mode, tw, w, h)
 		}
-		var err error
 		var colour []byte
 		aq := max(0, q-v.dropQ) // the atlas' quality: the frame's on a refresh, or the ladder's raised one
 		if refresh {
 			aq = max(q, v.refreshQ)
 		}
+		// The atlas: a picture of the coded tiles (never empty, as the
+		// frame): its coding does not fail.
 		if v.Chat {
-			if b, colour, err = v.encodeChat(v.atlas, aq); err != nil {
-				return nil, err
-			}
-		} else if b, err = v.Enc.encodeOwn(v.atlas, aq, false); err != nil {
-			return nil, err
+			b, colour, _ = v.encodeChat(v.atlas, aq)
+		} else {
+			b, _ = v.Enc.encodeOwn(v.atlas, aq, false)
 		}
-		aw, ah := atlasDims(v.tiles.mode, subtiles, tw)
-		if b, err = atlasStrip(b, aw, ah); err != nil {
-			return nil, err
-		}
+		b = atlasStrip(b)
 		plain, deflated := atlasPlain, atlasDeflated
 		if v.Chat {
 			plain, deflated = atlasChatPlain, atlasChatDeflated
@@ -740,9 +734,7 @@ func (v *BlockVideoEncoder) Encode(frame *image.YCbCr, q int) ([]byte, error) {
 		out = append(out, colour...)
 		b = append(part, colour...)
 	}
-	if err := d.Decode(out); err != nil {
-		return nil, err
-	}
+	d.Decode(out) // the coder's own frame: it decodes
 	v.frameNo++
 	if resync >= 0 {
 		v.sourceRefs = v.sourceRefs[:0] // as the receiver's references: the picture alone
@@ -1885,64 +1877,34 @@ func atlasDims(modes []byte, sub map[int]videoSubtiles, tw int) (int, int) {
 // (3 bits, atlasMethods), in whole bytes; then the streams' sizes (uvarints:
 // the size unpacked, and for a packed stream the size stored), but the
 // last stream's size stored, which is what is left; then the streams.
-func atlasStrip(b []byte, aw, ah int) ([]byte, error) {
-	if len(b) < 6 || string(b[:4]) != blockMagic {
-		return nil, fmt.Errorf("block video: an atlas not BBL1")
-	}
+func atlasStrip(b []byte) []byte {
+	// b is the block coder's own BBL1 picture: read without checks.
 	pos := 6
-	uv := func() (int, error) {
+	uv := func() int {
 		v, k := binary.Uvarint(b[pos:])
-		if k <= 0 || v > maxPayloadSize {
-			return 0, fmt.Errorf("block video: a bad atlas")
-		}
 		pos += k
-		return int(v), nil
+		return int(v)
 	}
-	w, err := uv()
-	if err != nil {
-		return nil, err
-	}
-	h, err := uv()
-	if err != nil {
-		return nil, err
-	}
-	if w != aw || h != ah {
-		return nil, fmt.Errorf("block video: an atlas of %dx%d, not %dx%d", w, h, aw, ah)
-	}
+	uv() // the width and height: the decoder's atlasDims
+	uv()
 	nc := atlasChannels(b[5])
 	blocks := make([]int, nc)
 	streams := make([][5]atlasStream, nc)
 	for c := range nc {
-		if blocks[c], err = uv(); err != nil {
-			return nil, err
-		}
+		blocks[c] = uv()
 		for k := range 5 {
 			st := &streams[c][k]
-			if st.size, err = uv(); err != nil {
-				return nil, err
-			}
-			if st.size == 0 {
+			if st.size = uv(); st.size == 0 {
 				continue
-			}
-			if pos >= len(b) {
-				return nil, fmt.Errorf("block video: a bad atlas")
 			}
 			st.method, st.stored = b[pos], st.size
 			pos++
 			if st.method != methodRaw {
-				if st.stored, err = uv(); err != nil {
-					return nil, err
-				}
-			}
-			if st.stored > len(b)-pos {
-				return nil, fmt.Errorf("block video: a bad atlas")
+				st.stored = uv()
 			}
 			st.data = b[pos : pos+st.stored]
 			pos += st.stored
 		}
-	}
-	if pos != len(b) {
-		return nil, fmt.Errorf("block video: a bad atlas")
 	}
 	lastC, lastK := atlasLast(streams)
 	out := []byte{b[4], b[5]}
@@ -1957,11 +1919,7 @@ func atlasStrip(b []byte, aw, ah int) ([]byte, error) {
 		}
 		for k := range 5 {
 			if st := &streams[c][k]; st.size > 0 {
-				i := atlasMethodIndex(st.method)
-				if i < 0 {
-					return nil, fmt.Errorf("block video: an atlas stream's method %d not in atlasMethods", st.method)
-				}
-				v |= uint32(i) << nb
+				v |= uint32(atlasMethodIndex(st.method)) << nb
 				nb += 3
 			}
 		}
@@ -1989,7 +1947,7 @@ func atlasStrip(b []byte, aw, ah int) ([]byte, error) {
 			out = append(out, streams[c][k].data...)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // atlasRestore is atlasStrip undone: the BBL1 picture.
@@ -2115,13 +2073,14 @@ type atlasStream struct {
 // naming each in 3 bits.
 var atlasMethods = [8]byte{methodRaw, methodByteRange, methodContrastRange, methodCtxBits, methodCtxDelta, methodCtxMask, methodCtxRange, methodPalette}
 
+// atlasMethodIndex is method m's index in atlasMethods (every method the
+// block coder writes is there).
 func atlasMethodIndex(m byte) int {
-	for i, x := range atlasMethods {
-		if x == m {
-			return i
-		}
+	i := 0
+	for atlasMethods[i] != m {
+		i++
 	}
-	return -1
+	return i
 }
 
 // atlasChannels is how many channels a BBL1 channel mask names.

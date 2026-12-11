@@ -13,10 +13,6 @@ func decodeHybridLayer(data []byte, recs [][]byte, w, h int, parallel bool) ([]u
 	return decodeHybridLayerRGB(data, recs, w, h, parallel, nil)
 }
 
-func newPriorTrainer() *priorTrainer {
-	return &priorTrainer{np: map[int][]float64{}, n: map[int][]float64{}}
-}
-
 // boxSmooth3 writes the mean over the 3x3 window of plane
 // (clipped at the edges) into out.
 func boxSmooth3(plane []byte, w, h int, out []byte) {

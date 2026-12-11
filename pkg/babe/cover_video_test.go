@@ -338,3 +338,27 @@ func TestSplitVideoScenario(t *testing.T) {
 		}
 	}
 }
+
+// TestSplitVideoRefresh moves a scene, then holds it, at the qualities a
+// refresh after a motion works at, in every subsampling.
+func TestSplitVideoRefresh(t *testing.T) {
+	for _, ratio := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio420,
+		image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio440} {
+		for _, q := range []int{30, 38, 45, 49} {
+			enc, _ := splitSourceTestEncoder()
+			enc.SkipUnchanged = true
+			dec := NewSplitVideoDecoder(NewDecoder())
+			for f := 0; f < 24; f++ {
+				b, _, _, _, err := enc.Encode(sceneFrame(min(f, 8), 140, 80, ratio), q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(b) > 0 {
+					if _, _, _, _, _, err := dec.Decode(b); err != nil {
+						t.Fatalf("%v q%d frame %d: %v", ratio, q, f, err)
+					}
+				}
+			}
+		}
+	}
+}

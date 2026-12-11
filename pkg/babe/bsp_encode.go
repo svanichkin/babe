@@ -468,9 +468,6 @@ func (e *Encoder) bspCodeLayer(plane []byte, w, h, bands int, autoBands bool, p 
 		bandCoders[b] = cd
 		if ch == e.bspLuma {
 			applyPrior(cd.m, ch.lv.step)
-			if bspTrainHook != nil {
-				defer bspTrainHook(ch.lv.step, cd.m)
-			}
 		}
 		cd.src, cd.smooth, cd.splitT, cd.splitD = plane, smooth, p.lambda, p.maxDiff
 		cd.dirQ = dirQBucket(p.quality)

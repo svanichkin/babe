@@ -286,10 +286,9 @@ func newBSPModels() *bspModels {
 	return m
 }
 
-// releaseModels returns the coder's models to the pool once it is done
-// (not while bspTrainHook is to read them).
+// releaseModels returns the coder's models to the pool once it is done.
 func (c *bspCoder) releaseModels() {
-	if c.m != nil && bspTrainHook == nil {
+	if c.m != nil {
 		bspModelsPool.Put(c.m)
 		c.m = nil
 	}
