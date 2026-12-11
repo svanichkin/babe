@@ -1,7 +1,9 @@
 name: Comparison page
 
 # Made anew when main changes, or by hand (Actions, Run workflow); needs Pages
-# with the source "GitHub Actions" in the repository settings.
+# with the source "GitHub Actions" in the repository settings. Built and
+# deployed in two jobs, as GitHub's own template: deploying in the job that
+# uploaded sometimes found no artifact yet.
 on:
   push:
     branches: [main]
@@ -16,11 +18,8 @@ concurrency:
   group: pages
 
 jobs:
-  pages:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -31,5 +30,13 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
       - id: deploy
         uses: actions/deploy-pages@v4
