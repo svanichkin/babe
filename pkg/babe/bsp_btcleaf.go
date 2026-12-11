@@ -108,12 +108,11 @@ func btcCtx(a int) int {
 // btcFit is a leaf's texture: its cell size, mask, contrast in steps and the
 // squared error it removes.
 type btcFit struct {
-	k      int
-	mask   texMask
-	bits   float64 // the plan's estimate of the mask's bits
-	dq     int
-	gain   float64
-	gainUp float64 // the gain at contrast dq+1
+	k    int
+	mask texMask
+	bits float64 // the plan's estimate of the mask's bits
+	dq   int
+	gain float64
 }
 
 // btcCellSum is the sum of luma over (x0, y0)-(x1, y1), from the tile's
@@ -215,7 +214,7 @@ func (c *bspCoder) btcFitK(x, y, w, h, k, gx, gy int, total int, sat bool, st fl
 	for j, r := range rows[:gy] {
 		mask.orBits(j*gx, r, gx)
 	}
-	return btcFit{k: k, mask: mask, bits: btcRowsBits(rows[:gy], gx), dq: dq, gain: gainAt(dq), gainUp: gainAt(dq + 1)}, true
+	return btcFit{k: k, mask: mask, bits: btcRowsBits(rows[:gy], gx), dq: dq, gain: gainAt(dq)}, true
 }
 
 // btcBits is the plan's estimate of the bits of a texture with mask bits mb
@@ -289,15 +288,13 @@ func (c *bspCoder) btcBest(x, y, w, h int, v byte, sse, lam float64, sat bool) (
 		switch {
 		case k == 0:
 			// Cells are pixels: the fit's errors are the drawn ones (but
-			// for clamping). One contrast step more may pay.
-			if f.dq < 255 && f.gainUp-lam*btcBits(n, f.dq+1) > f.gain-lam*btcBits(n, f.dq) {
-				f.gain, f.dq = f.gainUp, f.dq+1
-			}
-		case found && lam*btcBits(n, 1)-1.25*max(f.gain, f.gainUp) >= bestCost:
+			// for clamping). A contrast step more never pays: dq is the
+			// nearest to the gain's peak (btcFitK), and costs bits.
+		case found && lam*btcBits(n, 1)-1.25*f.gain >= bestCost:
 			// Even a little more than its cell-level gain would not beat
 			// the finer texture.
 			continue
-		case max(f.gain, f.gainUp) > bspBTCExactMin*lam*btcBits(n, f.dq):
+		case f.gain > bspBTCExactMin*lam*btcBits(n, f.dq):
 			// The error of the drawn texture: the enlargement blurs the
 			// mask.
 			f.dq, f.gain = c.btcBlurFit(x, y, w, h, v, k, f.mask, st)

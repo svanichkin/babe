@@ -869,16 +869,10 @@ func (d *Decoder) bspDrawUnpacked(data []byte, w, h int, color bool) {
 				if ch.sub != 0 {
 					r = (r + 1) / 2 // its pixels twice as large
 				}
+				// Full resolution chroma has a step of 1 here (a radius of
+				// 0: halfChromaAt), so the exact cells' chroma is never blurred.
 				if r > 0 {
-					var keep []byte
-					if ch.ccCells && d.bspChans[0].cells != nil && ch.sub == 0 {
-						// Our coder's cells are exact: their chroma stays.
-						keep = append([]byte(nil), ch.rec[:ch.w*ch.h]...)
-					}
 					boxBlurPlane(ch.rec, ch.w, ch.h, r, d.Parallel)
-					if keep != nil {
-						keepCells(ch.rec, keep, d.bspChans[0].cells, ch.w, ch.h)
-					}
 				}
 			}
 		}

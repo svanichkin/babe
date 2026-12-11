@@ -187,7 +187,6 @@ func panFrame(dx, w, h int) *image.YCbCr {
 	return f
 }
 
-
 // TestDamageSubtileMaps sets every byte of the maps of subtile frames to
 // every value (the atlas then missing or short for them).
 func TestDamageSubtileMaps(t *testing.T) {
@@ -263,6 +262,154 @@ func TestDamageSplitChange(t *testing.T) {
 		}
 		if _, _, _, _, _, err := dec.Decode(b); err != nil {
 			t.Fatalf("frame %d: %v", f, err)
+		}
+	}
+}
+
+// TestBTCEdges: a leaf with no error to remove tries no mask; a flat
+// mask has no blur fit.
+func TestBTCEdges(t *testing.T) {
+	const w = 16
+	c := newBSPCoder(&symCoder{}, newBSPChannel(w, w, 16, 16, nil), 0, w)
+	c.src = make([]byte, w*w)
+	for i := range c.src {
+		c.src[i] = byte(40 + (i%w+i/w)%2*150)
+	}
+	c.btcFine = true
+	if _, _, ok := c.btcBest(0, 0, 8, 8, 100, 0, 1, false); ok {
+		t.Fatal("a texture for no error")
+	}
+	if a, _ := c.btcBlurFit(0, 0, 8, 8, 100, 1, texMask{}, 1); a != 0 {
+		t.Fatal("a blur fit of a flat mask")
+	}
+}
+
+// TestBlockVideoExposureEdge brightens a still picture whose sides are not
+// whole tiles: the edge tiles copy themselves with a luma offset.
+func TestBlockVideoExposureEdge(t *testing.T) {
+	for _, chat := range []bool{false, true} {
+		enc := NewBlockVideoEncoder(NewEncoder())
+		enc.noSubtiles, enc.Chat = true, chat
+		dec := NewBlockVideoDecoder(NewDecoder())
+		for f := 0; f < 6; f++ {
+			fr := panFrame(0, 70, 45)
+			for i := range fr.Y {
+				fr.Y[i] = byte(min(255, int(fr.Y[i])+8*f))
+			}
+			b, err := enc.Encode(fr, 30)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(b) > 0 {
+				if err := dec.Decode(bytes.Clone(b)); err != nil {
+					t.Fatalf("frame %d: %v", f, err)
+				}
+			}
+		}
+	}
+}
+
+// TestPatternShort reads an 8x8 pattern of four 4x4 quarters cut after a
+// byte.
+func TestPatternShort(t *testing.T) {
+	s, m := smallBlock, macroBlock
+	defer func() { smallBlock, macroBlock = s, m }()
+	smallBlock, macroBlock = 4, 8
+	br := newBitReader([]byte{0xa5})
+	if _, err := readPatternComposite(&br, 8, 8); err == nil {
+		t.Fatal("a cut pattern read")
+	}
+}
+
+// TestBlockBits2x2: two tones of one level are one (2x2 and larger); two
+// levels a pattern (written).
+func TestBlockBits2x2(t *testing.T) {
+	for _, side := range []int{2, 4} {
+		plane := make([]byte, side*side)
+		for i := range plane {
+			plane[i] = byte(100 + (i+i/side)%2*10)
+		}
+		if _, _, pat, _ := encodeBlockBits(plane, side, side, 0, 0, side, side, 32); pat {
+			t.Fatalf("%d: one level a pattern", side)
+		}
+	}
+	var out bytes.Buffer
+	pw := newBitWriter(&out)
+	s := &encoderChannelScratch{quantStep: 1}
+	if _, _, pat := s.block([]byte{20, 230, 230, 20}, 2, 2, 0, 0, 2, 2, &pw); !pat {
+		t.Fatal("two levels not a pattern")
+	}
+}
+
+// TestRectStatsJoint: a chroma plane's statistics without the tile's
+// tables.
+func TestRectStatsJoint(t *testing.T) {
+	const w = 16
+	c := newBSPCoder(&symCoder{}, newBSPChannel(w, w, 16, 16, nil), 0, w)
+	c.src, c.smooth = make([]byte, w*w), make([]byte, w*w)
+	j := &bspJoint{src: make([]byte, w*w), smooth: make([]byte, w*w)}
+	for i := range j.src {
+		j.src[i] = byte(i)
+	}
+	c.joint = []*bspJoint{j}
+	if st := c.rectStats(1, 0, 0, 0, 8, 8, 8, 8); st.s1 == 0 {
+		t.Fatal("no chroma statistics")
+	}
+}
+
+// TestScreenWithPhoto codes a screen with a photo in it: its tiles' cells
+// counted as photo-like.
+func TestScreenWithPhoto(t *testing.T) {
+	pic := damageScreen(128, 96)
+	ph := damagePhoto(40, 40, 15)
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 40; x++ {
+			pic.Set(70+x, 40+y, ph.At(x, y))
+		}
+	}
+	for _, q := range []int{20, 40, 70} {
+		e := NewEncoder()
+		e.Mode, e.Blend = ModeSplit, true
+		data, err := e.Encode(pic, q, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewDecoder().Decode(data, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestGlyphValuesShort decodes small blocks' values past the stream's end.
+func TestGlyphValuesShort(t *testing.T) {
+	v := newGlyphValCoder([]byte{8}, []byte{}, 0, make([]byte, 64*64), 64, []uint64{1}, 0, 1, 1)
+	v.code(0, 0, 0, 2)
+	if !v.bad {
+		t.Fatal("values past the end read")
+	}
+}
+
+// TestSplitLosslessGradients codes flat gradients losslessly in split's cell
+// colours: colours the cache holds that the prediction gives cheaper.
+func TestSplitLosslessGradients(t *testing.T) {
+	for _, per := range []int{12, 20, 40} {
+		im := image.NewRGBA(image.Rect(0, 0, 128, 128))
+		for y := 0; y < 128; y++ {
+			for x := 0; x < 128; x++ {
+				v := uint8(40 + (x/4+y)%per*5)
+				o := 4 * (y*128 + x)
+				im.Pix[o], im.Pix[o+1], im.Pix[o+2], im.Pix[o+3] = v, v/2+30, 200-v/2, 255
+			}
+		}
+		e := NewEncoder()
+		e.Mode, e.Blend = ModeSplit, true
+		data, err := e.Encode(im, 100, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := NewDecoder().Decode(data, true)
+		if err != nil || !bytes.Equal(got.Pix, im.Pix) {
+			t.Fatalf("period %d: not lossless: %v", per, err)
 		}
 	}
 }

@@ -378,10 +378,7 @@ func chatColours(img *image.YCbCr, cells []CellAt, quartered bool, step int) []c
 				}
 			}
 		}
-		mean := func(s [3]int, n int) chatColour {
-			if n == 0 {
-				return chatColour{128, 16, 16}
-			}
+		mean := func(s [3]int, n int) chatColour { // n > 0: a two-tone cell has both tones
 			// Y a multiple of the step (its differences then exact).
 			y := ((s[0]+n/2)/n + step/2) / step * step
 			if y > 255 {

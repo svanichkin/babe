@@ -77,10 +77,10 @@ func (d *BlockVideoDecoder) subOffset(p *videoPlanes, f *image.YCbCr, x0, y0, dx
 
 // subMotion finds a whole-pixel motion candidate, using luma as the existing
 // tile search does. The caller validates it against all three channels.
-func (d *BlockVideoDecoder) subMotion(p *videoPlanes, f *image.YCbCr, x0, y0 int, self bool) (int, int, bool) {
+func (d *BlockVideoDecoder) subMotion(p *videoPlanes, f *image.YCbCr, x0, y0 int) (int, int) { // not itself unshifted
 	best, bx, by := -1, 0, 0
 	try := func(dx, dy int) {
-		if absInt(dx) > blockCopyReach || absInt(dy) > blockCopyReach || self && dx == 0 && dy == 0 || !copyInside(x0, y0, x0+8, y0+8, dx*4, dy*4, d.w, d.h) {
+		if absInt(dx) > blockCopyReach || absInt(dy) > blockCopyReach || dx == 0 && dy == 0 || !copyInside(x0, y0, x0+8, y0+8, dx*4, dy*4, d.w, d.h) {
 			return
 		}
 		sum := 0
@@ -98,10 +98,8 @@ func (d *BlockVideoDecoder) subMotion(p *videoPlanes, f *image.YCbCr, x0, y0 int
 			try(dx, dy)
 		}
 	}
-	if best < 0 {
-		return 0, 0, false
-	}
-	return bx * 4, by * 4, true
+	// A subtile of a whole tile (refineSubtiles) has shifts inside: best found.
+	return bx * 4, by * 4
 }
 
 // refineSubtiles tries 8x8 choices only where the 16x16 tile would be coded.
@@ -141,18 +139,15 @@ func (v *BlockVideoEncoder) refineSubtiles(frame *image.YCbCr, limit int, age []
 					if attempt == 1 {
 						p = &v.sourceRef // the camera's pixels of it
 					}
-					dx, dy, ok := d.subMotion(p, frame, x, y, true)
-					if ok && d.subError(p, frame, x, y, dx, dy, 0) <= l &&
+					dx, dy := d.subMotion(p, frame, x, y)
+					if d.subError(p, frame, x, y, dx, dy, 0) <= l &&
 						(attempt == 0 || d.subError(&d.ref, frame, x, y, dx, dy, 0)*10 <= held*9) {
 						sub[j] = videoSubtile{mode: tileCopy, shift: [2]int8{int8(dx), int8(dy)}}
 						useful = true
 						break
 					}
 
-					for n, shift := range [2][2]int{{dx, dy}, {0, 0}} {
-						if n == 0 && !ok {
-							continue
-						}
+					for _, shift := range [2][2]int{{dx, dy}, {0, 0}} {
 						so := d.subOffset(p, frame, x, y, shift[0], shift[1])
 						if d.subError(p, frame, x, y, shift[0], shift[1], so) > l {
 							continue

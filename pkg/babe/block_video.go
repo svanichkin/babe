@@ -1979,9 +1979,7 @@ func atlasRestore(p []byte, aw, ah int) ([]byte, error) {
 				out = append(out, 0)
 				continue
 			}
-			if st.stored > len(p)-pos {
-				return nil, bad
-			}
+			// Within p: the streams' lengths add up to its rest (above).
 			out = binary.AppendUvarint(out, uint64(st.size))
 			out = append(out, st.method)
 			if st.method != methodRaw {

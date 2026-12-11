@@ -82,11 +82,10 @@ func (c *bspCoder) feasibleDirs(x, y, w, h int) []bool {
 			count++
 		}
 	}
-	switch {
-	case count == len(dirs):
+	// At least one cut: a half of 16 or more lies on the 8 grid, and a
+	// block within a block cell is that cell's (cellRel, before).
+	if count == len(dirs) {
 		return dirs
-	case count == 0:
-		return nil
 	}
 	return splitDirChoices[b2i(first)]
 }

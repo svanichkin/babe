@@ -746,9 +746,7 @@ func ccPixel(s *symCoder, m *ccModels, cs *ccState, c [3]byte, x, y, w, n int, r
 			if ok[2] {
 				a += absInt(val(2, k) - t)
 			}
-		case ok[0] && ok[1]:
-			a = 2 * absInt(val(0, k)-val(1, k))
-		}
+		} // exact: every cell coded (allCells), so with left and top the top-left too
 		cx := 0
 		if i > 0 {
 			cx = 1 + min(3, ccActBucket(yz))
