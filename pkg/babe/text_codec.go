@@ -40,8 +40,8 @@ type TextFrame struct {
 	BgYCbCr []byte
 }
 
-// TextCharData describes a single terminal character cell and its colors.
-type TextCharData struct {
+// textCharData describes a single terminal character cell and its colors.
+type textCharData struct {
 	FgColor   [3]int
 	BgColor   [3]int
 	CodePoint int
@@ -144,9 +144,6 @@ func initGlyphTables() {
 			glyphCodepoints = append(glyphCodepoints, bm.codePoint)
 			glyphPatterns = append(glyphPatterns, bm.pattern)
 			seen[bm.codePoint] = struct{}{}
-			if len(glyphCodepoints) >= 64 {
-				break
-			}
 		}
 	})
 }
@@ -167,41 +164,13 @@ func TextGlyphCodepoints() []int {
 	return glyphCodepoints
 }
 
-func TextCreateCharData(getPixel func(int, int) uint32, x0, y0, codePoint int, pattern uint32) TextCharData {
-	return createCharData(getPixel, x0, y0, codePoint, pattern)
-}
-
-func TextFindCharData(getPixel func(int, int) uint32, x0, y0, flags int) TextCharData {
-	return findCharData(getPixel, x0, y0, flags)
-}
-
-func createCharData(getPixel func(int, int) uint32, x0, y0, codePoint int, pattern uint32) TextCharData {
-	block := readCellBlock(getPixel, x0, y0)
-	return createCharDataBlock(&block, codePoint, pattern)
-}
-
-func findCharData(getPixel func(int, int) uint32, x0, y0, flags int) TextCharData {
-	block := readCellBlock(getPixel, x0, y0)
-	return findCharDataBlock(&block, flags)
-}
-
 // cellBlock holds the 4x8 pixels of one cell, row by row, each packed as
 // Y<<16 | Cb<<8 | Cr.
 type cellBlock [32]uint32
 
-func readCellBlock(getPixel func(int, int) uint32, x0, y0 int) cellBlock {
-	var block cellBlock
-	for y := 0; y < 8; y++ {
-		for x := 0; x < 4; x++ {
-			block[y*4+x] = getPixel(x0+x, y0+y)
-		}
-	}
-	return block
-}
-
 // createCharDataBlock averages the pixels under the set and the clear bits
 // of pattern into the foreground and background colours.
-func createCharDataBlock(block *cellBlock, codePoint int, pattern uint32) TextCharData {
+func createCharDataBlock(block *cellBlock, codePoint int, pattern uint32) textCharData {
 	var sums [6]uint32
 	cellSums(block, pattern, &sums)
 	fg := [3]int{int(sums[0]), int(sums[1]), int(sums[2])}
@@ -213,7 +182,7 @@ func createCharDataBlock(block *cellBlock, codePoint int, pattern uint32) TextCh
 	if fgCount > 0 {
 		fg[0], fg[1], fg[2] = fg[0]/fgCount, fg[1]/fgCount, fg[2]/fgCount
 	}
-	return TextCharData{CodePoint: codePoint, FgColor: fg, BgColor: bg}
+	return textCharData{CodePoint: codePoint, FgColor: fg, BgColor: bg}
 }
 
 // glyphCandidates are the glyphs tried for a cell without flags, in the
@@ -239,20 +208,6 @@ func glyphCandidates() ([]uint32, []int) {
 		}
 	})
 	return glyphCandPatterns, glyphCandCodes
-}
-
-// findCharDataBlock picks the glyph and colours that best represent a cell:
-// the cell is split along its widest channel at the middle of its range, the
-// glyph closest to that split is chosen, and the pixels under its set and
-// clear bits are averaged into the colours.
-//
-// Everything is done per pixel in one pass. Finding the cell's distinct
-// colours first (a camera cell has 12-24) to catch the case of two colours
-// covering most of it, which held in about one cell in nine and was then drawn
-// in those two exact colours, cost a third of the encoder's time.
-func findCharDataBlock(block *cellBlock, flags int) TextCharData {
-	pattern, codePoint := nearestGlyph(cellMask(block), flags)
-	return createCharDataBlock(block, codePoint, pattern)
 }
 
 // cellSumsGo is cellSums in Go.
@@ -305,39 +260,21 @@ func cellMaskGo(block *cellBlock) uint32 {
 // the first wins a tie and an exact match cannot be beaten. The colours are
 // the averages under the glyph's set and clear bits, so an inverted match
 // needs nothing more.
-func nearestGlyph(bitsVal uint32, flags int) (uint32, int) {
+func nearestGlyph(bitsVal uint32) (uint32, int) {
 	bestDiff := 32
 	bestPattern := uint32(0x0000ffff)
 	codePoint := 0x2584
-	if flags == 0 {
-		patterns, codes := glyphCandidates()
-		for i, pattern := range patterns {
-			diff := bits.OnesCount32(pattern ^ bitsVal)
-			if diff < bestDiff {
-				bestDiff, bestPattern, codePoint = diff, pattern, codes[i]
-			}
-			if 32-diff < bestDiff {
-				bestDiff, bestPattern, codePoint = 32-diff, pattern, codes[i]
-			}
-			if bestDiff == 0 {
-				break
-			}
+	patterns, codes := glyphCandidates()
+	for i, pattern := range patterns {
+		diff := bits.OnesCount32(pattern ^ bitsVal)
+		if diff < bestDiff {
+			bestDiff, bestPattern, codePoint = diff, pattern, codes[i]
 		}
-	} else {
-		for _, bm := range bitmaps {
-			if bm.flags&flags != bm.flags {
-				continue
-			}
-			diff := bits.OnesCount32(bm.pattern ^ bitsVal)
-			if diff < bestDiff {
-				bestDiff, bestPattern, codePoint = diff, bm.pattern, bm.codePoint
-			}
-			if 32-diff < bestDiff {
-				bestDiff, bestPattern, codePoint = 32-diff, bm.pattern, bm.codePoint
-			}
-			if bestDiff == 0 {
-				break
-			}
+		if 32-diff < bestDiff {
+			bestDiff, bestPattern, codePoint = 32-diff, pattern, codes[i]
+		}
+		if bestDiff == 0 {
+			break
 		}
 	}
 	return bestPattern, codePoint
@@ -360,7 +297,7 @@ func (c *glyphCache) nearest(mask uint32) (uint32, int) {
 	if c.key[h] == k {
 		return c.pattern[h], int(c.code[h])
 	}
-	p, cp := nearestGlyph(mask, 0)
+	p, cp := nearestGlyph(mask)
 	c.key[h], c.pattern[h], c.code[h] = k, p, int32(cp)
 	return p, cp
 }
@@ -387,12 +324,9 @@ func glyphIndexLookup() []byte {
 	return glyphLookupTable
 }
 
-// glyphIndexOf returns the glyph index of a codepoint, or 0 if unknown.
+// glyphIndexOf returns the glyph index of a glyph's codepoint.
 func glyphIndexOf(table []byte, cp int) byte {
-	if cp < 0 || cp >= len(table) || table[cp] == 0 {
-		return 0
-	}
-	return table[cp] - 1
+	return table[cp] - 1 // cp is a glyph's (nearestGlyph's)
 }
 
 func glyphIndexMap() map[int]byte {
@@ -401,7 +335,6 @@ func glyphIndexMap() map[int]byte {
 }
 
 const (
-	TextPayloadMagic                = "TEXT"
 	paletteReuseMaxMismatchRatio    = 0.05
 	paletteReuseColorErrorTolerance = 30
 )
@@ -515,9 +448,6 @@ type TextVideoEncoder struct {
 var defaultEncoder = NewTextVideoEncoder(false, defaultKeyframeInterval, 0, false)
 
 func (e *TextVideoEncoder) shouldForcePeriodicKeyframe() bool {
-	if e == nil {
-		return false
-	}
 	if e.forceKey {
 		return true
 	}
@@ -534,9 +464,6 @@ func (e *TextVideoEncoder) ForceKeyframe() {
 }
 
 func (e *TextVideoEncoder) updateKeyframeCounter(keyframe byte) {
-	if e == nil {
-		return
-	}
 	if keyframe == 1 {
 		e.forceKey = false
 	}
@@ -654,7 +581,7 @@ func (e *TextVideoEncoder) Encode(frame TextVideoFrame, cols, rows int) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	return e.encodeCells(glyphs, fgColors, bgColors, cols, rows)
+	return e.encodeCells(glyphs, fgColors, bgColors, cols, rows), nil
 }
 
 // EncodeWithSelfView encodes frame for the network, as Encode does, and makes
@@ -667,10 +594,7 @@ func (e *TextVideoEncoder) EncodeWithSelfView(frame TextVideoFrame, cols, rows i
 	if err != nil {
 		return nil, nil, err
 	}
-	net, err = e.encodeCells(glyphs, fgColors, bgColors, cols, rows)
-	if err != nil {
-		return nil, nil, err
-	}
+	net = e.encodeCells(glyphs, fgColors, bgColors, cols, rows)
 	mg, mfg, mbg := self.mirrorCells(glyphs, fgColors, bgColors, cols, rows)
 	return net, newTextFrame(mg, mfg, mbg, cols, rows), nil
 }
@@ -723,15 +647,8 @@ func (e *TextVideoEncoder) cells(frame TextVideoFrame, cols, rows int) ([]byte, 
 		return nil, nil, nil, fmt.Errorf("cols/rows too large: cols=%d (max %d), rows=%d (max %d)", cols, TextMaxCols, rows, TextMaxRows)
 	}
 
-	glyphs, fgColors, bgColors, frameW, frameH, err := e.buildCellData(frame, cols, rows, e.forceBW)
-	if err != nil {
-		return nil, nil, nil, err
-	}
+	glyphs, fgColors, bgColors := e.buildCellData(frame, cols, rows, e.forceBW)
 	e.holdShapes(glyphs, fgColors, bgColors)
-
-	if frameW > int(math.MaxUint16) || frameH > int(math.MaxUint16) {
-		return nil, nil, nil, fmt.Errorf("frame dimensions too large: %dx%d (max %dx%d)", frameW, frameH, math.MaxUint16, math.MaxUint16)
-	}
 	return glyphs, fgColors, bgColors, nil
 }
 
@@ -812,7 +729,7 @@ func glyphMirrors() ([]byte, []bool) {
 // a key frame (palette and cells), a full frame (cells on the palette the
 // receiver holds) or a change frame (the cells that changed, first the
 // palette entries replaced).
-func (e *TextVideoEncoder) encodeCells(glyphs []byte, fgColors, bgColors []paletteColor, cols, rows int) ([]byte, error) {
+func (e *TextVideoEncoder) encodeCells(glyphs []byte, fgColors, bgColors []paletteColor, cols, rows int) []byte {
 	totalCells := cols * rows
 
 	// The empty glyph shows no foreground: none in the palette, no patch
@@ -887,9 +804,6 @@ func (e *TextVideoEncoder) encodeCells(glyphs []byte, fgColors, bgColors []palet
 		finalFgIdx = fgIdx
 		finalBgIdx = bgIdx
 	}
-	if len(e.lastPalette) == 0 || finalFgIdx == nil {
-		return nil, fmt.Errorf("no palette for %d cells", totalCells)
-	}
 	for i, g := range glyphs[:totalCells] {
 		if g == 0 {
 			finalFgIdx[i] = finalBgIdx[i]
@@ -923,7 +837,7 @@ func (e *TextVideoEncoder) encodeCells(glyphs []byte, fgColors, bgColors []palet
 		if e.skipEmpty && frameType == frameTypeDelta && changed == 0 && e.refs.showsSame(glyphs[:totalCells], finalFgIdx, finalBgIdx) {
 			// Nothing changed: nothing to send. Returned before any state the
 			// receiver follows (the range coder's models above all) moves.
-			return nil, nil
+			return nil
 		}
 	}
 	if keyframe == 1 {
@@ -938,25 +852,9 @@ func (e *TextVideoEncoder) encodeCells(glyphs []byte, fgColors, bgColors []palet
 	e.sentCells = totalCells
 
 	id, ref := e.refs.next, e.refs.last
-	var out []byte
-	if gap := id - ref; frameType == frameTypeKey || !e.refs.on || gap >= 1 && gap <= 255 {
-		out = appendCompactHeader(e.payloadBuf[:0], frameType, cols, rows, e.refs.on, id, ref)
-	} else {
-		out = append(e.payloadBuf[:0], TextPayloadMagic...)
-		if e.refs.on {
-			out = append(out, frameType+frameTypeRefs)
-		} else {
-			out = append(out, frameType)
-		}
-		out = binary.LittleEndian.AppendUint16(out, uint16(cols))
-		out = binary.LittleEndian.AppendUint16(out, uint16(rows))
-		if e.refs.on {
-			out = binary.LittleEndian.AppendUint16(out, id)
-			if frameType != frameTypeKey {
-				out = binary.LittleEndian.AppendUint16(out, ref)
-			}
-		}
-	}
+	// The compact header always fits: the ring keeps refRing (64) frames
+	// and a frame is at most TextMaxCols x TextMaxRows (160 x 80) cells.
+	out := appendCompactHeader(e.payloadBuf[:0], frameType, cols, rows, e.refs.on, id, ref)
 	e.rcEnc.reset(e.rcEnc.out)
 	c := rcCoder{e: &e.rcEnc}
 	switch frameType {
@@ -986,7 +884,7 @@ func (e *TextVideoEncoder) encodeCells(glyphs []byte, fgColors, bgColors []palet
 		e.refs.frames.slot(id).save(id, cols, rows, e.sentGlyphs, e.sentFg, e.sentBg, e.lastPalette, &e.rc, e.patchedSinceKey)
 		e.refs.last, e.refs.sent, e.refs.next, e.refs.any = id, id, id+1, true
 	}
-	return bytes.Clone(out), nil
+	return bytes.Clone(out)
 }
 
 // patchPalette assigns palette indices to the frame's colours. A colour
@@ -1096,13 +994,6 @@ func (e *TextVideoEncoder) deltaFits(glyphs, fg, bg []byte, totalCells int) bool
 }
 
 func (e *TextVideoEncoder) storePalette(palette []paletteColor) {
-	if len(palette) == 0 {
-		e.lastPalette = e.lastPalette[:0]
-		e.lastPaletteExpanded = e.lastPaletteExpanded[:0]
-		e.match.reset(nil)
-		return
-	}
-
 	if cap(e.lastPalette) < len(palette) {
 		e.lastPalette = make([]paletteColor, len(palette))
 	}
@@ -1128,45 +1019,11 @@ func TextDecode(data []byte) (*TextFrame, error) {
 // previous frame returns ErrNoBase.
 func (d *TextVideoDecoder) Decode(data []byte) (*TextFrame, error) {
 	initGlyphTables() // the glyphs' range is checked below, a decoder may come first
-	if len(data) >= 1 && data[0]&^compactHeaderBits == compactHeaderTag {
-		return d.decodeCompact(data)
+	if len(data) < 1 || data[0]&^compactHeaderBits != compactHeaderTag {
+		// (The TEXT header of the earlier frames is retired.)
+		return nil, fmt.Errorf("not a text frame")
 	}
-	if len(data) < len(TextPayloadMagic)+1+2+2 {
-		return nil, fmt.Errorf("payload too short")
-	}
-	if string(data[:len(TextPayloadMagic)]) != TextPayloadMagic {
-		return nil, fmt.Errorf("unexpected magic %q", string(data[:len(TextPayloadMagic)]))
-	}
-	offset := len(TextPayloadMagic)
-	frameType := data[offset]
-	cols := int(binary.LittleEndian.Uint16(data[offset+1:]))
-	rows := int(binary.LittleEndian.Uint16(data[offset+3:]))
-	offset += 5
-	if cols == 0 || rows == 0 || cols > TextMaxCols || rows > TextMaxRows {
-		return nil, fmt.Errorf("frame size %dx%d outside 1..%dx%d", cols, rows, TextMaxCols, TextMaxRows)
-	}
-	if frameType > frameTypeDeltaPatch+frameTypeRefs {
-		return nil, fmt.Errorf("unknown frame type %d", frameType)
-	}
-	// A frame with a number and, but for a keyframe, a reference (refs.go).
-	withRefs := frameType >= frameTypeRefs
-	var id, ref uint16
-	if withRefs {
-		frameType -= frameTypeRefs
-		n := 4
-		if frameType == frameTypeKey {
-			n = 2
-		}
-		if len(data) < offset+n {
-			return nil, fmt.Errorf("payload too short")
-		}
-		id, ref = binary.LittleEndian.Uint16(data[offset:]), binary.LittleEndian.Uint16(data[offset+n-2:])
-		offset += n
-	}
-	if withRefs {
-		frameType += frameTypeRefs
-	}
-	return d.decodeBody(data[offset:], frameType, cols, rows, id, ref)
+	return d.decodeCompact(data)
 }
 
 // decodeBody decodes a frame's range-coded body: frameType (frameTypeRefs
@@ -1189,9 +1046,8 @@ func (d *TextVideoDecoder) decodeBody(body []byte, frameType byte, cols, rows in
 	d.rcDec.reset(body)
 	switch frameType {
 	case frameTypeDelta, frameTypeDeltaPatch:
-		if !d.baseValid || d.baseCols != cols || d.baseRows != rows || len(d.lastPalette) == 0 {
-			return nil, ErrTextNoBase
-		}
+		// The base is there: decodeCompact took the frame's size from it
+		// (or from its reference, which rewindLocked made the base).
 		glyphs = append([]byte(nil), d.baseGlyphs...)
 		fgIdx = append([]byte(nil), d.baseFg...)
 		bgIdx = append([]byte(nil), d.baseBg...)
@@ -1267,39 +1123,27 @@ func quantChroma5(c byte) byte { return byte(min(31, (int(c)+4)>>3)) }
 
 func expandChroma5(q byte) byte { return q << 3 }
 
-func (e *TextVideoEncoder) buildCellData(frame TextVideoFrame, cols, rows int, bw bool) ([]byte, []paletteColor, []paletteColor, int, int, error) {
-	if cols <= 0 || rows <= 0 {
-		return nil, nil, nil, 0, 0, fmt.Errorf("cols and rows must be > 0")
-	}
+// buildCellData samples the frame (its size and data checked by cells)
+// into the cells' pixels and fits each cell's glyph and colours.
+func (e *TextVideoEncoder) buildCellData(frame TextVideoFrame, cols, rows int, bw bool) ([]byte, []paletteColor, []paletteColor) {
 	w := cols << 2
 	h := rows << 3
 
 	srcW := frame.Width
 	srcH := frame.Height
-	if srcW <= 0 || srcH <= 0 {
-		return nil, nil, nil, 0, 0, fmt.Errorf("source image has invalid size %dx%d", srcW, srcH)
-	}
 
 	// Compute cover scaling from source (srcW x srcH) to target (w x h),
 	// preserving aspect ratio and cropping as in scaleImageCover.
 	scaleX := float64(w) / float64(srcW)
 	scaleY := float64(h) / float64(srcH)
 	scale := math.Max(scaleX, scaleY)
-	if scale <= 0 {
-		scale = 1
-	}
 
+	// At least the cells' less one (the float product may round down).
 	scaledW := int(float64(srcW) * scale)
 	scaledH := int(float64(srcH) * scale)
-	if scaledW <= 0 {
-		scaledW = 1
-	}
-	if scaledH <= 0 {
-		scaledH = 1
-	}
 
-	xOffset := maxInt(0, (scaledW-w)/2)
-	yOffset := maxInt(0, (scaledH-h)/2)
+	xOffset := max(0, (scaledW-w)/2)
+	yOffset := max(0, (scaledH-h)/2)
 
 	if cap(e.xMap) < w {
 		e.xMap = make([]int, w)
@@ -1331,11 +1175,7 @@ func (e *TextVideoEncoder) buildCellData(frame TextVideoFrame, cols, rows int, b
 	}
 
 	// Byte offsets of the sampled rows and columns: every one lies inside
-	// the frame (xMap < srcW, yMap < srcH), checked once here instead of
-	// per pixel.
-	if len(frame.Data) < srcW*srcH*3 {
-		return nil, nil, nil, 0, 0, fmt.Errorf("frame data size %d, want %d", len(frame.Data), srcW*srcH*3)
-	}
+	// the frame (xMap < srcW, yMap < srcH).
 	if cap(e.xOff) < w {
 		e.xOff = make([]int, w)
 	}
@@ -1397,13 +1237,7 @@ func (e *TextVideoEncoder) buildCellData(frame TextVideoFrame, cols, rows int, b
 	// halve the time of a frame for the same CPU; more only add CPU (+15 %
 	// with 4 or 8, measured on camera frames) for little gain, since most
 	// cells come from cellMemo.
-	workers := min(runtime.GOMAXPROCS(0), 2)
-	if workers > rows {
-		workers = rows
-	}
-	if workers < 1 {
-		workers = 1
-	}
+	workers := min(runtime.GOMAXPROCS(0), 2, rows)
 
 	var wg sync.WaitGroup
 	wg.Add(workers)
@@ -1451,15 +1285,15 @@ func (e *TextVideoEncoder) buildCellData(frame TextVideoFrame, cols, rows int, b
 					glyphs[cell] = glyphIndexOf(glyphLookup, cd.CodePoint)
 
 					fgColor := paletteColor{
-						byte(clampByte(cd.FgColor[0])),
-						byte(clampByte(cd.FgColor[1])),
-						byte(clampByte(cd.FgColor[2])),
+						byte(cd.FgColor[0]),
+						byte(cd.FgColor[1]),
+						byte(cd.FgColor[2]),
 					}
 
 					bgColor := paletteColor{
-						byte(clampByte(cd.BgColor[0])),
-						byte(clampByte(cd.BgColor[1])),
-						byte(clampByte(cd.BgColor[2])),
+						byte(cd.BgColor[0]),
+						byte(cd.BgColor[1]),
+						byte(cd.BgColor[2]),
 					}
 
 					fgColors[cell] = fgColor
@@ -1472,7 +1306,7 @@ func (e *TextVideoEncoder) buildCellData(frame TextVideoFrame, cols, rows int, b
 	}
 	wg.Wait()
 
-	return glyphs, fgColors, bgColors, w, h, nil
+	return glyphs, fgColors, bgColors
 }
 
 // cellMemo keeps each cell's pixels and the result computed from them.
@@ -1802,23 +1636,6 @@ func ensureByteSlice(buf *[]byte, size int) []byte {
 	return (*buf)[:size]
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func clampByte(v int) int {
-	if v < 0 {
-		return 0
-	}
-	if v > 255 {
-		return 255
-	}
-	return v
-}
-
 // SetShapeHold sets the cell hold threshold: the mean per-pixel colour
 // difference (sum over the three channels) below which a cell keeps its
 // previous glyph and colours. 0 disables the hold.
@@ -1849,10 +1666,6 @@ func (e *TextVideoEncoder) holdShapes(glyphs []byte, fg, bg []paletteColor) {
 		age := e.holdAge
 		for i, g := range glyphs {
 			p := e.prevGlyphs[i]
-			if int(g) >= len(glyphPatterns) || int(p) >= len(glyphPatterns) {
-				age[i] = 0
-				continue
-			}
 			l := limit
 			if int(age[i]) >= textHoldAge {
 				l /= 2
@@ -2074,8 +1887,5 @@ func (d *TextVideoDecoder) decodeCompact(data []byte) (*TextFrame, error) {
 
 // IsTextKeyframe says whether data (Encoder.Encode's) is a keyframe.
 func IsTextKeyframe(data []byte) bool {
-	if len(data) >= 1 && data[0]&^compactHeaderBits == compactHeaderTag {
-		return data[0]&compactHeaderBits&^frameTypeRefs == frameTypeKey
-	}
-	return len(data) > 4 && string(data[:4]) == TextPayloadMagic && data[4]&^frameTypeRefs == frameTypeKey
+	return len(data) >= 1 && data[0]&^compactHeaderBits == compactHeaderTag && data[0]&compactHeaderBits&^frameTypeRefs == frameTypeKey
 }

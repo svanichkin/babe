@@ -205,9 +205,6 @@ func TestTextVideoViews(t *testing.T) {
 			t.Fatalf("glyph %d has no pattern", cp)
 		}
 	}
-	px := func(x, y int) uint32 { return uint32((x*40+y*20)&255) * 0x010101 }
-	_ = TextFindCharData(px, 0, 0, 0)
-	_ = TextCreateCharData(px, 0, 0, TextGlyphCodepoints()[1], 0x0f0f0f0f)
 }
 
 // TestTextVideoDamage feeds truncated and corrupted frames: errors, no panics.

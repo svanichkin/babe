@@ -2,6 +2,7 @@ package babe
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -99,7 +100,7 @@ func TestDamageEveryMode(t *testing.T) {
 		if err := decodeAll(data); err != nil {
 			t.Fatalf("file %d intact: %v", ci, err)
 		}
-		step := max(1, len(data)/60)
+		step := max(1, len(data)/200)
 		for n := 0; n < len(data); n += step {
 			if err := decodeAll(data[:n]); err != nil {
 				t.Fatalf("file %d cut at %d: %v", ci, n, err)
@@ -111,6 +112,14 @@ func TestDamageEveryMode(t *testing.T) {
 				bad[i] ^= x
 				if err := decodeAll(bad); err != nil {
 					t.Fatalf("file %d byte %d ^%#x: %v", ci, i, x, err)
+				}
+				// BSP1 with its checksum made right: the damage reaches
+				// the streams.
+				if string(bad[:4]) == splitMagic && len(bad) >= bspHeaderSize && (i < 20 || i >= 24) {
+					binary.BigEndian.PutUint32(bad[20:], bspChecksum(bad))
+					if err := decodeAll(bad); err != nil {
+						t.Fatalf("file %d byte %d ^%#x (checksum right): %v", ci, i, x, err)
+					}
 				}
 			}
 		}
